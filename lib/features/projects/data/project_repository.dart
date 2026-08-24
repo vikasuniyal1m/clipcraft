@@ -1,0 +1,280 @@
+// Local project persistence — one JSON file per project under app documents.
+//
+// Drift/SQLite can replace this adapter later without changing providers.
+
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+
+import '../../../core/api/api_result.dart';
+import '../models/canvas_preset.dart';
+import '../models/editor_project.dart';
+import 'i_project_repository.dart';
+
+/// File-based [IProjectRepository] implementation.
+class ProjectRepository implements IProjectRepository {
+  /// Creates a [ProjectRepository].
+  ///
+  /// [documentsDirectory] — Optional override for tests.
+  ProjectRepository({Directory? documentsDirectory})
+      : _documentsDirectoryOverride = documentsDirectory;
+
+  final Directory? _documentsDirectoryOverride;
+
+  static const String _projectsFolderName = 'editor_projects';
+
+  Directory? _projectsDir;
+
+  /// Opens `{documents}/editor_projects/` (creates if missing).
+  Future<Result<Directory>> _ensureProjectsDir() async {
+    try {
+      if (_projectsDir != null && _projectsDir!.existsSync()) {
+        return Success(_projectsDir!);
+      }
+
+      final base = _documentsDirectoryOverride ??
+          await getApplicationDocumentsDirectory();
+      final dir = Directory(p.join(base.path, _projectsFolderName));
+      if (!dir.existsSync()) {
+        await dir.create(recursive: true);
+      }
+      _projectsDir = dir;
+      return Success(dir);
+    } catch (_) {
+      return const Failure(
+        message: 'Could not open project storage.',
+        code: 'PROJECT_STORAGE_FAILED',
+      );
+    }
+  }
+
+  File _fileFor(Directory dir, String id) {
+    return File(p.join(dir.path, '$id.json'));
+  }
+
+  @override
+  Future<Result<List<EditorProject>>> listProjects() async {
+    final dirResult = await _ensureProjectsDir();
+    final Directory dir;
+    switch (dirResult) {
+      case Failure(:final message, :final code):
+        return Failure(message: message, code: code);
+      case Success(:final data):
+        dir = data;
+    }
+
+    try {
+      final projects = <EditorProject>[];
+      await for (final entity in dir.list()) {
+        if (entity is! File || !entity.path.endsWith('.json')) continue;
+        final contents = await entity.readAsString();
+        final json = jsonDecode(contents) as Map<String, dynamic>;
+        projects.add(EditorProject.fromJson(json));
+      }
+      projects.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      return Success(projects);
+    } catch (_) {
+      return const Failure(
+        message: 'Could not load projects.',
+        code: 'PROJECT_LIST_FAILED',
+      );
+    }
+  }
+
+  @override
+  Future<Result<EditorProject>> getProject(String id) async {
+    final dirResult = await _ensureProjectsDir();
+    switch (dirResult) {
+      case Failure(:final message, :final code):
+        return Failure(message: message, code: code);
+      case Success(:final data):
+        final file = _fileFor(data, id);
+        if (!file.existsSync()) {
+          return const Failure(
+            message: 'Project not found.',
+            code: 'NOT_FOUND',
+          );
+        }
+        try {
+          final json =
+              jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+          return Success(EditorProject.fromJson(json));
+        } catch (_) {
+          return const Failure(
+            message: 'Could not read project.',
+            code: 'PROJECT_READ_FAILED',
+          );
+        }
+    }
+  }
+
+  @override
+  Future<Result<EditorProject>> createProject({
+    required String name,
+    required CanvasPreset canvasPreset,
+  }) async {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) {
+      return const Failure(
+        message: 'Project name is required.',
+        code: 'VALIDATION',
+      );
+    }
+
+    final dirResult = await _ensureProjectsDir();
+    switch (dirResult) {
+      case Failure(:final message, :final code):
+        return Failure(message: message, code: code);
+      case Success(:final data):
+        final project = EditorProject.create(
+          id: _newProjectId(),
+          name: trimmed,
+          canvasPreset: canvasPreset,
+        );
+        try {
+          final file = _fileFor(data, project.id);
+          await file.writeAsString(jsonEncode(project.toJson()));
+          return Success(project);
+        } catch (_) {
+          return const Failure(
+            message: 'Could not save project.',
+            code: 'PROJECT_CREATE_FAILED',
+          );
+        }
+    }
+  }
+
+  @override
+  Future<Result<EditorProject>> renameProject({
+    required String id,
+    required String name,
+  }) async {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) {
+      return const Failure(
+        message: 'Project name is required.',
+        code: 'VALIDATION',
+      );
+    }
+
+    final existing = await getProject(id);
+    switch (existing) {
+      case Failure(:final message, :final code):
+        return Failure(message: message, code: code);
+      case Success(:final data):
+        final updated = data.copyWith(
+          name: trimmed,
+          updatedAt: DateTime.now().toUtc(),
+        );
+        return _save(updated);
+    }
+  }
+
+  @override
+  Future<Result<void>> deleteProject(String id) async {
+    final dirResult = await _ensureProjectsDir();
+    switch (dirResult) {
+      case Failure(:final message, :final code):
+        return Failure(message: message, code: code);
+      case Success(:final data):
+        final file = _fileFor(data, id);
+        if (!file.existsSync()) {
+          return const Failure(
+            message: 'Project not found.',
+            code: 'NOT_FOUND',
+          );
+        }
+        try {
+          await file.delete();
+          await _deleteProjectMedia(id);
+          return const Success<void>(null);
+        } catch (_) {
+          return const Failure(
+            message: 'Could not delete project.',
+            code: 'PROJECT_DELETE_FAILED',
+          );
+        }
+    }
+  }
+
+  @override
+  Future<Result<EditorProject>> copyProject(String id) async {
+    final existing = await getProject(id);
+    switch (existing) {
+      case Failure(:final message, :final code):
+        return Failure(message: message, code: code);
+      case Success(:final data):
+        final now = DateTime.now().toUtc();
+        final copyName = data.name.endsWith(' Copy')
+            ? '${data.name} 2'
+            : '${data.name} Copy';
+        final copy = EditorProject(
+          id: _newProjectId(),
+          name: copyName,
+          canvas: data.canvas,
+          createdAt: now,
+          updatedAt: now,
+          version: data.version,
+          videoClips: data.videoClips,
+        );
+        return _save(copy);
+    }
+  }
+
+  @override
+  Future<Result<EditorProject>> saveProject(EditorProject project) async {
+    final updated = project.copyWith(updatedAt: DateTime.now().toUtc());
+    return _save(updated);
+  }
+
+  Future<void> _deleteProjectMedia(String projectId) async {
+    try {
+      final base = _documentsDirectoryOverride ??
+          await getApplicationDocumentsDirectory();
+      for (final folder in ['editor_media', 'editor_thumbs']) {
+        final dir = Directory(p.join(base.path, folder, projectId));
+        if (dir.existsSync()) {
+          await dir.delete(recursive: true);
+        }
+      }
+    } catch (_) {
+      // Best-effort cleanup; project JSON is already removed.
+    }
+  }
+
+  /// Writes [project] JSON to disk.
+  Future<Result<EditorProject>> _save(EditorProject project) async {
+    final dirResult = await _ensureProjectsDir();
+    switch (dirResult) {
+      case Failure(:final message, :final code):
+        return Failure(message: message, code: code);
+      case Success(:final data):
+        try {
+          final file = _fileFor(data, project.id);
+          await file.writeAsString(jsonEncode(project.toJson()));
+          return Success(project);
+        } catch (_) {
+          return const Failure(
+            message: 'Could not save project.',
+            code: 'PROJECT_SAVE_FAILED',
+          );
+        }
+    }
+  }
+
+  /// Generates a UUID-style id without an extra package.
+  static String _newProjectId() {
+    final random = Random.secure();
+    String hex(int byteCount) {
+      return List.generate(
+        byteCount,
+        (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+      ).join();
+    }
+
+    return '${hex(4)}-${hex(2)}-${hex(2)}-${hex(2)}-${hex(6)}';
+  }
+}

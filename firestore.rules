@@ -1,0 +1,36 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Helper: signed-in user.
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Helper: requesting user owns this uid.
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // Profiles: users can read/write only their own document (doc id == uid).
+    match /profiles/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId)
+                    && request.resource.data.uid == userId
+                    && request.resource.data.keys().hasAll(['uid', 'name', 'bio', 'createdAt', 'isDeleted']);
+      allow update: if isOwner(userId);
+      allow delete: if isOwner(userId); // prefer soft-delete via isDeleted in app code
+    }
+
+    // -------------------------------------------------------------------------
+    // Example: admin-only collection
+    // Store an `admins/{uid}` doc (or custom claim `request.auth.token.admin == true`)
+    // before enabling these rules in production.
+    //
+    // match /admin_reports/{reportId} {
+    //   allow read, write: if isSignedIn()
+    //     && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    // }
+    // -------------------------------------------------------------------------
+  }
+}

@@ -1,0 +1,128 @@
+// Projects tab — InShot-style editor home with create actions.
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+
+import '../../../core/api/api_result.dart';
+import '../../../core/constants/app_constants.dart';
+import '../../../core/providers/core_providers.dart';
+import '../../../core/router/app_router.dart';
+import '../../../core/theme/editor_home_theme.dart';
+import '../../../core/widgets/error_state_widget.dart';
+import '../../../core/widgets/loading_indicator.dart';
+import '../models/editor_project.dart';
+import '../providers/project_action_provider.dart';
+import '../providers/projects_provider.dart';
+import '../widgets/create_new_section.dart';
+import '../widgets/editor_home_background.dart';
+import '../widgets/editor_home_header.dart';
+import '../widgets/video_entry_sheet.dart';
+// import '../widgets/recent_projects_section.dart'; // TODO: re-enable later
+import '../widgets/whats_new_section.dart';
+
+/// Editor landing screen (first tab after login).
+class ProjectsScreen extends ConsumerStatefulWidget {
+  /// Creates the projects home screen.
+  const ProjectsScreen({super.key});
+
+  @override
+  ConsumerState<ProjectsScreen> createState() => _ProjectsScreenState();
+}
+
+class _ProjectsScreenState extends ConsumerState<ProjectsScreen> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      ref.read(analyticsServiceProvider).logScreenView('projects');
+    });
+  }
+
+  Future<void> _openVideoEntry() async {
+    final project = await showVideoEntrySheet(context: context, ref: ref);
+    if (!mounted || project == null) return;
+    context.push(AppRoutes.editorPath(project.id));
+  }
+
+  void _showComingSoon(String feature) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('$feature coming soon')),
+    );
+  }
+
+  // TODO: re-enable when Recent Projects section returns.
+  // Future<void> _confirmDelete(EditorProject project) async { ... }
+  // Future<void> _renameProject(EditorProject project) async { ... }
+
+  @override
+  Widget build(BuildContext context) {
+    final home = context.editorHomeTheme;
+    final projectsAsync = ref.watch(projectsListProvider);
+    final action = ref.watch(projectActionProvider);
+    final isBusy = action.isLoading;
+
+    return Scaffold(
+      backgroundColor: home.pageBackgroundGradientEnd,
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          const Positioned.fill(child: EditorHomeBackground()),
+          SafeArea(
+            child: projectsAsync.when(
+              loading: () => const LoadingIndicator(),
+              error: (error, _) {
+                final failure = error is FailureException
+                    ? error.toFailure<List<EditorProject>>()
+                    : Failure<List<EditorProject>>(
+                        message: error.toString(),
+                        code: 'UNKNOWN',
+                      );
+                return ErrorStateWidget<List<EditorProject>>(
+                  failure: failure,
+                  onRetry: () => ref.invalidate(projectsListProvider),
+                );
+              },
+              data: (_) {
+                return CustomScrollView(
+                  slivers: [
+                    SliverPadding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: AppConstants.defaultPadding,
+                      ),
+                      sliver: SliverList(
+                        delegate: SliverChildListDelegate([
+                          SizedBox(height: home.homeContentTopSpacing),
+                          const EditorHomeHeader(),
+                          const SizedBox(height: AppConstants.defaultPadding),
+                          CreateNewSection(
+                            isBusy: isBusy,
+                            onVideoTap: _openVideoEntry,
+                            onPhotoTap: () => _showComingSoon('Photo editor'),
+                            onCollageTap: () => _showComingSoon('Collage'),
+                          ),
+                          const SizedBox(height: 28),
+                          const WhatsNewSection(),
+                          // TODO: re-enable Recent Projects when ready.
+                          // if (projects.isNotEmpty) ...[
+                          //   const SizedBox(height: AppConstants.defaultPadding),
+                          //   RecentProjectsSection(
+                          //     projects: projects,
+                          //     onRename: _renameProject,
+                          //     onDelete: _confirmDelete,
+                          //   ),
+                          // ],
+                          const SizedBox(height: AppConstants.defaultPadding),
+                        ]),
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

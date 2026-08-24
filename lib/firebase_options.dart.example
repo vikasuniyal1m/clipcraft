@@ -1,0 +1,5 @@
+# Placeholder — copy is not enough.
+# Run: flutterfire configure
+# That generates lib/firebase_options.dart (gitignored) with your project keys.
+#
+# Do not commit real API keys. This file exists only as documentation.

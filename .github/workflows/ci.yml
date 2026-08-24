@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  analyze-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Stub gitignored config
+        # firebase_options.dart and .env are gitignored; CI needs stubs to analyze/test.
+        run: |
+          echo 'BASE_URL=https://jsonplaceholder.typicode.com' > .env
+          echo 'SENTRY_DSN=' >> .env
+          cat > lib/firebase_options.dart << 'EOF'
+          // CI stub — replace locally via `flutterfire configure`.
+          // ignore_for_file: type=lint
+          import 'package:firebase_core/firebase_core.dart' show FirebaseOptions;
+          import 'package:flutter/foundation.dart'
+              show defaultTargetPlatform, kIsWeb, TargetPlatform;
+
+          class DefaultFirebaseOptions {
+            static FirebaseOptions get currentPlatform {
+              if (kIsWeb) return web;
+              switch (defaultTargetPlatform) {
+                case TargetPlatform.android:
+                  return android;
+                case TargetPlatform.iOS:
+                  return ios;
+                default:
+                  return android;
+              }
+            }
+
+            static const FirebaseOptions web = FirebaseOptions(
+              apiKey: 'ci',
+              appId: '1:0:web:ci',
+              messagingSenderId: '0',
+              projectId: 'ci',
+            );
+
+            static const FirebaseOptions android = FirebaseOptions(
+              apiKey: 'ci',
+              appId: '1:0:android:ci',
+              messagingSenderId: '0',
+              projectId: 'ci',
+            );
+
+            static const FirebaseOptions ios = FirebaseOptions(
+              apiKey: 'ci',
+              appId: '1:0:ios:ci',
+              messagingSenderId: '0',
+              projectId: 'ci',
+              iosBundleId: 'com.example.ci',
+            );
+          }
+          EOF
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Analyze
+        run: flutter analyze --fatal-infos
+
+      - name: Test
+        run: flutter test
