@@ -2,6 +2,9 @@
 
 import 'dart:math';
 
+import 'clip_filter_state.dart';
+import 'clip_transition.dart';
+
 /// One imported video segment on the primary video track.
 class VideoClip {
   /// Creates a [VideoClip].
@@ -20,6 +23,9 @@ class VideoClip {
     this.cropOffsetX = 0,
     this.cropOffsetY = 0,
     this.cropAspectKey,
+    this.transitionType,
+    this.transitionDurationMs = 500,
+    this.filter = const ClipFilterState(),
   });
 
   /// Parses clip JSON from a saved project file.
@@ -46,6 +52,9 @@ class VideoClip {
       cropOffsetX: (json['cropOffsetX'] as num?)?.toDouble() ?? 0,
       cropOffsetY: (json['cropOffsetY'] as num?)?.toDouble() ?? 0,
       cropAspectKey: json['cropAspectKey'] as String?,
+      transitionType: json['transitionType'] as String?,
+      transitionDurationMs: json['transitionDurationMs'] as int? ?? 500,
+      filter: ClipFilterState.fromLegacyClipJson(json),
     );
   }
 
@@ -91,15 +100,43 @@ class VideoClip {
   /// Stored crop aspect key (`original`, `1:1`, …) or null.
   final String? cropAspectKey;
 
+  /// Transition into the **next** clip (`dissolve`, `fadeToBlack`, …).
+  ///
+  /// Ignored on the last clip. `null` / `none` = hard cut.
+  final String? transitionType;
+
+  /// Transition length in milliseconds (default 500).
+  final int transitionDurationMs;
+
+  /// Per-clip filter preset + color adjustments.
+  final ClipFilterState filter;
+
+  /// Back-compat: tint lives on [filter].
+  double get tint => filter.tint;
+
   /// Preview scale from [cropZoom].
   double get cropPreviewZoom => 1.0 + (cropZoom / 50.0) * 0.45;
 
   /// Effective out-point (defaults to full duration).
   int get effectiveTrimEndMs => trimEndMs ?? sourceDurationMs;
 
-  /// Visible duration after trim (ms).
-  int get visibleDurationMs =>
-      max(0, effectiveTrimEndMs - trimStartMs);
+  /// Source span kept after trim (ms).
+  int get trimmedSourceDurationMs {
+    final span = effectiveTrimEndMs - trimStartMs;
+    return span < 0 ? 0 : span;
+  }
+
+  /// Visible duration after trim and speed (ms).
+  int get visibleDurationMs {
+    final span = trimmedSourceDurationMs;
+    if (span <= 0) return 0;
+    final factor = speed <= 0 ? 1.0 : speed;
+    return (span / factor).round();
+  }
+
+  /// Whether export should xfade this clip into the next.
+  bool get hasExportTransition =>
+      ClipTransitionType.isExportable(transitionType);
 
   /// Serializes to project JSON.
   Map<String, dynamic> toJson() {
@@ -116,6 +153,9 @@ class VideoClip {
       'cropOffsetX': cropOffsetX,
       'cropOffsetY': cropOffsetY,
       if (cropAspectKey != null) 'cropAspectKey': cropAspectKey,
+      if (transitionType != null) 'transitionType': transitionType,
+      'transitionDurationMs': transitionDurationMs,
+      'filter': filter.toJson(),
       if (thumbnailPath != null) 'thumbnailPath': thumbnailPath,
       if (originalFileName != null) 'originalFileName': originalFileName,
     };
@@ -123,6 +163,7 @@ class VideoClip {
 
   /// Returns a copy with optional overrides.
   VideoClip copyWith({
+    String? id,
     String? sourcePath,
     int? sourceDurationMs,
     int? trimStartMs,
@@ -137,9 +178,18 @@ class VideoClip {
     double? cropOffsetY,
     String? cropAspectKey,
     bool clearCropAspectKey = false,
+    String? transitionType,
+    int? transitionDurationMs,
+    bool clearTransition = false,
+    ClipFilterState? filter,
+    double? tint,
   }) {
+    var nextFilter = filter ?? this.filter;
+    if (tint != null) {
+      nextFilter = nextFilter.copyWith(tint: tint);
+    }
     return VideoClip(
-      id: id,
+      id: id ?? this.id,
       sourcePath: sourcePath ?? this.sourcePath,
       sourceDurationMs: sourceDurationMs ?? this.sourceDurationMs,
       trimStartMs: trimStartMs ?? this.trimStartMs,
@@ -155,6 +205,12 @@ class VideoClip {
       cropAspectKey: clearCropAspectKey
           ? null
           : (cropAspectKey ?? this.cropAspectKey),
+      transitionType: clearTransition
+          ? null
+          : (transitionType ?? this.transitionType),
+      transitionDurationMs:
+          transitionDurationMs ?? this.transitionDurationMs,
+      filter: nextFilter,
     );
   }
 

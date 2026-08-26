@@ -1,6 +1,9 @@
 // ALBUM tab — device gallery with VIDEO / PHOTO / ALL filters.
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:photo_manager/photo_manager.dart';
 
@@ -30,23 +33,73 @@ class AlbumGalleryPanel extends ConsumerStatefulWidget {
 }
 
 class _AlbumGalleryPanelState extends ConsumerState<AlbumGalleryPanel> {
+  static const _pageSize = 80;
+
   List<AssetEntity> _assets = [];
+  AssetPathEntity? _album;
   bool _loading = true;
+  bool _loadingMore = false;
+  bool _hasMore = false;
+  bool _limitedAccess = false;
   String? _error;
   bool _permanentlyDenied = false;
+  Timer? _reloadDebounce;
 
   @override
   void initState() {
     super.initState();
-    _loadAssets();
+    PhotoManager.addChangeCallback(_onLibraryChanged);
+    unawaited(PhotoManager.startChangeNotify());
+    unawaited(_loadAssets());
+  }
+
+  @override
+  void dispose() {
+    _reloadDebounce?.cancel();
+    PhotoManager.removeChangeCallback(_onLibraryChanged);
+    unawaited(PhotoManager.stopChangeNotify());
+    super.dispose();
   }
 
   @override
   void didUpdateWidget(AlbumGalleryPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.filter != widget.filter) {
-      _loadAssets();
+      unawaited(_loadAssets());
     }
+  }
+
+  void _onLibraryChanged(MethodCall _) {
+    _reloadDebounce?.cancel();
+    _reloadDebounce = Timer(const Duration(milliseconds: 400), () {
+      if (mounted) unawaited(_loadAssets(showSpinner: false));
+    });
+  }
+
+  /// No size / duration / date caps — fetch every image and video the OS allows.
+  FilterOptionGroup get _mediaFilter {
+    const unconstrainedVideo = FilterOption(
+      sizeConstraint: SizeConstraint(ignoreSize: true),
+      durationConstraint: DurationConstraint(
+        min: Duration.zero,
+        max: Duration(days: 365 * 20),
+        allowNullable: true,
+      ),
+    );
+    return FilterOptionGroup(
+      imageOption: const FilterOption(
+        sizeConstraint: SizeConstraint(ignoreSize: true),
+      ),
+      videoOption: unconstrainedVideo,
+      createTimeCond: DateTimeCond(
+        min: DateTime.fromMillisecondsSinceEpoch(0),
+        max: DateTime.now().add(const Duration(days: 1)),
+        ignore: true,
+      ),
+      orders: const [
+        OrderOption(type: OrderOptionType.createDate, asc: false),
+      ],
+    );
   }
 
   Future<bool> _ensurePermissions() async {
@@ -64,9 +117,11 @@ class _AlbumGalleryPanelState extends ConsumerState<AlbumGalleryPanel> {
       case Failure(:final message, :final code):
         _permanentlyDenied = code == 'PERMISSION_PERMANENTLY_DENIED';
         _error = message;
+        _limitedAccess = false;
         return false;
       case Success(:final data) when !data:
         _permanentlyDenied = false;
+        _limitedAccess = false;
         _error = 'Gallery permission is required to browse your album.';
         return false;
       case Success():
@@ -82,29 +137,46 @@ class _AlbumGalleryPanelState extends ConsumerState<AlbumGalleryPanel> {
       ),
     );
 
-    if (!photoState.isAuth) {
-      _permanentlyDenied = photoState == PermissionState.denied ||
-          photoState == PermissionState.restricted;
+    // isAuth is full access only. Android 14 / iOS "Select photos" is
+    // limited — that still lets PhotoManager list the chosen items.
+    if (!photoState.hasAccess) {
+      _permanentlyDenied = photoState == PermissionState.restricted;
+      _limitedAccess = false;
       _error = 'Gallery permission is required to browse your album.';
       return false;
     }
 
+    _limitedAccess = photoState.isLimited;
     _error = null;
     _permanentlyDenied = false;
     return true;
   }
 
-  Future<void> _loadAssets() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-      _permanentlyDenied = false;
-    });
+  Future<void> _loadAssets({bool showSpinner = true}) async {
+    if (showSpinner && mounted) {
+      setState(() {
+        _loading = true;
+        _error = null;
+        _permanentlyDenied = false;
+        _hasMore = false;
+        _loadingMore = false;
+      });
+    } else if (mounted) {
+      setState(() {
+        _error = null;
+        _permanentlyDenied = false;
+      });
+    }
 
     final granted = await _ensurePermissions();
     if (!granted) {
       if (mounted) {
-        setState(() => _loading = false);
+        setState(() {
+          _loading = false;
+          _album = null;
+          _assets = [];
+          _hasMore = false;
+        });
       }
       return;
     }
@@ -113,20 +185,30 @@ class _AlbumGalleryPanelState extends ConsumerState<AlbumGalleryPanel> {
       final paths = await PhotoManager.getAssetPathList(
         type: _requestType,
         onlyAll: true,
+        filterOption: _mediaFilter,
       );
       if (paths.isEmpty) {
         if (mounted) {
           setState(() {
+            _album = null;
             _assets = [];
+            _hasMore = false;
             _loading = false;
           });
         }
         return;
       }
-      final page = await paths.first.getAssetListPaged(page: 0, size: 200);
+
+      final album = paths.firstWhere(
+        (path) => path.isAll,
+        orElse: () => paths.first,
+      );
+      final page = await album.getAssetListPaged(page: 0, size: _pageSize);
       if (mounted) {
         setState(() {
+          _album = album;
           _assets = page;
+          _hasMore = page.length >= _pageSize;
           _loading = false;
         });
       }
@@ -134,7 +216,43 @@ class _AlbumGalleryPanelState extends ConsumerState<AlbumGalleryPanel> {
       if (mounted) {
         setState(() {
           _loading = false;
+          _album = null;
+          _assets = [];
+          _hasMore = false;
           _error = 'Could not load gallery.';
+        });
+      }
+    }
+  }
+
+  Future<void> _loadMore() async {
+    final album = _album;
+    if (album == null || _loading || _loadingMore || !_hasMore) return;
+
+    setState(() => _loadingMore = true);
+    try {
+      final pageIndex = _assets.length ~/ _pageSize;
+      final page = await album.getAssetListPaged(
+        page: pageIndex,
+        size: _pageSize,
+      );
+      if (!mounted) return;
+      setState(() {
+        if (page.isEmpty) {
+          _hasMore = false;
+        } else {
+          final seen = _assets.map((asset) => asset.id).toSet();
+          final fresh = page.where((asset) => seen.add(asset.id)).toList();
+          _assets = [..._assets, ...fresh];
+          _hasMore = page.length >= _pageSize;
+        }
+        _loadingMore = false;
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _loadingMore = false;
+          _hasMore = false;
         });
       }
     }
@@ -142,6 +260,11 @@ class _AlbumGalleryPanelState extends ConsumerState<AlbumGalleryPanel> {
 
   Future<void> _openSettings() async {
     await const PermissionService().openAppSettingsPage();
+  }
+
+  Future<void> _manageLimitedSelection() async {
+    await PhotoManager.presentLimited(type: _requestType);
+    if (mounted) await _loadAssets(showSpinner: false);
   }
 
   RequestType get _requestType {
@@ -176,50 +299,85 @@ class _AlbumGalleryPanelState extends ConsumerState<AlbumGalleryPanel> {
       return _PermissionPrompt(
         message: _error!,
         permanentlyDenied: _permanentlyDenied,
-        onRetry: _loadAssets,
-        onOpenSettings: _openSettings,
+        onRetry: () => unawaited(_loadAssets()),
+        onOpenSettings: () => unawaited(_openSettings()),
       );
     }
     if (_assets.isEmpty) {
-      return Center(
-        child: Text(
-          'No media found',
-          style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                color: home.actionLabelColor.withValues(alpha: 0.7),
+      return Column(
+        children: [
+          if (_limitedAccess) _LimitedAccessBanner(
+            onManage: () => unawaited(_manageLimitedSelection()),
+          ),
+          Expanded(
+            child: Center(
+              child: Text(
+                _limitedAccess
+                    ? 'No selected media yet. Tap Manage to add photos or videos.'
+                    : 'No media found',
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                      color: home.actionLabelColor.withValues(alpha: 0.7),
+                    ),
               ),
-        ),
+            ),
+          ),
+        ],
       );
     }
 
-    return GalleryMediaGrid(
-      itemCount: _assets.length,
-      itemBuilder: (context, index) {
-        final asset = _assets[index];
-        return GestureDetector(
-          onTap: () => _onTap(asset),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(GalleryLayout.tileRadius),
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                GalleryAssetThumbnail(
-                  entity: asset,
-                  thumbnailSize: const ThumbnailSize.square(300),
-                  fit: BoxFit.cover,
-                ),
-                if (asset.type == AssetType.video)
-                  Positioned(
-                    left: 6,
-                    bottom: 6,
-                    child: GalleryDurationBadge(
-                      label: _formatDuration(asset.duration),
-                    ),
+    return Column(
+      children: [
+        if (_limitedAccess)
+          _LimitedAccessBanner(
+            onManage: () => unawaited(_manageLimitedSelection()),
+          ),
+        Expanded(
+          child: GalleryMediaGrid(
+            itemCount: _assets.length,
+            onEndReached: () => unawaited(_loadMore()),
+            itemBuilder: (context, index) {
+              final asset = _assets[index];
+              return GestureDetector(
+                onTap: () => _onTap(asset),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(GalleryLayout.tileRadius),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      GalleryAssetThumbnail(
+                        entity: asset,
+                        thumbnailSize: const ThumbnailSize.square(300),
+                        fit: BoxFit.cover,
+                      ),
+                      if (asset.type == AssetType.video)
+                        Positioned(
+                          left: 6,
+                          bottom: 6,
+                          child: GalleryDurationBadge(
+                            label: _formatDuration(asset.duration),
+                          ),
+                        ),
+                    ],
                   ),
-              ],
+                ),
+              );
+            },
+          ),
+        ),
+        if (_loadingMore)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: SizedBox(
+              width: 22,
+              height: 22,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: home.linkTextColor,
+              ),
             ),
           ),
-        );
-      },
+      ],
     );
   }
 
@@ -230,6 +388,46 @@ class _AlbumGalleryPanelState extends ConsumerState<AlbumGalleryPanel> {
       return '$m:${s.toString().padLeft(2, '0')}';
     }
     return ':${s.toString().padLeft(2, '0')}';
+  }
+}
+
+class _LimitedAccessBanner extends StatelessWidget {
+  const _LimitedAccessBanner({required this.onManage});
+
+  final VoidCallback onManage;
+
+  @override
+  Widget build(BuildContext context) {
+    final home = context.editorHomeTheme;
+    final theme = Theme.of(context);
+    return Material(
+      color: home.createCardColor.withValues(alpha: 0.92),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Showing selected media only. Manage access to add more.',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: home.brandTextColor,
+                ),
+              ),
+            ),
+            TextButton(
+              onPressed: onManage,
+              child: Text(
+                'Manage',
+                style: TextStyle(
+                  color: home.linkTextColor,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }
 

@@ -11,6 +11,8 @@ list(APPEND FLUTTER_PLUGIN_LIST
   firebase_storage
   gal
   permission_handler_windows
+  pro_video_editor
+  record_windows
   sentry_flutter
   share_plus
   url_launcher_windows

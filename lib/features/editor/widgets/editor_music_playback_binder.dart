@@ -1,4 +1,4 @@
-// Keeps BGM in sync with the video preview playback clock.
+// Keeps BGM / voiceover in sync with the video preview playback clock.
 
 import 'dart:async';
 import 'dart:io';
@@ -6,12 +6,19 @@ import 'dart:io';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:just_audio/just_audio.dart';
+import 'package:path_provider/path_provider.dart';
 
+import '../../export/utils/audio_track_bake.dart';
 import '../../projects/models/audio_track.dart';
 import '../../projects/models/editor_project.dart';
 import '../providers/editor_playback_provider.dart';
+import '../providers/editor_provider.dart';
+import '../utils/timeline_layout.dart';
 
-/// Invisible binder: plays the first [AudioTrack] alongside the video preview.
+/// Invisible binder: plays overlapping [AudioTrack]s with the video preview.
+///
+/// While the video is playing, music free-runs. We only seek on play/pause,
+/// scrub, clip jumps, or large drift — per-frame seeks were chopping audio.
 class EditorMusicPlaybackBinder extends ConsumerStatefulWidget {
   const EditorMusicPlaybackBinder({
     super.key,
@@ -27,107 +34,352 @@ class EditorMusicPlaybackBinder extends ConsumerStatefulWidget {
       _EditorMusicPlaybackBinderState();
 }
 
+class _TrackPlayer {
+  _TrackPlayer(this.trackId)
+      : player = AudioPlayer(
+          handleInterruptions: false,
+          handleAudioSessionActivation: false,
+        );
+
+  final String trackId;
+  final AudioPlayer player;
+  String? loadedKey;
+  bool outOfRange = true;
+  int lastSeekMs = 0;
+  double lastVolume = -1;
+  double lastSpeed = 1;
+  LoopMode lastLoop = LoopMode.off;
+  bool disposed = false;
+
+  Future<void> dispose() async {
+    disposed = true;
+    try {
+      await player.stop();
+    } catch (_) {}
+    try {
+      await player.dispose();
+    } catch (_) {}
+  }
+}
+
 class _EditorMusicPlaybackBinderState
     extends ConsumerState<EditorMusicPlaybackBinder> {
-  final AudioPlayer _player = AudioPlayer(
-    handleInterruptions: false,
-    handleAudioSessionActivation: false,
-  );
-  String? _loadedTrackId;
-  bool _seeking = false;
+  final _players = <String, _TrackPlayer>{};
+  Directory? _fxDir;
+  Timer? _clock;
+  bool _syncing = false;
+  bool _resyncAfter = false;
+  bool _forceAfter = false;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _syncSource());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(_syncAll(forceSeek: true));
+      _armClock();
+    });
   }
 
   @override
   void didUpdateWidget(covariant EditorMusicPlaybackBinder oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final oldIds = oldWidget.project.audioTracks.map((t) => t.id).join();
-    final newIds = widget.project.audioTracks.map((t) => t.id).join();
-    if (oldIds != newIds) {
-      unawaited(_syncSource());
+    if (!_sameMix(oldWidget.project, widget.project)) {
+      unawaited(
+        _syncAll(forceSeek: _sourceChanged(oldWidget.project)),
+      );
     }
   }
 
-  AudioTrack? get _activeTrack {
-    final tracks = widget.project.audioTracks;
-    if (tracks.isEmpty) return null;
-    return tracks.first;
+  bool _sourceChanged(EditorProject a) {
+    if (a.audioTracks.length != widget.project.audioTracks.length) return true;
+    for (var i = 0; i < a.audioTracks.length; i++) {
+      final x = a.audioTracks[i];
+      final y = widget.project.audioTracks[i];
+      if (x.id != y.id || x.sourcePath != y.sourcePath) return true;
+    }
+    return false;
   }
 
-  Future<void> _syncSource() async {
-    final track = _activeTrack;
-    if (track == null) {
-      _loadedTrackId = null;
-      await _player.stop();
+  bool _sameMix(EditorProject a, EditorProject b) {
+    if (a.originalAudioVolume != b.originalAudioVolume ||
+        a.originalAudioMuted != b.originalAudioMuted ||
+        a.autoDuckMusic != b.autoDuckMusic) {
+      return false;
+    }
+    if (a.audioTracks.length != b.audioTracks.length) return false;
+    for (var i = 0; i < a.audioTracks.length; i++) {
+      final x = a.audioTracks[i];
+      final y = b.audioTracks[i];
+      if (x.id != y.id ||
+          x.sourcePath != y.sourcePath ||
+          x.volume != y.volume ||
+          x.muted != y.muted ||
+          x.speed != y.speed ||
+          x.fadeInMs != y.fadeInMs ||
+          x.fadeOutMs != y.fadeOutMs ||
+          x.denoise != y.denoise ||
+          x.pitchSemitones != y.pitchSemitones ||
+          x.bassBoost != y.bassBoost ||
+          x.loop != y.loop ||
+          x.lane != y.lane ||
+          x.timelineStartMs != y.timelineStartMs ||
+          x.trimStartMs != y.trimStartMs ||
+          x.effectiveTrimEndMs != y.effectiveTrimEndMs) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  int _timelineMs(EditorPlaybackState playback) {
+    if (playback.isScrubbing || playback.playheadTimelineMs > 0) {
+      return playback.playheadTimelineMs;
+    }
+    final clips = widget.project.videoClips;
+    if (clips.isEmpty) return playback.playheadTimelineMs;
+    final selected = ref
+        .read(selectedClipIndexProvider(widget.project.id))
+        .clamp(0, clips.length - 1);
+    return videoSourceToTimelineMs(
+      clip: clips[selected],
+      sourceMs: playback.position.inMilliseconds,
+    );
+  }
+
+  void _armClock() {
+    _clock ??= Timer.periodic(const Duration(milliseconds: 120), (_) {
+      if (!mounted) return;
+      final playback = ref.read(editorPlaybackProvider);
+      if (!playback.isPlaying || playback.isScrubbing) return;
+      unawaited(_syncAll());
+    });
+  }
+
+  Future<void> _syncAll({bool forceSeek = false}) async {
+    if (_syncing) {
+      _resyncAfter = true;
+      _forceAfter = _forceAfter || forceSeek;
       return;
     }
-    if (_loadedTrackId == track.id) return;
-    if (!File(track.sourcePath).existsSync()) return;
+    _syncing = true;
+    try {
+      var force = forceSeek;
+      do {
+        _resyncAfter = false;
+        final useForce = force || _forceAfter;
+        _forceAfter = false;
+        force = false;
+        await _syncBody(forceSeek: useForce);
+      } while (_resyncAfter && mounted);
+    } finally {
+      _syncing = false;
+    }
+  }
+
+  Future<Directory> _previewDir() async {
+    final existing = _fxDir;
+    if (existing != null) return existing;
+    final tmp = await getTemporaryDirectory();
+    final dir = Directory('${tmp.path}/clipkit_preview_fx');
+    if (!dir.existsSync()) {
+      await dir.create(recursive: true);
+    }
+    _fxDir = dir;
+    return dir;
+  }
+
+  Future<void> _syncBody({required bool forceSeek}) async {
+    if (!mounted) return;
+    final playback = ref.read(editorPlaybackProvider);
+    final tracks = widget.project.audioTracks;
+    final liveIds = tracks.map((t) => t.id).toSet();
+    for (final id in _players.keys.toList()) {
+      if (!liveIds.contains(id)) {
+        await _players.remove(id)?.dispose();
+      }
+    }
+    for (final track in tracks) {
+      _players.putIfAbsent(track.id, () => _TrackPlayer(track.id));
+    }
+
+    for (final track in tracks) {
+      if (!mounted) return;
+      final player = _players[track.id];
+      if (player == null || player.disposed) continue;
+      await _syncTrack(
+        player,
+        track,
+        playback,
+        forceSeek: forceSeek,
+      );
+    }
+  }
+
+  Future<void> _ensureSource(
+    _TrackPlayer slot,
+    AudioTrack track,
+    String playPath,
+    bool fxBaked,
+  ) async {
+    final key =
+        '$playPath|${track.trimStartMs}|${track.effectiveTrimEndMs}|$fxBaked';
+    if (slot.loadedKey == key) return;
+    if (fxBaked) {
+      await slot.player.setFilePath(playPath, preload: true);
+    } else {
+      await slot.player.setAudioSource(
+        ClippingAudioSource(
+          child: AudioSource.file(playPath),
+          start: Duration(milliseconds: track.trimStartMs),
+          end: Duration(milliseconds: track.effectiveTrimEndMs),
+        ),
+        preload: true,
+      );
+    }
+    slot.loadedKey = key;
+    slot.lastSeekMs = 0;
+  }
+
+  int _expectedLocalMs(AudioTrack track, int timelineMs) {
+    var local = audioSourceMsAtTimeline(track: track, timelineMs: timelineMs) -
+        track.trimStartMs;
+    if (local < 0) local = 0;
+    return local;
+  }
+
+  Future<void> _syncTrack(
+    _TrackPlayer slot,
+    AudioTrack track,
+    EditorPlaybackState playback, {
+    required bool forceSeek,
+  }) async {
+    if (slot.disposed) return;
+    final timelineMs = _timelineMs(playback);
+    final videoEnd = videoTimelineEndMs(widget.project.videoClips);
+    final duckWindows = widget.project.autoDuckMusic
+        ? voiceoverDuckWindows(widget.project.audioTracks)
+        : const <({int startMs, int endMs})>[];
+    final duck = timelineHasVoiceover(
+      windows: duckWindows,
+      timelineMs: timelineMs,
+    );
+    final span = audioTimelineSpanMs(track, videoEndMs: videoEnd);
+    final start = track.timelineStartMs;
+    final inRange = timelineMs >= start && timelineMs < start + span;
+    final wantPlay = playback.isPlaying && !playback.isScrubbing && inRange;
+
+    if (!inRange || track.muted || !File(track.sourcePath).existsSync()) {
+      slot.outOfRange = true;
+      try {
+        if (slot.player.playing) await slot.player.pause();
+      } catch (_) {}
+      return;
+    }
+
+    var playPath = track.sourcePath;
+    if (audioTrackNeedsPreviewFx(track)) {
+      try {
+        final dir = await _previewDir();
+        playPath = await bakePreviewAudioFx(track: track, workDir: dir) ??
+            track.sourcePath;
+      } catch (_) {
+        playPath = track.sourcePath;
+      }
+    }
+    if (slot.disposed) return;
+    final fxBaked = playPath != track.sourcePath;
+    try {
+      await _ensureSource(slot, track, playPath, fxBaked);
+    } catch (_) {
+      slot.loadedKey = null;
+      return;
+    }
+    if (slot.disposed) return;
 
     try {
-      await _player.setFilePath(track.sourcePath);
-      await _player.setVolume(track.volume.clamp(0.0, 1.0));
-      if (track.trimStartMs > 0) {
-        await _player.seek(Duration(milliseconds: track.trimStartMs));
+      final speed = track.speed <= 0 ? 1.0 : track.speed.clamp(0.25, 4.0);
+      if ((slot.lastSpeed - speed).abs() > 0.01) {
+        await slot.player.setSpeed(speed);
+        slot.lastSpeed = speed;
       }
-      _loadedTrackId = track.id;
-      await _syncPlayback(ref.read(editorPlaybackProvider));
-    } catch (_) {
-      _loadedTrackId = null;
-    }
-  }
+      final loop = track.loop ? LoopMode.one : LoopMode.off;
+      if (slot.lastLoop != loop) {
+        await slot.player.setLoopMode(loop);
+        slot.lastLoop = loop;
+      }
+    } catch (_) {}
 
-  Future<void> _syncPlayback(EditorPlaybackState playback) async {
-    final track = _activeTrack;
-    if (track == null || _loadedTrackId == null) return;
-
-    final targetVol = track.volume.clamp(0.0, 1.0);
-    if ((_player.volume - targetVol).abs() > 0.01) {
-      await _player.setVolume(targetVol);
-    }
-
-    final timelineMs = playback.position.inMilliseconds;
-    final localMs = timelineMs - track.timelineStartMs + track.trimStartMs;
-    final endMs = track.effectiveTrimEndMs;
-
-    if (localMs < track.trimStartMs || localMs >= endMs) {
-      if (_player.playing) await _player.pause();
-      return;
-    }
-
-    final target = Duration(milliseconds: localMs);
-    final current = _player.position;
-    if (!_seeking &&
-        (current - target).abs() > const Duration(milliseconds: 350)) {
-      _seeking = true;
+    final targetVol = audioPlaybackVolumeAtTimeline(
+      track: track,
+      timelineMs: timelineMs,
+      videoEndMs: videoEnd,
+      duckUnderVoiceover: duck,
+    );
+    if ((slot.lastVolume - targetVol).abs() >= 0.02) {
       try {
-        await _player.seek(target);
-      } finally {
-        _seeking = false;
-      }
+        await slot.player.setVolume(targetVol.clamp(0.0, 1.0));
+        slot.lastVolume = targetVol;
+      } catch (_) {}
     }
 
-    if (playback.isPlaying) {
-      if (!_player.playing) await _player.play();
-    } else if (_player.playing) {
-      await _player.pause();
+    final expected = _expectedLocalMs(track, timelineMs);
+    final drift = (slot.player.position.inMilliseconds - expected).abs();
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final entering = slot.outOfRange;
+    slot.outOfRange = false;
+    final seek = previewAudioNeedsSeek(
+          driftMs: drift,
+          playing: wantPlay,
+          scrubbing: playback.isScrubbing,
+          forceSeek: forceSeek || entering,
+          nowMs: nowMs,
+          lastSeekMs: slot.lastSeekMs,
+        );
+    if (seek) {
+      try {
+        await slot.player.seek(Duration(milliseconds: expected));
+        slot.lastSeekMs = nowMs;
+      } catch (_) {}
     }
+
+    try {
+      if (wantPlay) {
+        if (!slot.player.playing) {
+          unawaited(slot.player.play());
+        }
+      } else if (slot.player.playing) {
+        await slot.player.pause();
+      }
+    } catch (_) {}
   }
 
   @override
   void dispose() {
-    unawaited(_player.dispose());
+    _clock?.cancel();
+    for (final player in _players.values) {
+      unawaited(player.dispose());
+    }
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    ref.listen<EditorPlaybackState>(editorPlaybackProvider, (_, next) {
-      unawaited(_syncPlayback(next));
+    ref.listen<EditorPlaybackState>(editorPlaybackProvider, (prev, next) {
+      final playChanged = prev?.isPlaying != next.isPlaying;
+      final scrubChanged = prev?.isScrubbing != next.isScrubbing;
+      final scrubMove = next.isScrubbing &&
+          prev?.playheadTimelineMs != next.playheadTimelineMs;
+      final jumped = prev != null &&
+          !next.isScrubbing &&
+          (next.playheadTimelineMs - prev.playheadTimelineMs).abs() > 400;
+      if (playChanged || scrubChanged || scrubMove || jumped) {
+        unawaited(
+          _syncAll(
+            forceSeek: playChanged || scrubChanged || scrubMove || jumped,
+          ),
+        );
+      }
     });
     return widget.child;
   }

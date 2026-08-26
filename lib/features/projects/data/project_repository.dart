@@ -219,6 +219,16 @@ class ProjectRepository implements IProjectRepository {
           updatedAt: now,
           version: data.version,
           videoClips: data.videoClips,
+          audioTracks: data.audioTracks,
+          textLayers: data.textLayers,
+          stickerLayers: data.stickerLayers,
+          pipLayers: data.pipLayers,
+          overlayStack: data.overlayStack,
+          originalAudioVolume: data.originalAudioVolume,
+          originalAudioMuted: data.originalAudioMuted,
+          originalAudioDenoise: data.originalAudioDenoise,
+          autoDuckMusic: data.autoDuckMusic,
+          look: data.look,
         );
         return _save(copy);
     }

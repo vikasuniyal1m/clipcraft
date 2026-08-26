@@ -62,12 +62,45 @@ class _ExportSheetBodyState extends ConsumerState<_ExportSheetBody> {
     final theme = Theme.of(context);
     final exportState = ref.watch(exportActionProvider);
     final (outW, outH) = _resolution.outputSize(widget.project.canvas);
+    final hasGifStickers = widget.project.stickerLayers.any((l) => l.isGif);
 
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text('Export video', style: theme.textTheme.titleLarge),
+        const SizedBox(height: AppConstants.compactPadding),
+        if (hasGifStickers)
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: theme.colorScheme.errorContainer.withValues(alpha: 0.3),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: theme.colorScheme.error.withValues(alpha: 0.4),
+                width: 1,
+              ),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.warning_amber_rounded,
+                  color: theme.colorScheme.error,
+                  size: 20,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'Animated GIF stickers cannot be exported. '
+                    'Remove GIF stickers or export as static images before exporting.',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.error,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         const SizedBox(height: AppConstants.compactPadding),
         Text('Resolution', style: theme.textTheme.titleSmall),
         const SizedBox(height: 8),
@@ -159,15 +192,46 @@ class _ExportSheetBodyState extends ConsumerState<_ExportSheetBody> {
                 ),
               ],
             ),
-          ExportUiError(:final message) => Column(
+          ExportUiError(:final message, :final code) => Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text(
-                  message,
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: theme.colorScheme.error,
+                if (code == 'GIF_EXPORT_NOT_SUPPORTED')
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.errorContainer.withValues(alpha: 0.3),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: theme.colorScheme.error.withValues(alpha: 0.4),
+                        width: 1,
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.gif_box_rounded,
+                          color: theme.colorScheme.error,
+                          size: 24,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            message,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: theme.colorScheme.error,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  )
+                else
+                  Text(
+                    message,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: theme.colorScheme.error,
+                    ),
                   ),
-                ),
                 const SizedBox(height: AppConstants.compactPadding),
                 CustomButton(
                   label: 'Try again',

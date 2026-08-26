@@ -69,7 +69,7 @@ class ExportActionNotifier extends Notifier<ExportUiState> {
     state = const ExportUiIdle();
   }
 
-  /// Cancels active FFmpeg work.
+  /// Cancels active export work.
   Future<void> cancelExport() async {
     await _repository.cancelActiveExport();
     state = const ExportUiIdle();

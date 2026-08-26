@@ -3,10 +3,10 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/scheduler.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:video_player/video_player.dart';
 
+import '../../projects/models/video_clip.dart';
 import '../utils/timeline_layout.dart';
 
 /// Live playback snapshot for the editor chrome.
@@ -19,6 +19,8 @@ class EditorPlaybackState {
     this.position = Duration.zero,
     this.trimStart = Duration.zero,
     this.trimEnd = Duration.zero,
+    this.scrubRevision = 0,
+    this.playheadTimelineMs = 0,
   });
 
   final bool isReady;
@@ -28,6 +30,12 @@ class EditorPlaybackState {
   final Duration trimStart;
   final Duration trimEnd;
 
+  /// Increments after a completed scrub seek so the preview can rebuild.
+  final int scrubRevision;
+
+  /// Global timeline playhead (ms). Updated during scrub so audio can follow.
+  final int playheadTimelineMs;
+
   EditorPlaybackState copyWith({
     bool? isReady,
     bool? isPlaying,
@@ -35,6 +43,8 @@ class EditorPlaybackState {
     Duration? position,
     Duration? trimStart,
     Duration? trimEnd,
+    int? scrubRevision,
+    int? playheadTimelineMs,
   }) {
     return EditorPlaybackState(
       isReady: isReady ?? this.isReady,
@@ -43,6 +53,8 @@ class EditorPlaybackState {
       position: position ?? this.position,
       trimStart: trimStart ?? this.trimStart,
       trimEnd: trimEnd ?? this.trimEnd,
+      scrubRevision: scrubRevision ?? this.scrubRevision,
+      playheadTimelineMs: playheadTimelineMs ?? this.playheadTimelineMs,
     );
   }
 }
@@ -53,43 +65,111 @@ class EditorPlaybackNotifier extends StateNotifier<EditorPlaybackState> {
 
   VideoPlayerController? _controller;
   VoidCallback? _listener;
+  String? _boundClipId;
+  int _bindGeneration = 0;
   bool _scrubbing = false;
-  bool _scrubTickerActive = false;
+  bool _resumeAfterScrub = false;
+  bool _sequencePlaying = false;
   double _volumeBeforeScrub = 1;
+  String? _targetClipId;
   int? _targetScrubMs;
-  int? _lastSeekMs;
+  int? _appliedScrubMs;
+  Future<void>? _seekLoop;
+  int _clipTimelineStartMs = 0;
+  int _trimStartBoundMs = 0;
+  double _playbackSpeed = 1.0;
+
+  /// Source ms to seek when the next clip binds after a transition advance.
+  int? _resumeSourceMs;
+
+  /// Remember where the next clip should start after a live transition.
+  void setNextClipResumeSourceMs(int? sourceMs) {
+    _resumeSourceMs = sourceMs;
+  }
+
+  /// Consumes a one-shot resume position for the next [bind].
+  int? takeNextClipResumeSourceMs() {
+    final ms = _resumeSourceMs;
+    _resumeSourceMs = null;
+    return ms;
+  }
 
   /// Attaches [controller] and trim bounds for chrome controls.
   Future<void> bind({
     required VideoPlayerController controller,
     required int trimStartMs,
     required int trimEndMs,
+    String? clipId,
+    int timelineStartMs = 0,
+    double playbackSpeed = 1.0,
   }) async {
     _detachListener();
+    _bindGeneration++;
     _controller = controller;
-    _lastSeekMs = null;
+    _boundClipId = clipId;
+    _appliedScrubMs = null;
+    _clipTimelineStartMs = timelineStartMs;
+    _trimStartBoundMs = trimStartMs;
+    _playbackSpeed = playbackSpeed <= 0 ? 1.0 : playbackSpeed;
     _listener = () {
       final c = _controller;
       if (c == null || !c.value.isInitialized) return;
       if (_scrubbing) return;
+      final sourceMs = c.value.position.inMilliseconds;
+      final playing = c.value.isPlaying || _sequencePlaying;
+      final timelineMs = _timelineFromSource(sourceMs);
+      if (state.isReady &&
+          state.isPlaying == playing &&
+          !state.isScrubbing &&
+          state.position.inMilliseconds == sourceMs &&
+          state.playheadTimelineMs == timelineMs) {
+        return;
+      }
       state = state.copyWith(
         isReady: true,
-        isPlaying: c.value.isPlaying,
+        isPlaying: playing,
         isScrubbing: false,
         position: c.value.position,
         trimStart: Duration(milliseconds: trimStartMs),
         trimEnd: Duration(milliseconds: trimEndMs),
+        playheadTimelineMs: timelineMs,
       );
     };
     controller.addListener(_listener!);
     _listener!();
     if (_scrubbing && _targetScrubMs != null) {
-      _kickScrubTicker();
+      _scheduleLatestSeek();
+    } else if (_sequencePlaying && !controller.value.isPlaying) {
+      unawaited(controller.play());
     }
+  }
+
+  int _timelineFromSource(int sourceMs) {
+    final speed = _playbackSpeed <= 0 ? 1.0 : _playbackSpeed;
+    final local = ((sourceMs - _trimStartBoundMs) / speed).round();
+    final ms = _clipTimelineStartMs + local;
+    return ms < 0 ? 0 : ms;
+  }
+
+  /// True while play should continue across clip switches.
+  bool get sequencePlaying => _sequencePlaying;
+
+  /// Keep playing into the next timeline clip.
+  void markSequencePlaying() {
+    _sequencePlaying = true;
+  }
+
+  /// Stop sequence play (pause or last clip ended).
+  void markSequenceStopped() {
+    _sequencePlaying = false;
   }
 
   /// Updates trim bounds without rebinding the controller.
   void updateTrim({required int trimStartMs, required int trimEndMs}) {
+    if (state.trimStart.inMilliseconds == trimStartMs &&
+        state.trimEnd.inMilliseconds == trimEndMs) {
+      return;
+    }
     state = state.copyWith(
       trimStart: Duration(milliseconds: trimStartMs),
       trimEnd: Duration(milliseconds: trimEndMs),
@@ -99,9 +179,17 @@ class EditorPlaybackNotifier extends StateNotifier<EditorPlaybackState> {
   /// Clears binding when the preview disposes.
   void unbind(VideoPlayerController? controller) {
     if (controller != null && !identical(controller, _controller)) return;
+    _bindGeneration++;
     _detachListener();
     _controller = null;
-    state = EditorPlaybackState(isScrubbing: _scrubbing);
+    _boundClipId = null;
+    _appliedScrubMs = null;
+    state = EditorPlaybackState(
+      isScrubbing: _scrubbing,
+      isPlaying: _sequencePlaying && !_scrubbing,
+      scrubRevision: state.scrubRevision,
+      playheadTimelineMs: state.playheadTimelineMs,
+    );
   }
 
   void _detachListener() {
@@ -111,23 +199,21 @@ class EditorPlaybackNotifier extends StateNotifier<EditorPlaybackState> {
     _listener = null;
   }
 
-  /// Finger went down on the timeline — mute and take over the decoder.
+  /// Finger went down on the timeline — mute, pause, and take over seeking.
   void beginScrub() {
     if (_scrubbing) return;
     _scrubbing = true;
     final c = _controller;
+    _resumeAfterScrub = state.isPlaying || (c?.value.isPlaying ?? false);
+    _sequencePlaying = false;
     if (c != null && c.value.isInitialized) {
       _volumeBeforeScrub = c.value.volume;
-      // ignore: discarded_futures
-      c.setVolume(0);
-      // Keep decoder hot so every seek paints (no await — don't block drag).
-      if (!c.value.isPlaying) {
-        // ignore: discarded_futures
-        c.play();
+      unawaited(c.setVolume(0));
+      if (c.value.isPlaying) {
+        unawaited(c.pause());
       }
     }
     state = state.copyWith(isScrubbing: true, isPlaying: false);
-    _kickScrubTicker();
   }
 
   /// Stores [sourceMs] for the next bound controller (clip switch while scrubbing).
@@ -135,77 +221,189 @@ class EditorPlaybackNotifier extends StateNotifier<EditorPlaybackState> {
     _targetScrubMs = sourceMs;
   }
 
-  /// Timeline moved — preview should show [sourceMs] immediately while dragging.
-  void scrubToSourceMs(int sourceMs) {
+  /// Timeline moved — preview should show [sourceMs] on [clipId].
+  void scrubToSourceMs(
+    int sourceMs, {
+    String? clipId,
+    int? playheadTimelineMs,
+  }) {
+    if (clipId != null) {
+      _targetClipId = clipId;
+    }
     _targetScrubMs = sourceMs;
     if (!_scrubbing) {
       beginScrub();
     }
-    _pushSeekNow();
-    _kickScrubTicker();
+    if (playheadTimelineMs != null) {
+      state = state.copyWith(
+        isScrubbing: true,
+        isPlaying: false,
+        playheadTimelineMs: playheadTimelineMs < 0 ? 0 : playheadTimelineMs,
+      );
+    }
+    _scheduleLatestSeek();
   }
 
-  /// Finger lifted — freeze on the last frame and restore volume.
+  /// Finger lifted — apply the last requested frame, then restore play if needed.
   Future<void> endScrub() async {
-    _scrubbing = false;
-    _scrubTickerActive = false;
+    final shouldResume = _resumeAfterScrub;
+    _scheduleLatestSeek();
+    final pending = _seekLoop;
+    if (pending != null) {
+      await pending;
+    }
     final c = _controller;
     final target = _targetScrubMs;
-    if (c == null || !c.value.isInitialized || target == null) {
+    final gen = _bindGeneration;
+    if (c != null &&
+        c.value.isInitialized &&
+        target != null &&
+        _clipMatchesTarget()) {
+      await _seekOnController(c, gen, _clampedSourceMs(c, target));
+    }
+    _scrubbing = false;
+    if (!identical(_controller, c) || c == null || !c.value.isInitialized) {
       state = state.copyWith(isScrubbing: false, isPlaying: false);
       return;
     }
-    final ms = _clampedSourceMs(c, target);
     try {
-      await c.seekTo(Duration(milliseconds: ms));
-      await c.pause();
-      await c.setVolume(_volumeBeforeScrub);
-    } catch (_) {
-      // Controller swapped while settling.
-    }
+      if (shouldResume) {
+        _sequencePlaying = true;
+        await c.setVolume(_volumeBeforeScrub);
+        await c.play();
+      } else {
+        _sequencePlaying = false;
+        await c.pause();
+        await c.setVolume(_volumeBeforeScrub);
+      }
+    } catch (_) {}
     if (!identical(_controller, c)) return;
-    _lastSeekMs = ms;
     state = state.copyWith(
       isReady: true,
-      isPlaying: false,
+      isPlaying: shouldResume,
       isScrubbing: false,
-      position: Duration(milliseconds: ms),
+      position: c.value.position,
+      playheadTimelineMs: _timelineFromSource(c.value.position.inMilliseconds),
+      scrubRevision: state.scrubRevision + 1,
     );
   }
 
-  void _kickScrubTicker() {
-    if (_scrubTickerActive || !_scrubbing) return;
-    _scrubTickerActive = true;
-    SchedulerBinding.instance.scheduleFrameCallback(_onScrubTick);
+  void _scheduleLatestSeek() {
+    _seekLoop ??= _drainLatestSeek().whenComplete(() {
+      _seekLoop = null;
+      if (!_scrubbing) return;
+      if (_hasPendingTarget()) {
+        _scheduleLatestSeek();
+      }
+    });
   }
 
-  void _onScrubTick(Duration _) {
-    if (!_scrubbing) {
-      _scrubTickerActive = false;
-      return;
-    }
-    _pushSeekNow();
-    SchedulerBinding.instance.scheduleFrameCallback(_onScrubTick);
+  bool _clipMatchesTarget() {
+    final targetId = _targetClipId;
+    final boundId = _boundClipId;
+    if (targetId == null || boundId == null) return true;
+    return targetId == boundId;
   }
 
-  /// Fire-and-forget seek — never await while dragging (that caused "update on stop").
-  void _pushSeekNow() {
+  bool _hasPendingTarget() {
     final c = _controller;
     final target = _targetScrubMs;
-    if (!_scrubbing || c == null || !c.value.isInitialized || target == null) {
-      return;
+    if (c == null || !c.value.isInitialized || target == null) return false;
+    if (!_clipMatchesTarget()) return false;
+    return _appliedScrubMs != _clampedSourceMs(c, target);
+  }
+
+  /// One in-flight seek at a time; always applies the latest [_targetScrubMs].
+  Future<void> _drainLatestSeek() async {
+    while (_scrubbing) {
+      final c = _controller;
+      final target = _targetScrubMs;
+      final gen = _bindGeneration;
+      if (c == null || !c.value.isInitialized || target == null) {
+        return;
+      }
+      if (!_clipMatchesTarget()) {
+        return;
+      }
+      if (c.value.isPlaying) {
+        try {
+          await c.pause();
+        } catch (_) {
+          return;
+        }
+        if (!_stillBound(c, gen) || !_scrubbing) return;
+      }
+      final ms = _clampedSourceMs(c, target);
+      if (_appliedScrubMs == ms) {
+        return;
+      }
+      final ok = await _seekOnController(c, gen, ms);
+      if (!ok) return;
     }
-    final ms = _clampedSourceMs(c, target);
-    if (_lastSeekMs != null && (ms - _lastSeekMs!).abs() < 12) return;
-    _lastSeekMs = ms;
-    // ignore: discarded_futures
-    c.setVolume(0);
-    if (!c.value.isPlaying) {
-      // ignore: discarded_futures
-      c.play();
+  }
+
+  Future<bool> _seekOnController(
+    VideoPlayerController c,
+    int gen,
+    int ms,
+  ) async {
+    try {
+      await c.seekTo(Duration(milliseconds: ms));
+    } catch (_) {
+      return false;
     }
-    // ignore: discarded_futures
-    c.seekTo(Duration(milliseconds: ms));
+    if (!_stillBound(c, gen)) return false;
+    await _waitUntilSeekPresented(c, gen);
+    if (!_stillBound(c, gen)) return false;
+    if (_targetScrubMs != null &&
+        _clipMatchesTarget() &&
+        _clampedSourceMs(c, _targetScrubMs!) != ms) {
+      // Newer timestamp arrived; do not publish this stale seek.
+      return true;
+    }
+    _appliedScrubMs = ms;
+    state = state.copyWith(
+      isReady: true,
+      isPlaying: false,
+      isScrubbing: true,
+      position: Duration(milliseconds: ms),
+      scrubRevision: state.scrubRevision + 1,
+    );
+    return true;
+  }
+
+  bool _stillBound(VideoPlayerController c, int gen) {
+    return identical(_controller, c) && gen == _bindGeneration;
+  }
+
+  /// Wait for ExoPlayer/AVPlayer to leave buffering after seekTo.
+  ///
+  /// [VideoPlayerController.seekTo] returns when the platform method returns,
+  /// which is before the decoded frame is on the texture.
+  Future<void> _waitUntilSeekPresented(
+    VideoPlayerController c,
+    int gen,
+  ) async {
+    if (!_stillBound(c, gen)) return;
+    if (!c.value.isBuffering) {
+      await Future<void>.value();
+      if (!_stillBound(c, gen) || !c.value.isBuffering) return;
+    }
+    final done = Completer<void>();
+    late final VoidCallback listener;
+    listener = () {
+      if (done.isCompleted) return;
+      if (!_stillBound(c, gen) || !c.value.isBuffering) {
+        c.removeListener(listener);
+        done.complete();
+      }
+    };
+    c.addListener(listener);
+    if (!c.value.isBuffering && !done.isCompleted) {
+      c.removeListener(listener);
+      done.complete();
+    }
+    await done.future;
   }
 
   int _clampedSourceMs(VideoPlayerController c, int sourceMs) {
@@ -225,9 +423,11 @@ class EditorPlaybackNotifier extends StateNotifier<EditorPlaybackState> {
     final c = _controller;
     if (c == null || !c.value.isInitialized) return;
     if (c.value.isPlaying) {
+      _sequencePlaying = false;
       await c.pause();
       return;
     }
+    _sequencePlaying = true;
     final start = state.trimStart;
     final end = state.trimEnd;
     final pos = c.value.position;
@@ -235,6 +435,23 @@ class EditorPlaybackNotifier extends StateNotifier<EditorPlaybackState> {
       await c.seekTo(start);
     }
     await c.play();
+  }
+
+  /// Moves the playhead to [timelineMs] without requiring a finger on the dock.
+  void seekPlayheadToTimelineMs({
+    required List<VideoClip> clips,
+    required int timelineMs,
+  }) {
+    if (clips.isEmpty) {
+      state = state.copyWith(playheadTimelineMs: timelineMs < 0 ? 0 : timelineMs);
+      return;
+    }
+    final mapped = clipSourceAtTimelineMs(clips, timelineMs);
+    scrubToSourceMs(
+      mapped.sourceMs,
+      clipId: clips[mapped.clipIndex].id,
+      playheadTimelineMs: timelineMs < 0 ? 0 : timelineMs,
+    );
   }
 
   @override
@@ -252,6 +469,9 @@ final editorPlaybackProvider =
 );
 
 /// Which bottom tool panel is open (`null` = none).
+///
+/// [edit] is the Crop tool (existing id — do not rename).
+/// [pip] opens the picture-in-picture panel on the tool strip.
 enum EditorTool {
   edit,
   canvas,
@@ -261,6 +481,10 @@ enum EditorTool {
   effect,
   filter,
   pip,
+  speed,
+  transition,
+  ai,
+  more,
 }
 
 /// Currently selected editor tool (InShot-style strip).

@@ -36,7 +36,7 @@ class PermissionService {
 
   /// Requests gallery access for importing videos (and images on iOS).
   Future<Result<bool>> requestGalleryVideoPermission() async {
-    return _requestGalleryAccess(includeVideo: true);
+    return _requestGalleryAccess(includeVideo: true, includePhoto: false);
   }
 
   /// Requests gallery access for the Album picker ([AlbumMediaFilter]).
@@ -50,58 +50,45 @@ class PermissionService {
     if (Platform.isIOS) {
       return _request(Permission.photos);
     }
-    if (includeVideo) {
-      // Includes storage fallback on Android 12 and below.
-      return _requestGalleryAccess(includeVideo: true);
-    }
-    return _requestGalleryAccess(includeVideo: false);
+    return _requestGalleryAccess(
+      includeVideo: includeVideo,
+      includePhoto: includePhoto,
+    );
   }
 
   Future<Result<bool>> _requestGalleryAccess({
     required bool includeVideo,
+    bool includePhoto = true,
   }) async {
     if (kIsWeb) {
       return const Success(true);
     }
+    if (Platform.isIOS) {
+      return _request(Permission.photos);
+    }
     if (Platform.isAndroid) {
-      if (includeVideo) {
-        final videos = await Permission.videos.status;
-        if (videos.isGranted) {
-          return const Success(true);
-        }
-        final videosResult = await _request(Permission.videos);
-        if (videosResult case Success(:final data) when data) {
-          return videosResult;
-        }
-        if (videosResult case Failure(:final code)
-            when code == 'PERMISSION_PERMANENTLY_DENIED') {
-          return videosResult;
-        }
+      final permissions = <Permission>[
+        if (includePhoto) Permission.photos,
+        if (includeVideo) Permission.videos,
+      ];
+      if (permissions.isEmpty) {
+        permissions.add(Permission.photos);
       }
 
-      // Android 13+ (API 33): READ_MEDIA_IMAGES → Permission.photos
-      // Older: READ_EXTERNAL_STORAGE → Permission.storage
-      final photos = await Permission.photos.status;
-      if (photos.isGranted || photos.isLimited) {
-        return const Success(true);
+      // Request photos + videos together so Android 13+ shows one dialog.
+      // Limited ("Select photos") counts as granted.
+      final mediaResult = await _requestMany(permissions);
+      if (mediaResult case Success(:final data) when data) {
+        return mediaResult;
       }
-      // Try photos first; fall back to storage on older devices.
-      final photosResult = await _request(Permission.photos);
-      if (photosResult case Success(:final data) when data) {
-        return photosResult;
+
+      // Android 12 and below: Permission.photos / videos are no-ops
+      // (API 33+ only). Fall back to READ_EXTERNAL_STORAGE.
+      final storageResult = await _request(Permission.storage);
+      if (storageResult case Success(:final data) when data) {
+        return storageResult;
       }
-      if (photosResult case Failure(:final code)
-          when code == 'PERMISSION_PERMANENTLY_DENIED') {
-        return photosResult;
-      }
-      final storage = await Permission.storage.status;
-      if (storage.isDenied || storage.isRestricted || storage.isLimited) {
-        return _request(Permission.storage);
-      }
-      if (storage.isGranted) {
-        return const Success(true);
-      }
-      return photosResult;
+      return mediaResult;
     }
     return _request(Permission.photos);
   }
@@ -111,6 +98,13 @@ class PermissionService {
   /// Safe to call when already granted; never throws.
   Future<Result<bool>> requestNotificationPermission() {
     return _request(Permission.notification);
+  }
+
+  /// Requests microphone access for Audio → Record.
+  ///
+  /// Returns [Result] as described on [PermissionService].
+  Future<Result<bool>> requestMicrophonePermission() {
+    return _request(Permission.microphone);
   }
 
   /// Opens the OS app settings page so the user can enable a permission.
@@ -124,29 +118,35 @@ class PermissionService {
   }
 
   /// Shared request + status mapping for a single [permission].
-  Future<Result<bool>> _request(Permission permission) async {
+  Future<Result<bool>> _request(Permission permission) {
+    return _requestMany([permission]);
+  }
+
+  /// Requests [permissions] together and treats limited visual access as granted.
+  Future<Result<bool>> _requestMany(List<Permission> permissions) async {
     try {
       if (kIsWeb) {
         return const Success(true);
       }
 
-      var status = await permission.status;
-      if (status.isGranted || status.isLimited) {
-        return const Success(true);
+      var statuses = <Permission, PermissionStatus>{};
+      for (final permission in permissions) {
+        statuses[permission] = await permission.status;
       }
-      if (status.isPermanentlyDenied) {
-        return const Failure(
-          message:
-              'Permission was permanently denied. Enable it in Settings.',
-          code: 'PERMISSION_PERMANENTLY_DENIED',
-        );
+      if (_isGrantedOrLimited(statuses)) {
+        return const Success(true);
       }
 
-      status = await permission.request();
-      if (status.isGranted || status.isLimited) {
+      // Always call request() even if status looks permanently denied.
+      // Some Android OEMs and Android 14 limited-access flows report that
+      // before the first prompt, which would skip the system dialog.
+      statuses = await permissions.request();
+      if (_isGrantedOrLimited(statuses)) {
         return const Success(true);
       }
-      if (status.isPermanentlyDenied) {
+      if (statuses.values.any(
+        (status) => status.isPermanentlyDenied || status.isRestricted,
+      )) {
         return const Failure(
           message:
               'Permission was permanently denied. Enable it in Settings.',
@@ -160,5 +160,12 @@ class PermissionService {
         code: 'PERMISSION_REQUEST_FAILED',
       );
     }
+  }
+
+  /// Full grant, or Android 14 / iOS limited ("selected items") access.
+  bool _isGrantedOrLimited(Map<Permission, PermissionStatus> statuses) {
+    return statuses.values.any(
+      (status) => status.isGranted || status.isLimited,
+    );
   }
 }

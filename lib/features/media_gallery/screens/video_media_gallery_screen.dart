@@ -7,6 +7,7 @@ import 'package:go_router/go_router.dart';
 import 'package:photo_manager/photo_manager.dart';
 
 import '../../../core/api/api_result.dart';
+import '../../../core/router/app_router.dart';
 import '../../../core/theme/editor_home_theme.dart';
 import '../../../core/widgets/loading_indicator.dart';
 import '../../editor/providers/editor_provider.dart';
@@ -32,7 +33,7 @@ class VideoMediaGalleryScreen extends ConsumerStatefulWidget {
 class _VideoMediaGalleryScreenState
     extends ConsumerState<VideoMediaGalleryScreen> {
   GallerySourceTab _sourceTab = GallerySourceTab.album;
-  AlbumMediaFilter _albumFilter = AlbumMediaFilter.video;
+  AlbumMediaFilter _albumFilter = AlbumMediaFilter.all;
   bool _busy = false;
 
   Future<void> _createProjectAndOpen({
@@ -55,7 +56,8 @@ class _VideoMediaGalleryScreenState
     if (!mounted) return;
     setState(() => _busy = false);
     if (ready != null) {
-      context.pop(ready);
+      ref.invalidate(projectsListProvider);
+      context.pushReplacement(AppRoutes.editorPath(ready.id));
     }
   }
 

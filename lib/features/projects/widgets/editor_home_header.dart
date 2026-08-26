@@ -6,7 +6,7 @@ import 'package:go_router/go_router.dart';
 import '../../../core/router/app_router.dart';
 import '../../../core/theme/editor_home_theme.dart';
 
-/// Brand title with Pro and Settings shortcuts.
+/// Brand title with Pro, Subscribe and Settings shortcuts.
 class EditorHomeHeader extends StatelessWidget {
   /// Creates the home header row.
   const EditorHomeHeader({super.key});
@@ -22,6 +22,14 @@ class EditorHomeHeader extends StatelessWidget {
         children: [
           Text(home.brandTitle, style: home.brandTitleStyle(textTheme)),
           const Spacer(),
+          IconButton(
+            tooltip: 'Subscribe',
+            onPressed: () => context.push(AppRoutes.subscribe),
+            icon: Icon(
+              Icons.subscriptions_outlined,
+              color: home.brandTextColor,
+            ),
+          ),
           IconButton(
             tooltip: 'Pro',
             onPressed: () {

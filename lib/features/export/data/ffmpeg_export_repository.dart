@@ -11,9 +11,24 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../../../core/api/api_result.dart';
+import '../../projects/models/audio_track.dart';
+import '../../projects/models/clip_transition.dart';
 import '../../projects/models/editor_project.dart';
+import '../../projects/models/pip_layer.dart';
+import '../../projects/models/sticker_layer.dart';
+import '../../projects/models/text_layer.dart';
 import '../../projects/models/video_clip.dart';
 import '../models/export_settings.dart';
+import '../utils/audio_fx.dart';
+import '../utils/clip_crop_export_mapper.dart';
+import '../utils/clip_speed_export.dart';
+import '../utils/ffmpeg_color_matrix_export.dart';
+import '../utils/pip_export_mapper.dart';
+import '../utils/pve_color_filter_mapper.dart';
+import '../utils/timeline_audio_mix.dart';
+import '../utils/visual_effect_export_mapper.dart';
+import '../../projects/models/preview_look.dart';
+import '../../editor/models/filter_catalog.dart';
 import 'i_export_repository.dart';
 
 /// FFmpeg-backed export implementation (V1 engine from blueprint).
@@ -44,6 +59,17 @@ class FfmpegExportRepository implements IExportRepository {
       );
     }
 
+    final gifStickers = project.stickerLayers.where((l) => l.isGif).toList();
+    if (gifStickers.isNotEmpty) {
+      return Failure(
+        message:
+            'Export cannot preserve animated GIF stickers. '
+            'Remove or replace the ${gifStickers.length} GIF sticker(s) before exporting. '
+            'GIF animation requires frame-by-frame rendering, which is not supported in the current MP4 export pipeline.',
+        code: 'GIF_EXPORT_NOT_SUPPORTED',
+      );
+    }
+
     _cancelRequested = false;
     onProgress?.call(
       const ExportProgress(progress: 0.02, stage: 'Preparing export…'),
@@ -52,7 +78,6 @@ class FfmpegExportRepository implements IExportRepository {
     try {
       final workDir = await _createWorkDir(project.id);
       final (outW, outH) = settings.resolution.outputSize(project.canvas);
-      final filter = _buildScalePadFilter(outW, outH);
 
       final segmentPaths = <String>[];
       final clipCount = project.videoClips.length;
@@ -77,8 +102,17 @@ class FfmpegExportRepository implements IExportRepository {
         final segmentResult = await _renderClipSegment(
           clip: clip,
           outputPath: segmentPath,
-          filter: filter,
+          outputWidth: outW,
+          outputHeight: outH,
+          look: clip.filter.toPreviewLook(
+            filterPresetName:
+                FilterCatalog.presetNameForId(clip.filter.filterId),
+            visualEffect: project.look.visualEffect,
+          ),
           fps: settings.fps,
+          textLayers: project.textLayers,
+          stickerLayers: project.stickerLayers,
+          overlayStack: project.resolvedOverlayStack,
           onProgress: (local) {
             final base = 0.05 + (0.7 * (i + local) / clipCount);
             onProgress?.call(
@@ -109,6 +143,7 @@ class FfmpegExportRepository implements IExportRepository {
 
       final mergeResult = await _mergeSegments(
         segmentPaths: segmentPaths,
+        clips: project.videoClips,
         outputPath: outputPath,
       );
 
@@ -116,10 +151,55 @@ class FfmpegExportRepository implements IExportRepository {
         case Failure(:final message, :final code):
           return Failure(message: message, code: code);
         case Success():
+          break;
+      }
+
+      onProgress?.call(
+        const ExportProgress(progress: 0.94, stage: 'Mixing audio…'),
+      );
+
+      final mixedPath = p.join(workDir.path, 'export_mixed.mp4');
+      final mixResult = await _mixTimelineAudio(
+        videoPath: outputPath,
+        outputPath: mixedPath,
+        tracks: project.audioTracks,
+        originalVolume: project.originalPlaybackVolume,
+        originalDenoise: project.originalAudioDenoise,
+        videoEndMs: videoTimelineEndMs(project.videoClips),
+        autoDuck: project.autoDuckMusic,
+      );
+      switch (mixResult) {
+        case Failure(:final message, :final code):
+          return Failure(message: message, code: code);
+        case Success(:final data):
+          if (project.pipLayers.isEmpty) {
+            onProgress?.call(
+              const ExportProgress(progress: 1, stage: 'Export complete'),
+            );
+            return Success(data);
+          }
+
           onProgress?.call(
-            const ExportProgress(progress: 1, stage: 'Export complete'),
+            const ExportProgress(progress: 0.97, stage: 'Adding PIP…'),
           );
-          return Success(outputPath);
+          final pipOut = p.join(workDir.path, 'export_pip.mp4');
+          final pipResult = await _overlayPipLayers(
+            videoPath: data,
+            outputPath: pipOut,
+            layers: project.pipLayers,
+            outputWidth: outW,
+            outputHeight: outH,
+            fps: settings.fps,
+          );
+          switch (pipResult) {
+            case Failure(:final message, :final code):
+              return Failure(message: message, code: code);
+            case Success(:final data):
+              onProgress?.call(
+                const ExportProgress(progress: 1, stage: 'Export complete'),
+              );
+              return Success(data);
+          }
       }
     } catch (_) {
       return const Failure(
@@ -135,8 +215,13 @@ class FfmpegExportRepository implements IExportRepository {
   Future<Result<String>> _renderClipSegment({
     required VideoClip clip,
     required String outputPath,
-    required String filter,
+    required int outputWidth,
+    required int outputHeight,
+    required PreviewLook look,
     required int fps,
+    required List<TextLayer> textLayers,
+    required List<StickerLayer> stickerLayers,
+    required List<String> overlayStack,
     void Function(double localProgress)? onProgress,
   }) async {
     final input = clip.sourcePath;
@@ -148,17 +233,58 @@ class FfmpegExportRepository implements IExportRepository {
     }
 
     final startSec = _seconds(clip.trimStartMs);
-    final durationSec = _seconds(clip.visibleDurationMs);
-    final command = [
+    final sourceDurationSec = _seconds(clip.trimmedSourceDurationMs);
+    final speed = clip.speed <= 0 ? 1.0 : clip.speed;
+
+    var textFilter = buildFfmpegScalePadBlurFilter(
+      width: outputWidth,
+      height: outputHeight,
+      look: look,
+    );
+    textFilter = prependClipCropToVideoFilter(
+      textFilter,
+      clipCropExportSpec(clip),
+    );
+    textFilter = appendVideoSpeedFilter(textFilter, speed);
+    final overlayFilters = <String>[];
+    final textById = {for (final layer in textLayers) layer.id: layer};
+    final stickerById = {for (final layer in stickerLayers) layer.id: layer};
+    for (final id in overlayStack) {
+      final textLayer = textById[id];
+      if (textLayer != null) {
+        final fragment = _buildTextFilter(textLayer, clip);
+        if (fragment != null) overlayFilters.add(fragment);
+        continue;
+      }
+      final stickerLayer = stickerById[id];
+      if (stickerLayer != null) {
+        final fragment = _buildStickerFilter(stickerLayer, clip);
+        if (fragment != null) overlayFilters.add(fragment);
+      }
+    }
+    if (overlayFilters.isNotEmpty) {
+      textFilter = '$textFilter,${overlayFilters.join(',')}';
+    }
+
+    // Bake per-clip filter + adjustments (same matrix as Flutter preview).
+    textFilter = appendFfmpegColorMatrixFilter(
+      textFilter,
+      exportColorMatrixForClipFilter(clip.filter),
+    );
+
+    final audioFilter = buildClipSpeedAudioFilter(speed);
+
+    final commandParts = <String>[
       '-y',
       '-ss',
       startSec,
       '-i',
       _quote(input),
       '-t',
-      durationSec,
+      sourceDurationSec,
       '-vf',
-      filter,
+      textFilter,
+      if (audioFilter != null) ...['-af', audioFilter],
       '-r',
       '$fps',
       '-c:v',
@@ -174,7 +300,8 @@ class FfmpegExportRepository implements IExportRepository {
       '-movflags',
       '+faststart',
       _quote(outputPath),
-    ].join(' ');
+    ];
+    final command = commandParts.join(' ');
 
     switch (await _runFfmpeg(
       command: command,
@@ -195,7 +322,247 @@ class FfmpegExportRepository implements IExportRepository {
     return Success(outputPath);
   }
 
+  String? _buildTextFilter(TextLayer layer, VideoClip clip) {
+    // Calculate if text layer is visible during this clip's timeline
+    final clipTimelineStart = clip.timelineStartMs;
+    final clipTimelineEnd = clip.timelineStartMs + clip.visibleDurationMs;
+    final layerStart = layer.timelineStartMs + layer.trimStartMs;
+    final layerEnd = layer.timelineStartMs + layer.effectiveTrimEndMs;
+    
+    // Check if text layer overlaps with this clip
+    if (layerEnd < clipTimelineStart || layerStart > clipTimelineEnd) {
+      return null;
+    }
+    
+    // Calculate position (convert normalized -1 to 1 to percentage)
+    final x = ((layer.x + 1) / 2 * 100).round();
+    final y = ((layer.y + 1) / 2 * 100).round();
+    
+    // Build drawtext filter
+    final fontColor = layer.color.replaceAll('#', '');
+    final fontSize = layer.fontSize;
+    final text = layer.text.replaceAll("'", "'\\''").replaceAll(":", "\\:");
+    
+    // Calculate enable expression for timing
+    final startTime = (layerStart - clipTimelineStart) / 1000;
+    final endTime = (layerEnd - clipTimelineStart) / 1000;
+    final enable = "between(t,$startTime,$endTime)";
+    
+    // Build animation filters (simplified for FFmpeg compatibility)
+    String animationFilter = '';
+    
+    // In animation - fade in
+    if (layer.inAnimation == 'fade' || layer.inAnimation == 'zoom' || layer.inAnimation == 'pop') {
+      final inDurationSec = layer.inAnimationDurationMs / 1000;
+      animationFilter += ',fade=t=in:st=$startTime:d=$inDurationSec:alpha=1';
+    }
+    
+    // Out animation - fade out
+    if (layer.outAnimation == 'fade' || layer.outAnimation == 'zoom') {
+      final outDurationSec = layer.outAnimationDurationMs / 1000;
+      final outStartTime = endTime - outDurationSec;
+      animationFilter += ',fade=t=out:st=$outStartTime:d=$outDurationSec:alpha=1';
+    }
+    
+    // Note: Complex animations (slide, pulse, bounce, shake) require advanced FFmpeg filterchains
+    // This is a basic implementation using fade for compatibility. Full animation support would require complex filterchain parsing.
+    // For slide animations, we use fade as a placeholder since FFmpeg drawtext doesn't support animated positioning easily.
+    
+    // Basic font settings - using default fonts
+    // Note: This is a simplified implementation. In production, implement proper font management.
+    // Font path handling may need platform-specific adjustment.
+    String fontPath;
+    if (Platform.isWindows) {
+      fontPath = 'C:/Windows/Fonts/arial.ttf';
+    } else if (Platform.isLinux) {
+      fontPath = '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf';
+    } else {
+      fontPath = '/System/Library/Fonts/Helvetica.ttc';
+    }
+    
+    // Apply opacity if needed
+    String alphaFilter = '';
+    if (layer.opacity < 1.0) {
+      final alpha = (layer.opacity * 255).round();
+      alphaFilter = ":alpha=$alpha";
+    }
+    
+    return "drawtext=text='$text':fontfile='$fontPath':fontsize=$fontSize:fontcolor=$fontColor:x=$x%:y=$y%:enable='$enable'$alphaFilter$animationFilter";
+  }
+
+  String? _buildStickerFilter(StickerLayer layer, VideoClip clip) {
+    if (layer.isGif) {
+      // Animated GIF overlay needs filter_complex; skip rather than a broken
+      // first-frame drawtext hack.
+      return null;
+    }
+    final clipTimelineStart = clip.timelineStartMs;
+    final clipTimelineEnd = clip.timelineStartMs + clip.visibleDurationMs;
+    final layerStart = layer.timelineStartMs;
+    final layerEnd = layer.timelineStartMs + layer.visibleDurationMs;
+    if (layerEnd < clipTimelineStart || layerStart > clipTimelineEnd) {
+      return null;
+    }
+    final x = ((layer.x + 1) / 2 * 100).round();
+    final y = ((layer.y + 1) / 2 * 100).round();
+    final startTime = (layerStart - clipTimelineStart) / 1000;
+    final endTime = (layerEnd - clipTimelineStart) / 1000;
+    final enable = "between(t,$startTime,$endTime)";
+
+    // Image stickers need an overlay input; this exporter path only supports
+    // emoji via drawtext.
+    if (!layer.isEmoji) {
+      return null;
+    }
+
+    String fontPath;
+    if (Platform.isWindows) {
+      fontPath = 'C:/Windows/Fonts/seguiemj.ttf';
+    } else if (Platform.isLinux) {
+      fontPath = '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf';
+    } else {
+      fontPath = '/System/Library/Fonts/Apple Color Emoji.ttc';
+    }
+    String alphaFilter = '';
+    if (layer.opacity < 1.0) {
+      final alpha = (layer.opacity * 255).round();
+      alphaFilter = ":alpha=$alpha";
+    }
+    final glyph = (layer.glyph == null || layer.glyph!.isEmpty)
+        ? '*'
+        : layer.glyph!.replaceAll("'", "'\\''").replaceAll(':', '\\:');
+    final fontSize = (48 * layer.scale).round().clamp(16, 200);
+    return "drawtext=text='$glyph':fontfile='$fontPath':fontsize=$fontSize:fontcolor=FFFFFF:x=$x%:y=$y%:enable='$enable'$alphaFilter";
+  }
+
   Future<Result<void>> _mergeSegments({
+    required List<String> segmentPaths,
+    required List<VideoClip> clips,
+    required String outputPath,
+  }) async {
+    if (segmentPaths.length == 1) {
+      await File(segmentPaths.first).copy(outputPath);
+      return const Success<void>(null);
+    }
+
+    final pairCount = segmentPaths.length - 1;
+    final needsXfade = clips.length >= segmentPaths.length &&
+        List.generate(pairCount, (i) => clips[i].hasExportTransition)
+            .any((has) => has);
+
+    if (!needsXfade) {
+      return _concatCopy(segmentPaths: segmentPaths, outputPath: outputPath);
+    }
+
+    var currentPath = segmentPaths.first;
+    var currentDurationMs = clips.first.visibleDurationMs;
+    for (var i = 1; i < segmentPaths.length; i++) {
+      if (_cancelRequested) {
+        return const Failure(message: 'Export cancelled.', code: 'CANCELLED');
+      }
+      final stepPath = p.join(
+        p.dirname(outputPath),
+        'xfade_${i - 1}.mp4',
+      );
+      final outgoing = clips[i - 1];
+      final incoming = clips[i];
+      final xfade = xfadeNameForType(outgoing.transitionType);
+      final durationMs = clampTransitionDurationMs(
+        requestedMs: outgoing.transitionDurationMs,
+        outgoingVisibleMs: currentDurationMs,
+        incomingVisibleMs: incoming.visibleDurationMs,
+      );
+
+      if (xfade == null || durationMs < 80) {
+        final concatResult = await _concatCopy(
+          segmentPaths: [currentPath, segmentPaths[i]],
+          outputPath: stepPath,
+        );
+        switch (concatResult) {
+          case Failure(:final message, :final code):
+            return Failure(message: message, code: code);
+          case Success():
+            currentDurationMs += incoming.visibleDurationMs;
+            currentPath = stepPath;
+        }
+        continue;
+      }
+
+      final durationSec = durationMs / 1000.0;
+      final offsetSec = (currentDurationMs / 1000.0) - durationSec;
+      if (offsetSec <= 0) {
+        final concatResult = await _concatCopy(
+          segmentPaths: [currentPath, segmentPaths[i]],
+          outputPath: stepPath,
+        );
+        switch (concatResult) {
+          case Failure(:final message, :final code):
+            return Failure(message: message, code: code);
+          case Success():
+            currentDurationMs += incoming.visibleDurationMs;
+            currentPath = stepPath;
+        }
+        continue;
+      }
+
+      final filter = buildXfadeFilterComplex(
+        xfadeName: xfade,
+        durationSec: durationSec,
+        offsetSec: offsetSec,
+      );
+      final command = [
+        '-y',
+        '-i',
+        _quote(currentPath),
+        '-i',
+        _quote(segmentPaths[i]),
+        '-filter_complex',
+        _quote(filter),
+        '-map',
+        '[v]',
+        '-map',
+        '[a]',
+        '-c:v',
+        'libx264',
+        '-preset',
+        'veryfast',
+        '-crf',
+        '23',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '128k',
+        '-movflags',
+        '+faststart',
+        _quote(stepPath),
+      ].join(' ');
+
+      switch (await _runFfmpeg(
+        command: command,
+        expectedDurationMs:
+            currentDurationMs + incoming.visibleDurationMs - durationMs,
+      )) {
+        case Failure(:final message, :final code):
+          return Failure(message: message, code: code);
+        case Success():
+          break;
+      }
+      if (!File(stepPath).existsSync()) {
+        return const Failure(
+          message: 'Could not apply clip transition.',
+          code: 'XFADE_FAILED',
+        );
+      }
+      currentDurationMs =
+          currentDurationMs + incoming.visibleDurationMs - durationMs;
+      currentPath = stepPath;
+    }
+
+    await File(currentPath).copy(outputPath);
+    return const Success<void>(null);
+  }
+
+  Future<Result<void>> _concatCopy({
     required List<String> segmentPaths,
     required String outputPath,
   }) async {
@@ -225,6 +592,185 @@ class FfmpegExportRepository implements IExportRepository {
     ].join(' ');
 
     return _runFfmpeg(command: command);
+  }
+
+  /// Mixes timeline audio onto [videoPath]. Returns [videoPath] when there is
+  /// nothing to mix.
+  Future<Result<String>> _mixTimelineAudio({
+    required String videoPath,
+    required String outputPath,
+    required List<AudioTrack> tracks,
+    double originalVolume = 1.0,
+    bool originalDenoise = false,
+    int videoEndMs = 0,
+    bool autoDuck = true,
+  }) async {
+    final existing = tracks
+        .where((t) => !t.muted && File(t.sourcePath).existsSync())
+        .toList();
+    final originalSilent = originalVolume <= 0.001;
+    final originalUntouched = !originalDenoise &&
+        !originalSilent &&
+        (originalVolume - 1.0).abs() < 0.001;
+    if (existing.isEmpty && originalUntouched) {
+      return Success(videoPath);
+    }
+
+    Future<Result<String>> run({required bool includeOriginalVideoAudio}) async {
+      final mix = buildTimelineAudioMix(
+        tracks: existing,
+        includeOriginalVideoAudio: includeOriginalVideoAudio,
+        originalVolume: originalVolume,
+        originalDenoise: originalDenoise,
+        videoEndMs: videoEndMs,
+        autoDuck: autoDuck,
+      );
+      if (mix == null) {
+        return Success(videoPath);
+      }
+      final command = <String>[
+        '-y',
+        '-i',
+        _quote(videoPath),
+        for (final path in mix.extraInputPaths) ...['-i', _quote(path)],
+        '-filter_complex',
+        _quote(mix.filterComplex),
+        '-map',
+        '0:v',
+        '-map',
+        '[aout]',
+        '-c:v',
+        'copy',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '128k',
+        '-shortest',
+        '-movflags',
+        '+faststart',
+        _quote(outputPath),
+      ].join(' ');
+
+      switch (await _runFfmpeg(command: command)) {
+        case Failure(:final message, :final code):
+          return Failure(message: message, code: code);
+        case Success():
+          break;
+      }
+      if (!File(outputPath).existsSync()) {
+        return const Failure(
+          message: 'Could not mix timeline audio.',
+          code: 'AUDIO_MIX_FAILED',
+        );
+      }
+      return Success(outputPath);
+    }
+
+    final withVideo = await run(includeOriginalVideoAudio: true);
+    if (withVideo is Success<String>) {
+      return withVideo;
+    }
+    return run(includeOriginalVideoAudio: false);
+  }
+
+  /// Composites PIP videos onto [videoPath] using FFmpeg `overlay`.
+  Future<Result<String>> _overlayPipLayers({
+    required String videoPath,
+    required String outputPath,
+    required List<PipLayer> layers,
+    required int outputWidth,
+    required int outputHeight,
+    required int fps,
+  }) async {
+    final usable = <PipLayer>[];
+    for (final layer in layers) {
+      if (layer.visibleDurationMs <= 0) continue;
+      if (!File(layer.sourcePath).existsSync()) {
+        return const Failure(
+          message: 'A PIP source video file is missing.',
+          code: 'PIP_SOURCE_MISSING',
+        );
+      }
+      usable.add(layer);
+    }
+    if (usable.isEmpty) return Success(videoPath);
+
+    final parts = <String>['-y', '-i', _quote(videoPath)];
+    for (final layer in usable) {
+      parts.addAll([
+        '-ss',
+        _seconds(layer.trimStartMs),
+        '-t',
+        _seconds(layer.visibleDurationMs),
+        '-i',
+        _quote(layer.sourcePath),
+      ]);
+    }
+
+    final filterParts = <String>[];
+    var lastLabel = '0:v';
+    for (var i = 0; i < usable.length; i++) {
+      final layer = usable[i];
+      final layout = pipExportLayout(
+        layer: layer,
+        outputWidth: outputWidth,
+        outputHeight: outputHeight,
+      );
+      final w = layout.width.round().clamp(16, outputWidth);
+      final h = layout.height.round().clamp(16, outputHeight);
+      final x = layout.x.round();
+      final y = layout.y.round();
+      final startSec = layer.timelineStartMs / 1000.0;
+      final endSec = layer.timelineEndMs / 1000.0;
+      final pipLabel = 'pip$i';
+      final outLabel = i == usable.length - 1 ? 'vout' : 'v$i';
+      final inputIndex = i + 1;
+      filterParts.add(
+        '[$inputIndex:v]scale=$w:$h:force_original_aspect_ratio=increase,'
+        'crop=$w:$h,setsar=1[$pipLabel]',
+      );
+      filterParts.add(
+        '[$lastLabel][$pipLabel]overlay=$x:$y:enable='
+        "'between(t,$startSec,$endSec)'[$outLabel]",
+      );
+      lastLabel = outLabel;
+    }
+
+    parts.addAll([
+      '-filter_complex',
+      '"${filterParts.join(';')}"',
+      '-map',
+      '[vout]',
+      '-map',
+      '0:a?',
+      '-c:v',
+      'libx264',
+      '-preset',
+      'veryfast',
+      '-crf',
+      '23',
+      '-c:a',
+      'copy',
+      '-r',
+      '$fps',
+      '-movflags',
+      '+faststart',
+      _quote(outputPath),
+    ]);
+
+    switch (await _runFfmpeg(command: parts.join(' '))) {
+      case Failure(:final message, :final code):
+        return Failure(message: message, code: code);
+      case Success():
+        break;
+    }
+    if (!File(outputPath).existsSync()) {
+      return const Failure(
+        message: 'Could not composite PIP layers.',
+        code: 'PIP_OVERLAY_FAILED',
+      );
+    }
+    return Success(outputPath);
   }
 
   Future<Result<void>> _runFfmpeg({
@@ -291,11 +837,6 @@ class FfmpegExportRepository implements IExportRepository {
       await dir.create(recursive: true);
     }
     return dir;
-  }
-
-  String _buildScalePadFilter(int width, int height) {
-    return 'scale=$width:$height:force_original_aspect_ratio=decrease,'
-        'pad=$width:$height:(ow-iw)/2:(oh-ih)/2:black';
   }
 
   String _seconds(int ms) => (ms / 1000).toStringAsFixed(3);

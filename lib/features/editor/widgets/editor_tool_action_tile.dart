@@ -14,6 +14,8 @@ class EditorToolActionTile extends StatelessWidget {
     required this.onTap,
     this.showAddBadge = true,
     this.iconSize = 44,
+    this.selected = false,
+    this.enabled = true,
   });
 
   final String label;
@@ -22,79 +24,104 @@ class EditorToolActionTile extends StatelessWidget {
   final VoidCallback onTap;
   final bool showAddBadge;
   final double iconSize;
+  final bool selected;
+  final bool enabled;
 
   @override
   Widget build(BuildContext context) {
     final home = context.editorHomeTheme;
+    final accent = home.linkTextColor;
+    final tileColor = selected ? accent : color;
+    final fill = selected
+        ? accent.withValues(alpha: 0.16)
+        : home.createCardColor;
+    final borderColor = selected
+        ? accent.withValues(alpha: 0.85)
+        : color.withValues(alpha: 0.35);
 
-    return Material(
+    return Opacity(
+      opacity: enabled ? 1 : 0.45,
+      child: Material(
       color: Colors.transparent,
       child: InkWell(
-        onTap: onTap,
+        onTap: enabled ? onTap : null,
         borderRadius: BorderRadius.circular(14),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Stack(
-              clipBehavior: Clip.none,
+        splashColor: accent.withValues(alpha: 0.16),
+        highlightColor: accent.withValues(alpha: 0.08),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Container(
-                  width: iconSize,
-                  height: iconSize,
-                  decoration: BoxDecoration(
-                    color: home.createCardColor,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(
-                      color: color.withValues(alpha: 0.35),
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: home.cardShadowColor.withValues(alpha: 0.28),
-                        blurRadius: 8,
-                        offset: const Offset(0, 3),
-                      ),
-                    ],
-                  ),
-                  child: Icon(icon, color: color, size: iconSize * 0.55),
-                ),
-                if (showAddBadge)
-                  Positioned(
-                    top: -3,
-                    right: -3,
-                    child: Container(
-                      width: 16,
-                      height: 16,
+                Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    AnimatedContainer(
+                      duration: const Duration(milliseconds: 160),
+                      width: iconSize,
+                      height: iconSize,
                       decoration: BoxDecoration(
-                        color: color,
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: home.createCardColor,
-                          width: 1.5,
-                        ),
+                        color: fill,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: borderColor),
+                        boxShadow: [
+                          BoxShadow(
+                            color: home.cardShadowColor.withValues(alpha: 0.28),
+                            blurRadius: 8,
+                            offset: const Offset(0, 3),
+                          ),
+                        ],
                       ),
                       child: Icon(
-                        Icons.add_rounded,
-                        size: 11,
-                        color: home.actionIconColor,
+                        icon,
+                        color: tileColor,
+                        size: iconSize * 0.55,
                       ),
                     ),
+                    if (showAddBadge)
+                      Positioned(
+                        top: -3,
+                        right: -3,
+                        child: Container(
+                          width: 16,
+                          height: 16,
+                          decoration: BoxDecoration(
+                            color: tileColor,
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: home.createCardColor,
+                              width: 1.5,
+                            ),
+                          ),
+                          child: Icon(
+                            Icons.add_rounded,
+                            size: 11,
+                            color: home.actionIconColor,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  label,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: selected ? accent : home.actionLabelColor,
+                    fontSize: 11,
+                    height: 1.15,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
                   ),
+                ),
               ],
             ),
-            const SizedBox(height: 4),
-            Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: color,
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ],
+          ),
         ),
+      ),
       ),
     );
   }

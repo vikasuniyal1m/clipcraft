@@ -11,7 +11,7 @@ abstract class IProfileRepository {
   /// Reads a profile by uid.
   Future<Result<UserProfile>> getProfile(String uid);
 
-  /// Merges [data] into the profile document.
+  /// Merges [data] into the profile document, creating it if missing.
   Future<Result<void>> updateProfile(String uid, Map<String, dynamic> data);
 
   /// Soft-deletes a profile.

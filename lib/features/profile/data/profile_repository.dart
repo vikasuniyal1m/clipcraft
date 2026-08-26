@@ -89,6 +89,8 @@ class ProfileRepository implements IProfileRepository {
   ///
   /// [data] — Fields to merge (e.g. `{'name': 'Ada', 'bio': '...'}`).
   /// Always sets `updatedAt` to a server timestamp.
+  /// If the document is missing, writes a stub that satisfies create
+  /// rules (`uid`, `name`, `bio`, `createdAt`, `isDeleted`).
   @override
   Future<Result<void>> updateProfile(
     String uid,
@@ -97,7 +99,20 @@ class ProfileRepository implements IProfileRepository {
     try {
       final payload = Map<String, dynamic>.from(data)
         ..[FirestoreConstants.updatedAt] = FieldValue.serverTimestamp();
-      await _profiles.doc(uid).update(payload);
+      final doc = _profiles.doc(uid);
+      final existing = await doc.get();
+      if (existing.exists) {
+        await doc.set(payload, SetOptions(merge: true));
+      } else {
+        await doc.set({
+          'uid': uid,
+          'name': '',
+          'bio': '',
+          FirestoreConstants.createdAt: FieldValue.serverTimestamp(),
+          FirestoreConstants.isDeleted: false,
+          ...payload,
+        });
+      }
       return const Success<void>(null);
     } on FirebaseException catch (error) {
       return Failure(

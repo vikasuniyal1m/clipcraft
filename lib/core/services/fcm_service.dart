@@ -98,6 +98,18 @@ class FcmService {
           }
       }
 
+      // Request gallery permission for photo/video access.
+      final galleryPermission = await _permissions.requestGalleryPermission();
+      switch (galleryPermission) {
+        case Failure(:final code):
+          debugPrint('[FCM] Gallery permission failure: $code');
+          // Continue even if gallery permission fails - non-blocking
+        case Success(:final data):
+          if (!data) {
+            debugPrint('[FCM] Gallery permission denied — user can grant later');
+          }
+      }
+
       // Also align with Firebase Messaging's own permission API (iOS).
       final settings = await _messaging.requestPermission(
         alert: true,
@@ -140,8 +152,11 @@ class FcmService {
   }
 
   /// Persists [token] on the user's profile document as `fcmToken`.
+  ///
+  /// Merge-creates a stub profile when the user has not opened Profile yet.
   Future<void> _saveToken(String uid, String token) async {
     final result = await _profiles.updateProfile(uid, {
+      'uid': uid,
       FirestoreConstants.fcmToken: token,
     });
     switch (result) {

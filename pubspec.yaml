@@ -57,6 +57,9 @@ dependencies:
   video_player: ^2.10.0
   get_thumbnail_video: ^0.7.3
   ffmpeg_kit_flutter_new: ^4.6.2
+  # Local video render engine (Android / iOS / macOS). Windows keeps FFmpeg.
+  pro_video_editor:
+    path: ../pro_video_editor
   gal: ^2.3.2
   share_plus: ^13.3.0
   sentry_flutter: ^9.27.0
@@ -65,6 +68,8 @@ dependencies:
   sensors_plus: ^7.1.0
   file_picker: ^12.0.0
   just_audio: ^0.10.6
+  record: ^7.1.1
+  google_fonts: ^8.2.1
 
 dev_dependencies:
   flutter_test:

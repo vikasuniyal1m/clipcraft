@@ -1,4 +1,4 @@
-// Audio inline panel — Music / Effects / Record / AI Speech (+ Edit / Volume).
+// Audio inline panel — Music / Effects / Record / Extract / Volume (UI shell).
 
 import 'package:flutter/material.dart';
 
@@ -11,8 +11,7 @@ enum EditorAudioAction {
   music,
   effects,
   record,
-  aiSpeech,
-  edit,
+  extractAudio,
   volume,
 }
 
@@ -22,14 +21,14 @@ class EditorAudioPanel extends StatelessWidget {
     super.key,
     required this.onConfirm,
     required this.onAction,
-    this.hasMusic = false,
     this.selected = EditorAudioAction.music,
+    this.busy = false,
   });
 
   final VoidCallback onConfirm;
   final ValueChanged<EditorAudioAction> onAction;
-  final bool hasMusic;
   final EditorAudioAction selected;
+  final bool busy;
 
   @override
   Widget build(BuildContext context) {
@@ -40,74 +39,67 @@ class EditorAudioPanel extends StatelessWidget {
       String label,
       IconData icon,
       Color color,
-      bool addBadge,
     })>[
       (
         id: EditorAudioAction.music,
         label: 'Music',
         icon: Icons.music_note_rounded,
         color: home.actionVideoColor,
-        addBadge: true,
       ),
       (
         id: EditorAudioAction.effects,
         label: 'Effects',
-        icon: Icons.auto_awesome,
+        icon: Icons.graphic_eq_rounded,
         color: home.actionPhotoColor,
-        addBadge: true,
       ),
       (
         id: EditorAudioAction.record,
         label: 'Record',
         icon: Icons.mic_rounded,
         color: const Color(0xFFEF4444),
-        addBadge: true,
       ),
       (
-        id: EditorAudioAction.aiSpeech,
-        label: 'AI Speech',
-        icon: Icons.record_voice_over_rounded,
+        id: EditorAudioAction.extractAudio,
+        label: 'Extract Audio',
+        icon: Icons.audio_file_rounded,
         color: home.actionCollageColor,
-        addBadge: true,
       ),
-      if (hasMusic) ...[
-        (
-          id: EditorAudioAction.edit,
-          label: 'Edit',
-          icon: Icons.edit_rounded,
-          color: home.actionLabelColor,
-          addBadge: false,
-        ),
-        (
-          id: EditorAudioAction.volume,
-          label: 'Volume',
-          icon: Icons.volume_up_rounded,
-          color: home.actionLabelColor,
-          addBadge: false,
-        ),
-      ],
+      (
+        id: EditorAudioAction.volume,
+        label: 'Volume',
+        icon: Icons.tune_rounded,
+        color: home.linkTextColor,
+      ),
     ];
 
     return EditorToolPanelShell(
       title: 'Audio',
       onConfirm: onConfirm,
-      height: 132,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-        itemCount: actions.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 4),
-        itemBuilder: (context, index) {
-          final action = actions[index];
-          final isSelected = selected == action.id;
-          return SizedBox(
-            width: 72,
-            child: EditorToolActionTile(
-              label: action.label,
-              icon: action.icon,
-              color: isSelected ? action.color : action.color.withValues(alpha: 0.75),
-              showAddBadge: action.addBadge,
-              onTap: () => onAction(action.id),
+      height: 148,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final narrow = constraints.maxWidth < 360;
+          final iconSize = narrow ? 36.0 : 42.0;
+
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+            child: Row(
+              children: [
+                for (final action in actions)
+                  Expanded(
+                    child: EditorToolActionTile(
+                      label: action.label,
+                      icon: action.icon,
+                      color: action.color,
+                      iconSize: iconSize,
+                      selected: selected == action.id,
+                      enabled: !busy,
+                      showAddBadge: action.id == EditorAudioAction.record ||
+                          action.id == EditorAudioAction.extractAudio,
+                      onTap: () => onAction(action.id),
+                    ),
+                  ),
+              ],
             ),
           );
         },

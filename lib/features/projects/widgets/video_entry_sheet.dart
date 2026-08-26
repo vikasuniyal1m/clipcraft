@@ -33,10 +33,8 @@ class VideoEntrySheet extends ConsumerWidget {
   Future<void> _openNew(BuildContext context) async {
     final router = GoRouter.of(context);
     Navigator.of(context).pop();
-    final project = await router.push<EditorProject>(AppRoutes.videoMediaGallery);
-    if (project != null) {
-      router.push(AppRoutes.editorPath(project.id));
-    }
+    // Gallery navigates to the editor immediately after a successful import.
+    await router.push(AppRoutes.videoMediaGallery);
   }
 
   Future<void> _openDraftGallery(BuildContext context) async {

@@ -56,7 +56,8 @@ class MediaImportRepository implements IMediaImportRepository {
 
     try {
       final picked = await _picker.pickMultipleMedia(
-        requestFullMetadata: true,
+        // System Photo Picker — extra EXIF needs ACCESS_MEDIA_LOCATION.
+        requestFullMetadata: false,
       );
       if (picked.isEmpty) {
         return const Failure(

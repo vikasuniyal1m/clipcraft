@@ -8,7 +8,9 @@ import '../providers/editor_playback_provider.dart';
 
 /// Controls under the preview (matches InShot play row).
 class EditorPlaybackBar extends ConsumerWidget {
-  const EditorPlaybackBar({super.key});
+  const EditorPlaybackBar({super.key, this.onSplit});
+
+  final VoidCallback? onSplit;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -50,12 +52,13 @@ class EditorPlaybackBar extends ConsumerWidget {
           const Spacer(),
           IconButton(
             tooltip: 'Split',
-            onPressed: () {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Split coming soon')),
-              );
-            },
-            icon: Icon(Icons.call_split_rounded, color: home.actionLabelColor),
+            onPressed: onSplit,
+            icon: Icon(
+              Icons.call_split_rounded,
+              color: onSplit == null
+                  ? home.actionLabelColor.withValues(alpha: 0.35)
+                  : home.actionLabelColor,
+            ),
           ),
           IconButton(
             tooltip: 'Fit canvas',

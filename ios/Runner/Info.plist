@@ -66,6 +66,8 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Microphone access lets you record voice clips onto the editor timeline.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Camera access lets you take a profile photo for your account.</string>
 	<key>NSPhotoLibraryUsageDescription</key>

@@ -1,5 +1,6 @@
 // Device music picker → sandbox copy → duration probe.
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -44,19 +45,17 @@ class MusicImportRepository implements IMusicImportRepository {
         );
       }
 
-      final path = file.path;
-      if (path == null || path.isEmpty) {
+      final mediaDir = await _mediaDirectory(projectId);
+      final trackId = AudioTrack.newId();
+      final extension = _normalizedExtension(file.name);
+      final targetPath = p.join(mediaDir.path, '$trackId$extension');
+      final copied = await _copyPickedFile(file, targetPath);
+      if (!copied) {
         return const Failure(
-          message: 'Could not read the selected file.',
+          message: 'Could not copy the selected music file.',
           code: 'INVALID_MEDIA',
         );
       }
-
-      final mediaDir = await _mediaDirectory(projectId);
-      final trackId = AudioTrack.newId();
-      final extension = _normalizedExtension(path);
-      final targetPath = p.join(mediaDir.path, '$trackId$extension');
-      await File(path).copy(targetPath);
 
       final durationMs = await _probeDurationMs(targetPath);
       if (durationMs <= 0) {
@@ -84,6 +83,30 @@ class MusicImportRepository implements IMusicImportRepository {
     }
   }
 
+  Future<bool> _copyPickedFile(PlatformFile file, String targetPath) async {
+    final path = file.path;
+    if (path != null && path.isNotEmpty) {
+      final source = File(path);
+      if (source.existsSync()) {
+        await source.copy(targetPath);
+        return true;
+      }
+    }
+    try {
+      await file.xFile.saveTo(targetPath);
+      return File(targetPath).existsSync();
+    } catch (_) {
+      try {
+        final bytes = await file.readAsBytes();
+        if (bytes.isEmpty) return false;
+        await File(targetPath).writeAsBytes(bytes, flush: true);
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+  }
+
   Future<Directory> _mediaDirectory(String projectId) async {
     final docs = await getApplicationDocumentsDirectory();
     final dir =
@@ -97,8 +120,12 @@ class MusicImportRepository implements IMusicImportRepository {
   Future<int> _probeDurationMs(String path) async {
     final player = AudioPlayer();
     try {
-      final duration = await player.setFilePath(path);
+      final duration = await player
+          .setFilePath(path)
+          .timeout(const Duration(seconds: 8));
       return duration?.inMilliseconds ?? 0;
+    } on TimeoutException {
+      return 0;
     } finally {
       await player.dispose();
     }

@@ -1,18 +1,36 @@
 // Video preview pane — plays the selected timeline clip within trim bounds.
 
+import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
+import 'dart:ui';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:video_player/video_player.dart';
 
+import '../../projects/models/clip_transition.dart';
 import '../../projects/models/editor_project.dart';
+import '../../projects/models/pip_layer.dart';
+import '../../projects/models/preview_look.dart';
+import '../../projects/models/sticker.dart' as sticker_model;
+import '../../projects/models/sticker_layer.dart';
+import '../../projects/models/text_layer.dart';
 import '../../projects/models/video_clip.dart';
+import '../../../core/api/api_result.dart';
 import '../../../core/theme/editor_home_theme.dart';
+import '../../export/utils/pip_export_mapper.dart';
+import '../models/filter_catalog.dart';
+import '../providers/editor_action_provider.dart';
 import '../providers/editor_playback_provider.dart';
 import '../providers/editor_provider.dart';
+import '../../projects/providers/projects_provider.dart';
+import '../utils/text_fonts.dart';
 import '../utils/timeline_layout.dart';
 import 'editor_crop_panel.dart';
+import 'playhead_synced_gif.dart';
+import 'sticker_blend_layer.dart';
 
 /// Plays [clip] inside the project canvas (controls live in [EditorPlaybackBar]).
 class EditorVideoPreview extends ConsumerStatefulWidget {
@@ -21,6 +39,7 @@ class EditorVideoPreview extends ConsumerStatefulWidget {
     super.key,
     required this.project,
     required this.clip,
+    this.nextClip,
     this.cropOverride,
     this.ignoreClipCrop = false,
   });
@@ -30,6 +49,9 @@ class EditorVideoPreview extends ConsumerStatefulWidget {
 
   /// Clip to preview.
   final VideoClip clip;
+
+  /// Following timeline clip — used for live transition preview.
+  final VideoClip? nextClip;
 
   /// Live crop draft while the Crop tool is open.
   final CropDraft? cropOverride;
@@ -44,28 +66,95 @@ class EditorVideoPreview extends ConsumerStatefulWidget {
 
 class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
   VideoPlayerController? _controller;
+  VideoPlayerController? _nextController;
   Object? _initError;
   int _trimStartMs = 0;
   int _trimEndMs = 0;
+  bool _advancing = false;
 
   @override
   void initState() {
     super.initState();
     _initController(widget.clip, _effectiveTrim(widget.clip));
+    unawaited(_initNextController(widget.nextClip));
   }
 
   @override
   void didUpdateWidget(covariant EditorVideoPreview oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final trim = _effectiveTrim(widget.clip);
     if (oldWidget.clip.id != widget.clip.id ||
         oldWidget.clip.sourcePath != widget.clip.sourcePath) {
-      _initController(widget.clip, trim);
+      _advancing = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _initController(widget.clip, _effectiveTrim(widget.clip));
+        unawaited(_initNextController(widget.nextClip));
+      });
       return;
     }
-    if (_trimStartMs != trim.startMs || _trimEndMs != trim.endMs) {
-      _applyTrimBounds(trim);
+    if (oldWidget.nextClip?.id != widget.nextClip?.id ||
+        oldWidget.nextClip?.sourcePath != widget.nextClip?.sourcePath ||
+        oldWidget.nextClip?.trimStartMs != widget.nextClip?.trimStartMs ||
+        oldWidget.clip.transitionType != widget.clip.transitionType ||
+        oldWidget.clip.transitionDurationMs !=
+            widget.clip.transitionDurationMs ||
+        oldWidget.nextClip?.speed != widget.nextClip?.speed) {
+      unawaited(_initNextController(widget.nextClip));
     }
+    if (oldWidget.clip.speed != widget.clip.speed) {
+      unawaited(_applyClipSpeed(widget.clip));
+    }
+    // Trim bound updates are applied after the frame from [build].
+    if (oldWidget.project.originalPlaybackVolume !=
+            widget.project.originalPlaybackVolume ||
+        oldWidget.project.originalAudioMuted !=
+            widget.project.originalAudioMuted) {
+      _scheduleOriginalVolume();
+    }
+  }
+
+  void _scheduleOriginalVolume() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _applyOriginalVolume();
+    });
+  }
+
+  void _applyOriginalVolume() {
+    final controller = _controller;
+    if (controller == null || !controller.value.isInitialized) return;
+    if (ref.read(editorPlaybackProvider).isScrubbing) return;
+    final vol = widget.project.originalPlaybackVolume.clamp(0.0, 1.0);
+    if (vol.isNaN || vol.isInfinite) return;
+    if ((controller.value.volume - vol).abs() < 0.001) return;
+    try {
+      unawaited(controller.setVolume(vol));
+    } catch (_) {}
+  }
+
+  Future<void> _applyPlaybackSpeed(
+    VideoPlayerController controller,
+    VideoClip clip,
+  ) async {
+    if (!controller.value.isInitialized) return;
+    final speed = videoClipSpeedFactor(clip).clamp(0.25, 4.0);
+    try {
+      await controller.setPlaybackSpeed(speed);
+    } catch (_) {}
+  }
+
+  Future<void> _applyClipSpeed(VideoClip clip) async {
+    final controller = _controller;
+    if (controller == null) return;
+    await _applyPlaybackSpeed(controller, clip);
+    await ref.read(editorPlaybackProvider.notifier).bind(
+          controller: controller,
+          trimStartMs: _trimStartMs,
+          trimEndMs: _trimEndMs,
+          clipId: clip.id,
+          timelineStartMs: clip.timelineStartMs,
+          playbackSpeed: clip.speed,
+        );
   }
 
   ({int startMs, int endMs}) _effectiveTrim(VideoClip clip) {
@@ -110,22 +199,43 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
     try {
       await controller.initialize();
       await controller.setLooping(false);
-      await controller.setVolume(0);
-      await controller.seekTo(Duration(milliseconds: trim.startMs));
-      await controller.play();
-      await controller.pause();
+      await _applyPlaybackSpeed(controller, clip);
+      try {
+        await controller.setVolume(0);
+      } catch (_) {}
+      final scrubbing = ref.read(editorPlaybackProvider).isScrubbing;
+      if (!scrubbing) {
+        final resume = ref
+            .read(editorPlaybackProvider.notifier)
+            .takeNextClipResumeSourceMs();
+        final seekMs = (resume ?? trim.startMs)
+            .clamp(trim.startMs, math.max(trim.startMs, trim.endMs - 1))
+            .toInt();
+        await controller.seekTo(Duration(milliseconds: seekMs));
+        final sequence =
+            ref.read(editorPlaybackProvider.notifier).sequencePlaying;
+        if (!sequence) {
+          await controller.play();
+          await controller.pause();
+        }
+      }
       controller.addListener(_onPlaybackTick);
       _trimStartMs = trim.startMs;
       _trimEndMs = trim.endMs;
       if (!mounted) return;
-      final muted = ref.read(clipMutedProvider(widget.project.id));
       if (!ref.read(editorPlaybackProvider).isScrubbing) {
-        await controller.setVolume(muted ? 0 : 1);
+        final vol = widget.project.originalPlaybackVolume.clamp(0.0, 1.0);
+        try {
+          await controller.setVolume(vol);
+        } catch (_) {}
       }
       await ref.read(editorPlaybackProvider.notifier).bind(
             controller: controller,
             trimStartMs: trim.startMs,
             trimEndMs: trim.endMs,
+            clipId: clip.id,
+            timelineStartMs: clip.timelineStartMs,
+            playbackSpeed: clip.speed,
           );
       if (!mounted) return;
       setState(() {});
@@ -140,14 +250,95 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
     }
   }
 
+  Future<void> _initNextController(VideoClip? next) async {
+    final old = _nextController;
+    _nextController = null;
+    if (old != null) {
+      await old.dispose();
+    }
+    if (next == null || !widget.clip.hasExportTransition) {
+      if (mounted) setState(() {});
+      return;
+    }
+    final file = File(next.sourcePath);
+    if (!file.existsSync()) return;
+    final controller = VideoPlayerController.file(
+      file,
+      videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
+    );
+    try {
+      await controller.initialize();
+      await controller.setLooping(false);
+      await _applyPlaybackSpeed(controller, next);
+      try {
+        await controller.setVolume(0);
+      } catch (_) {}
+      await controller.seekTo(Duration(milliseconds: next.trimStartMs));
+      await controller.pause();
+      if (!mounted || widget.nextClip?.id != next.id) {
+        await controller.dispose();
+        return;
+      }
+      _nextController = controller;
+      if (mounted) setState(() {});
+    } catch (_) {
+      await controller.dispose();
+    }
+  }
+
+  bool _tryAdvanceToNextClip() {
+    if (_advancing) return true;
+    if (!ref.read(editorPlaybackProvider.notifier).sequencePlaying) {
+      return false;
+    }
+    final clips = widget.project.videoClips;
+    final current = clips.indexWhere((c) => c.id == widget.clip.id);
+    final next = nextVideoClipIndex(clips: clips, currentIndex: current);
+    if (next == null) {
+      ref.read(editorPlaybackProvider.notifier).markSequenceStopped();
+      return false;
+    }
+    final nextClip = clips[next];
+    final playback = ref.read(editorPlaybackProvider.notifier);
+    // After a dissolve window the next clip was already shown for [window] ms —
+    // resume there so the handoff does not jump back to the in-point.
+    if (widget.clip.hasExportTransition) {
+      final window = clampTransitionDurationMs(
+        requestedMs: widget.clip.transitionDurationMs,
+        outgoingVisibleMs: widget.clip.visibleDurationMs,
+        incomingVisibleMs: nextClip.visibleDurationMs,
+      );
+      if (window >= 80) {
+        final nextSpeed = videoClipSpeedFactor(nextClip);
+        final resume = (nextClip.trimStartMs + (window * nextSpeed).round())
+            .clamp(nextClip.trimStartMs, nextClip.effectiveTrimEndMs - 1);
+        playback.setNextClipResumeSourceMs(resume);
+      } else {
+        playback.setNextClipResumeSourceMs(null);
+      }
+    } else {
+      playback.setNextClipResumeSourceMs(null);
+    }
+    _advancing = true;
+    ref.read(selectedClipIndexProvider(widget.project.id).notifier).state =
+        next;
+    return true;
+  }
+
   void _applyTrimBounds(({int startMs, int endMs}) trim) {
     _trimStartMs = trim.startMs;
     _trimEndMs = trim.endMs;
     final controller = _controller;
     if (controller == null || !controller.value.isInitialized) return;
     final pos = controller.value.position.inMilliseconds;
-    if (pos < _trimStartMs || pos >= _trimEndMs) {
-      controller.seekTo(Duration(milliseconds: _trimStartMs));
+    if (pos >= _trimEndMs) {
+      if (_tryAdvanceToNextClip()) {
+        unawaited(controller.pause());
+        return;
+      }
+      unawaited(controller.seekTo(Duration(milliseconds: _trimStartMs)));
+    } else if (pos < _trimStartMs) {
+      unawaited(controller.seekTo(Duration(milliseconds: _trimStartMs)));
     }
     ref.read(editorPlaybackProvider.notifier).updateTrim(
           trimStartMs: _trimStartMs,
@@ -161,12 +352,64 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
     if (controller == null || !controller.value.isInitialized) return;
 
     final positionMs = controller.value.position.inMilliseconds;
-    final playing = controller.value.isPlaying;
+    final playing = controller.value.isPlaying ||
+        ref.read(editorPlaybackProvider.notifier).sequencePlaying;
     if (playing && positionMs >= _trimEndMs) {
-      controller.pause();
-      controller.seekTo(Duration(milliseconds: _trimStartMs));
-    } else if (playing && positionMs < _trimStartMs) {
-      controller.seekTo(Duration(milliseconds: _trimStartMs));
+      if (_tryAdvanceToNextClip()) {
+        unawaited(controller.pause());
+        return;
+      }
+      unawaited(controller.pause());
+      return;
+    }
+    if (playing && positionMs < _trimStartMs) {
+      unawaited(controller.seekTo(Duration(milliseconds: _trimStartMs)));
+    }
+    _syncIncomingPreview(positionMs);
+  }
+
+  void _syncIncomingPreview(int positionMs) {
+    final next = widget.nextClip;
+    final incoming = _nextController;
+    if (next == null ||
+        incoming == null ||
+        !incoming.value.isInitialized ||
+        !widget.clip.hasExportTransition) {
+      return;
+    }
+    final window = clampTransitionDurationMs(
+      requestedMs: widget.clip.transitionDurationMs,
+      outgoingVisibleMs: widget.clip.visibleDurationMs,
+      incomingVisibleMs: next.visibleDurationMs,
+    );
+    if (window < 80) return;
+    final start = clipTransitionSourceStartMs(
+      clip: widget.clip,
+      windowMs: window,
+    );
+    // Warm the next decoder ~350ms early so the blend does not hitch.
+    const warmupMs = 350;
+    if (positionMs < start - warmupMs) {
+      if (incoming.value.isPlaying) {
+        unawaited(incoming.pause());
+      }
+      return;
+    }
+    if (positionMs < start) {
+      final atStart =
+          (incoming.value.position.inMilliseconds - next.trimStartMs).abs() <
+              40;
+      if (!atStart) {
+        unawaited(incoming.seekTo(Duration(milliseconds: next.trimStartMs)));
+      }
+      if (incoming.value.isPlaying) {
+        unawaited(incoming.pause());
+      }
+      return;
+    }
+    if (!incoming.value.isPlaying) {
+      unawaited(incoming.seekTo(Duration(milliseconds: next.trimStartMs)));
+      unawaited(incoming.play());
     }
   }
 
@@ -181,16 +424,29 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
       } catch (_) {}
     }
     _controller?.dispose();
+    _nextController?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     ref.watch(trimPreviewProvider(widget.clip.id));
-    final muted = ref.watch(clipMutedProvider(widget.project.id));
-    final scrubbing = ref.watch(
-      editorPlaybackProvider.select((s) => s.isScrubbing),
+    ref.watch(editorPlaybackProvider.select((s) => s.isScrubbing));
+    ref.watch(editorPlaybackProvider.select((s) => s.scrubRevision));
+    final selectedTextLayerId = ref.watch(selectedTextLayerIdProvider(widget.project.id));
+    final selectedStickerLayerId = ref.watch(selectedStickerLayerIdProvider(widget.project.id));
+    final selectedPipLayerId = ref.watch(selectedPipLayerIdProvider(widget.project.id));
+    final liveStickerLayer = ref.watch(liveStickerTimelineLayerProvider);
+    final liveTextLayer = ref.watch(liveTextLayerProvider);
+    final playback = ref.watch(editorPlaybackProvider);
+    final pendingEffect = ref.watch(pendingVisualEffectProvider);
+    final draftClipFilter = ref.watch(draftClipFilterProvider);
+    final filterState = draftClipFilter ?? widget.clip.filter;
+    final look = filterState.toPreviewLook(
+      filterPresetName: FilterCatalog.presetNameForId(filterState.filterId),
+      visualEffect: pendingEffect ?? widget.project.look.visualEffect,
     );
+    final effectId = pendingEffect ?? look.visualEffect;
     final trim = _effectiveTrim(widget.clip);
     if (_trimStartMs != trim.startMs || _trimEndMs != trim.endMs) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -199,16 +455,8 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
     }
 
     final controller = _controller;
-    if (!scrubbing &&
-        controller != null &&
-        controller.value.isInitialized) {
-      final vol = muted ? 0.0 : 1.0;
-      if (controller.value.volume != vol) {
-        controller.setVolume(vol);
-      }
-    }
 
-    return Stack(
+    final stack = Stack(
       alignment: Alignment.center,
       fit: StackFit.expand,
       children: [
@@ -228,15 +476,236 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
             ),
           )
         else
-          _CroppedPlayer(
-            controller: controller,
-            clip: widget.clip,
-            cropOverride: widget.cropOverride,
-            ignoreClipCrop: widget.ignoreClipCrop,
+          ListenableBuilder(
+            listenable: controller,
+            builder: (context, _) => _TransitionPreview(
+              controller: controller,
+              nextController: _nextController,
+              clip: widget.clip,
+              nextClip: widget.nextClip,
+              cropOverride: widget.cropOverride,
+              ignoreClipCrop: widget.ignoreClipCrop,
+              trimEndMs: _trimEndMs,
+            ),
           ),
+        _TextOverlay(
+          project: widget.project,
+          selectedTextLayerId: selectedTextLayerId,
+          selectedStickerLayerId: selectedStickerLayerId,
+          selectedPipLayerId: selectedPipLayerId,
+          liveStickerLayer: liveStickerLayer,
+          liveTextLayer: liveTextLayer,
+          playbackPositionMs: playback.playheadTimelineMs > 0
+              ? playback.playheadTimelineMs
+              : videoSourceToTimelineMs(
+                  clip: widget.clip,
+                  sourceMs: playback.position.inMilliseconds,
+                ),
+        ),
+      ],
+    );
+
+    return _LookPreview(
+      look: look,
+      effectId: effectId,
+      child: stack,
+    );
+  }
+}
+
+class _TransitionPreview extends StatefulWidget {
+  const _TransitionPreview({
+    required this.controller,
+    required this.nextController,
+    required this.clip,
+    required this.nextClip,
+    required this.trimEndMs,
+    this.cropOverride,
+    this.ignoreClipCrop = false,
+  });
+
+  final VideoPlayerController controller;
+  final VideoPlayerController? nextController;
+  final VideoClip clip;
+  final VideoClip? nextClip;
+  final int trimEndMs;
+  final CropDraft? cropOverride;
+  final bool ignoreClipCrop;
+
+  @override
+  State<_TransitionPreview> createState() => _TransitionPreviewState();
+}
+
+class _TransitionPreviewState extends State<_TransitionPreview>
+    with SingleTickerProviderStateMixin {
+  late final Ticker _ticker;
+  double _smoothT = 0;
+  double _targetT = 0;
+  Duration _lastTick = Duration.zero;
+
+  @override
+  void initState() {
+    super.initState();
+    _ticker = createTicker(_onTick)..start();
+  }
+
+  @override
+  void dispose() {
+    _ticker.dispose();
+    super.dispose();
+  }
+
+  void _onTick(Duration elapsed) {
+    final dtMs = (_lastTick == Duration.zero)
+        ? 16.0
+        : (elapsed - _lastTick).inMicroseconds / 1000.0;
+    _lastTick = elapsed;
+    // Follow video progress with a soft ease so frame jumps feel continuous.
+    final alpha = (1 - math.exp(-dtMs / 55)).clamp(0.08, 0.45);
+    final next = _smoothT + (_targetT - _smoothT) * alpha;
+    if ((next - _smoothT).abs() < 0.0008 &&
+        (next - _targetT).abs() < 0.002) {
+      if (_smoothT != _targetT) {
+        setState(() => _smoothT = _targetT);
+      }
+      return;
+    }
+    setState(() => _smoothT = next);
+  }
+
+  double _rawProgress() {
+    final next = widget.nextClip;
+    if (next == null || !widget.clip.hasExportTransition) return 0;
+    final window = clampTransitionDurationMs(
+      requestedMs: widget.clip.transitionDurationMs,
+      outgoingVisibleMs: widget.clip.visibleDurationMs,
+      incomingVisibleMs: next.visibleDurationMs,
+    );
+    if (window < 80) return 0;
+    final pos = widget.controller.value.position.inMilliseconds;
+    final start = clipTransitionSourceStartMs(
+      clip: widget.clip,
+      windowMs: window,
+    );
+    final span = (widget.trimEndMs - start).clamp(1, 1 << 30);
+    if (pos < start) return 0;
+    return ((pos - start) / span).clamp(0.0, 1.0);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _targetT = _rawProgress();
+    final current = _CroppedPlayer(
+      controller: widget.controller,
+      clip: widget.clip,
+      cropOverride: widget.cropOverride,
+      ignoreClipCrop: widget.ignoreClipCrop,
+    );
+    final next = widget.nextClip;
+    final incoming = widget.nextController;
+    if (next == null ||
+        incoming == null ||
+        !incoming.value.isInitialized ||
+        !widget.clip.hasExportTransition ||
+        _smoothT <= 0.001) {
+      return current;
+    }
+
+    final t = Curves.easeInOutCubic.transform(_smoothT.clamp(0.0, 1.0));
+    final type = widget.clip.transitionType;
+
+    final incomingPlayer = _CroppedPlayer(
+      controller: incoming,
+      clip: next,
+      ignoreClipCrop: widget.ignoreClipCrop,
+    );
+
+    if (type == ClipTransitionType.fadeToBlack ||
+        type == ClipTransitionType.fadeToWhite) {
+      final color = type == ClipTransitionType.fadeToWhite
+          ? Colors.white
+          : Colors.black;
+      // Soft dip: outgoing fades out through color, then incoming fades in.
+      final outOpacity = (1 - Curves.easeIn.transform(t)).clamp(0.0, 1.0);
+      final inOpacity = Curves.easeOut.transform(t).clamp(0.0, 1.0);
+      final dip = (math.sin(t * math.pi)).clamp(0.0, 1.0);
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          Opacity(opacity: outOpacity, child: current),
+          Opacity(opacity: inOpacity, child: incomingPlayer),
+          ColoredBox(color: color.withValues(alpha: dip * 0.92)),
+        ],
+      );
+    }
+
+    if (type == ClipTransitionType.wipe) {
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          return Stack(
+            fit: StackFit.expand,
+            clipBehavior: Clip.hardEdge,
+            children: [
+              current,
+              ClipRect(
+                clipper: _WipeRevealClipper(t),
+                child: incomingPlayer,
+              ),
+            ],
+          );
+        },
+      );
+    }
+
+    if (type == ClipTransitionType.slide || type == ClipTransitionType.push) {
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          final dx = constraints.maxWidth * t;
+          final pushOutgoing = type == ClipTransitionType.push;
+          return Stack(
+            fit: StackFit.expand,
+            clipBehavior: Clip.hardEdge,
+            children: [
+              Transform.translate(
+                offset: Offset(pushOutgoing ? -dx : 0, 0),
+                filterQuality: FilterQuality.medium,
+                child: current,
+              ),
+              Transform.translate(
+                offset: Offset(constraints.maxWidth - dx, 0),
+                filterQuality: FilterQuality.medium,
+                child: incomingPlayer,
+              ),
+            ],
+          );
+        },
+      );
+    }
+
+    // Dissolve — true crossfade with eased opacities.
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Opacity(opacity: 1 - t, child: current),
+        Opacity(opacity: t, child: incomingPlayer),
       ],
     );
   }
+}
+
+class _WipeRevealClipper extends CustomClipper<Rect> {
+  _WipeRevealClipper(this.progress);
+
+  final double progress;
+
+  @override
+  Rect getClip(Size size) {
+    return Rect.fromLTWH(0, 0, size.width * progress.clamp(0.0, 1.0), size.height);
+  }
+
+  @override
+  bool shouldReclip(covariant _WipeRevealClipper oldClipper) =>
+      oldClipper.progress != progress;
 }
 
 class _CroppedPlayer extends StatelessWidget {
@@ -296,6 +765,1762 @@ class _CroppedPlayer extends StatelessWidget {
       );
     }
 
+    final rotationDeg =
+        clip.rotation + (cropOverride?.rotationDegrees ?? 0);
+    if (rotationDeg % 360 != 0) {
+      framed = Transform.rotate(
+        angle: rotationDeg * math.pi / 180.0,
+        filterQuality: FilterQuality.high,
+        child: framed,
+      );
+    }
+
     return ClipRect(child: framed);
+  }
+}
+
+class _LookPreview extends StatefulWidget {
+  const _LookPreview({
+    required this.look,
+    required this.effectId,
+    required this.child,
+  });
+
+  final PreviewLook look;
+  final String? effectId;
+  final Widget child;
+
+  @override
+  State<_LookPreview> createState() => _LookPreviewState();
+}
+
+class _LookPreviewState extends State<_LookPreview>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _pulse;
+
+  static bool _isAnimatedEffect(String? id) {
+    return switch (id) {
+      'shake' ||
+      'vibrate' ||
+      'flash' ||
+      'noise' ||
+      'grain' ||
+      'zoom' ||
+      'rgb' ||
+      'glitch' ||
+      'distortion' ||
+      'warp' ||
+      'scan' ||
+      'light' ||
+      'flare' ||
+      'sparkle' ||
+      'confetti' =>
+        true,
+      _ => false,
+    };
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _pulse = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 850),
+    );
+    _syncPulse();
+  }
+
+  @override
+  void didUpdateWidget(covariant _LookPreview oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.effectId != widget.effectId) {
+      _syncPulse();
+    }
+  }
+
+  void _syncPulse() {
+    if (_isAnimatedEffect(widget.effectId)) {
+      if (!_pulse.isAnimating) {
+        _pulse.repeat(reverse: true);
+      }
+    } else {
+      _pulse
+        ..stop()
+        ..value = 0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _pulse.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final look = widget.look;
+    final effectId = widget.effectId;
+    final vig = look.vignette.clamp(0.0, 1.0);
+    final gradeLook = vig > 0.01 ? look.copyWith(vignette: 0) : look;
+
+    return AnimatedBuilder(
+      animation: _pulse,
+      builder: (context, _) {
+        final t = _pulse.value;
+        Widget framed = ColorFiltered(
+          colorFilter: ColorFilter.matrix(gradeLook.colorMatrix()),
+          child: widget.child,
+        );
+        if (vig > 0.01) {
+          framed = Stack(
+            fit: StackFit.passthrough,
+            children: [
+              framed,
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: RadialGradient(
+                        center: Alignment.center,
+                        radius: 1.05,
+                        colors: [
+                          Colors.transparent,
+                          Colors.black.withValues(alpha: vig * 0.72),
+                        ],
+                        stops: const [0.4, 1.0],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          );
+        }
+
+        framed = _applyVisualEffect(framed, effectId, t);
+        return framed;
+      },
+    );
+  }
+
+  Widget _applyVisualEffect(Widget framed, String? effectId, double t) {
+    switch (effectId) {
+      case 'blur':
+      case 'glass':
+        return ImageFiltered(
+          imageFilter: ImageFilter.blur(sigmaX: 2.4, sigmaY: 2.4),
+          child: framed,
+        );
+      case 'glitch':
+      case 'rgb':
+        final shift = 1.5 + 3.5 * t;
+        return Transform.translate(
+          offset: Offset(math.sin(t * math.pi * 2) * shift * 0.25, 0),
+          child: ColorFiltered(
+            colorFilter: ColorFilter.matrix(<double>[
+              1.2 + 0.15 * t, 0, 0.12 + 0.08 * t, 0, 0,
+              0, 1.0, 0, 0, 0,
+              0.08 + 0.06 * t, 0, 1.22 + 0.1 * t, 0, 0,
+              0, 0, 0, 1, 0,
+            ]),
+            child: framed,
+          ),
+        );
+      case 'sepia':
+      case 'vhs':
+        return ColorFiltered(
+          colorFilter: const ColorFilter.matrix(<double>[
+            0.39, 0.77, 0.19, 0, 0,
+            0.35, 0.69, 0.17, 0, 0,
+            0.27, 0.53, 0.13, 0, 0,
+            0, 0, 0, 1, 0,
+          ]),
+          child: framed,
+        );
+      case 'shake':
+      case 'vibrate':
+        final amp = effectId == 'vibrate' ? 2.5 : 5.0;
+        return Transform.translate(
+          offset: Offset(
+            math.sin(t * math.pi * 2) * amp,
+            math.cos(t * math.pi * 2) * amp * 0.6,
+          ),
+          child: framed,
+        );
+      case 'flash':
+        return Stack(
+          fit: StackFit.passthrough,
+          children: [
+            ColorFiltered(
+              colorFilter: ColorFilter.matrix(<double>[
+                1 + 0.2 * t, 0, 0, 0, 20 * t,
+                0, 1 + 0.2 * t, 0, 0, 20 * t,
+                0, 0, 1 + 0.2 * t, 0, 20 * t,
+                0, 0, 0, 1, 0,
+              ]),
+              child: framed,
+            ),
+            Positioned.fill(
+              child: IgnorePointer(
+                child: ColoredBox(
+                  color: Colors.white.withValues(alpha: 0.08 + 0.35 * t),
+                ),
+              ),
+            ),
+          ],
+        );
+      case 'noise':
+      case 'grain':
+        return Stack(
+          fit: StackFit.passthrough,
+          children: [
+            framed,
+            Positioned.fill(
+              child: IgnorePointer(
+                child: CustomPaint(
+                  painter: _FilmGrainPainter(seed: t),
+                ),
+              ),
+            ),
+          ],
+        );
+      case 'zoom':
+        final scale = 1.0 + 0.12 * t;
+        return ClipRect(
+          child: Transform.scale(
+            scale: scale,
+            child: framed,
+          ),
+        );
+      case 'distortion':
+      case 'warp':
+        final skew = 0.04 * (t - 0.5);
+        return Transform(
+          alignment: Alignment.center,
+          transform: Matrix4.identity()
+            ..setEntry(0, 1, skew)
+            ..setEntry(1, 0, -skew * 0.6)
+            ..scale(1.0 + 0.04 * t),
+          child: ColorFiltered(
+            colorFilter: ColorFilter.matrix(<double>[
+              1.05 + 0.05 * t, 0.04, -0.04, 0, 0,
+              -0.02, 1.0, 0.04, 0, 0,
+              0.03, -0.03, 1.04 + 0.04 * t, 0, 0,
+              0, 0, 0, 1, 0,
+            ]),
+            child: framed,
+          ),
+        );
+      case 'light':
+      case 'flare':
+        return Stack(
+          fit: StackFit.passthrough,
+          children: [
+            ColorFiltered(
+              colorFilter: ColorFilter.matrix(<double>[
+                1.1 + 0.08 * t, 0.04, 0, 0, 8,
+                0.02, 1.06 + 0.05 * t, 0.02, 0, 6,
+                0, 0.02, 0.96, 0, 2,
+                0, 0, 0, 1, 0,
+              ]),
+              child: framed,
+            ),
+            Positioned.fill(
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: RadialGradient(
+                      center: Alignment(-0.35 + 0.2 * t, -0.45),
+                      radius: 0.85,
+                      colors: [
+                        Colors.white.withValues(alpha: 0.35 + 0.2 * t),
+                        const Color(0xFFFFF3C4).withValues(alpha: 0.12),
+                        Colors.transparent,
+                      ],
+                      stops: const [0.0, 0.35, 1.0],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      case 'vivid':
+      case 'pop':
+        return ColorFiltered(
+          colorFilter: const ColorFilter.matrix(<double>[
+            1.25, -0.1, -0.05, 0, 0,
+            -0.05, 1.2, -0.05, 0, 0,
+            -0.05, -0.1, 1.25, 0, 0,
+            0, 0, 0, 1, 0,
+          ]),
+          child: framed,
+        );
+      case 'scan':
+        return Stack(
+          fit: StackFit.passthrough,
+          children: [
+            framed,
+            Positioned.fill(
+              child: IgnorePointer(
+                child: CustomPaint(
+                  painter: _ScanlinePainter(offset: t),
+                ),
+              ),
+            ),
+          ],
+        );
+      case 'mirror':
+        return Transform(
+          alignment: Alignment.center,
+          transform: Matrix4.diagonal3Values(-1.0, 1.0, 1.0),
+          child: framed,
+        );
+      case 'sparkle':
+      case 'confetti':
+        return Stack(
+          fit: StackFit.passthrough,
+          children: [
+            ColorFiltered(
+              colorFilter: ColorFilter.matrix(<double>[
+                1.1, 0, 0, 0, 10 * t,
+                0, 1.1, 0, 0, 10 * t,
+                0, 0, 1.15, 0, 8 * t,
+                0, 0, 0, 1, 0,
+              ]),
+              child: framed,
+            ),
+            Positioned.fill(
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: RadialGradient(
+                      colors: [
+                        Colors.white.withValues(alpha: 0.15 * t),
+                        Colors.transparent,
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      case 'net':
+        return Stack(
+          fit: StackFit.passthrough,
+          children: [
+            framed,
+            Positioned.fill(
+              child: IgnorePointer(
+                child: CustomPaint(painter: _MeshPainter()),
+              ),
+            ),
+          ],
+        );
+      case 'polaroid':
+        return ColorFiltered(
+          colorFilter: const ColorFilter.matrix(<double>[
+            1.1, 0.05, 0, 0, 12,
+            0.02, 1.05, 0.02, 0, 8,
+            0, 0.02, 0.92, 0, 4,
+            0, 0, 0, 1, 0,
+          ]),
+          child: framed,
+        );
+      default:
+        return framed;
+    }
+  }
+}
+
+class _FilmGrainPainter extends CustomPainter {
+  _FilmGrainPainter({required this.seed});
+
+  final double seed;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rng = math.Random((seed * 9973).floor());
+    final paint = Paint()..style = PaintingStyle.fill;
+    final count = (size.width * size.height / 900).clamp(120, 480).toInt();
+    for (var i = 0; i < count; i++) {
+      final bright = rng.nextBool();
+      paint.color = (bright ? Colors.white : Colors.black)
+          .withValues(alpha: 0.04 + rng.nextDouble() * 0.1);
+      final x = rng.nextDouble() * size.width;
+      final y = rng.nextDouble() * size.height;
+      canvas.drawRect(Rect.fromLTWH(x, y, 1.4, 1.4), paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _FilmGrainPainter oldDelegate) =>
+      oldDelegate.seed != seed;
+}
+
+class _ScanlinePainter extends CustomPainter {
+  _ScanlinePainter({required this.offset});
+
+  final double offset;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = Colors.black.withValues(alpha: 0.18)
+      ..strokeWidth = 1;
+    final step = 3.0;
+    final dy = offset * step;
+    for (var y = -step + dy; y < size.height; y += step) {
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _ScanlinePainter oldDelegate) =>
+      oldDelegate.offset != offset;
+}
+
+class _MeshPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = Colors.white.withValues(alpha: 0.08)
+      ..strokeWidth = 1;
+    const step = 12.0;
+    for (var x = 0.0; x < size.width; x += step) {
+      canvas.drawLine(Offset(x, 0), Offset(x, size.height), paint);
+    }
+    for (var y = 0.0; y < size.height; y += step) {
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+class _TextOverlay extends ConsumerWidget {
+  const _TextOverlay({
+    required this.project,
+    required this.selectedTextLayerId,
+    required this.selectedStickerLayerId,
+    required this.selectedPipLayerId,
+    required this.playbackPositionMs,
+    this.liveStickerLayer,
+    this.liveTextLayer,
+  });
+
+  final EditorProject project;
+  final String? selectedTextLayerId;
+  final String? selectedStickerLayerId;
+  final String? selectedPipLayerId;
+  final int playbackPositionMs;
+  final StickerLayer? liveStickerLayer;
+  final TextLayer? liveTextLayer;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final canvasSize = Size(constraints.maxWidth, constraints.maxHeight);
+        if (canvasSize.width <= 0 || canvasSize.height <= 0) {
+          return const SizedBox.shrink();
+        }
+
+        final textById = {
+          for (final layer in project.textLayers) layer.id: layer,
+        };
+        final stickerById = {
+          for (final layer in project.stickerLayers) layer.id: layer,
+        };
+        final pipById = {
+          for (final layer in project.pipLayers) layer.id: layer,
+        };
+        final children = <Widget>[];
+        final animationDemo = ref.watch(textAnimationDemoProvider);
+        for (final id in project.resolvedOverlayStack) {
+          final text = textById[id];
+          if (text != null) {
+            final display =
+                liveTextLayer?.id == text.id ? liveTextLayer! : text;
+            final layerStart = display.timelineStartMs + display.trimStartMs;
+            final layerEnd =
+                display.timelineStartMs + display.effectiveTrimEndMs;
+            final demoActive = animationDemo?.layerId == display.id;
+            if (!demoActive &&
+                (playbackPositionMs < layerStart ||
+                    playbackPositionMs >= layerEnd)) {
+              continue;
+            }
+            children.add(
+              _TransformableTextLayer(
+                key: ValueKey('overlay-text-$id'),
+                layer: display,
+                canvasSize: canvasSize,
+                isSelected: selectedTextLayerId == text.id,
+                onTap: () {
+                  ref
+                      .read(selectedAudioTrackIdProvider(project.id).notifier)
+                      .state = null;
+                  ref
+                      .read(selectedOriginalAudioProvider(project.id).notifier)
+                      .state = false;
+                  ref.read(audioLanesExpandedProvider.notifier).state = false;
+                  ref
+                      .read(selectedTextLayerIdProvider(project.id).notifier)
+                      .state = text.id;
+                  ref.read(selectedEditorToolProvider.notifier).state =
+                      EditorTool.text;
+                },
+                onUpdateLayer: (updatedLayer) {
+                  ref
+                      .read(editorActionProvider.notifier)
+                      .updateTextLayerComplete(
+                        projectId: project.id,
+                        layer: updatedLayer,
+                      );
+                },
+                playbackPositionMs: playbackPositionMs,
+              ),
+            );
+            continue;
+          }
+          final sticker = stickerById[id];
+          if (sticker != null) {
+            final display = liveStickerLayer?.id == sticker.id
+                ? liveStickerLayer!
+                : sticker;
+            final stickerDemo = ref.watch(stickerAnimationDemoProvider);
+            final demoActive = stickerDemo?.layerId == display.id;
+            if (!demoActive &&
+                !stickerVisibleAtTimeline(
+                  layer: display,
+                  timelineMs: playbackPositionMs,
+                )) {
+              continue;
+            }
+            children.add(
+              _TransformableStickerLayer(
+                key: ValueKey('overlay-sticker-$id'),
+                layer: display,
+                canvasSize: canvasSize,
+                isSelected: selectedStickerLayerId == sticker.id,
+                onTap: () {
+                  ref
+                      .read(selectedAudioTrackIdProvider(project.id).notifier)
+                      .state = null;
+                  ref
+                      .read(selectedOriginalAudioProvider(project.id).notifier)
+                      .state = false;
+                  ref.read(audioLanesExpandedProvider.notifier).state = false;
+                  ref
+                      .read(selectedTextLayerIdProvider(project.id).notifier)
+                      .state = null;
+                  ref
+                      .read(selectedPipLayerIdProvider(project.id).notifier)
+                      .state = null;
+                  ref
+                      .read(
+                        selectedStickerLayerIdProvider(project.id).notifier,
+                      )
+                      .state = sticker.id;
+                  ref.read(selectedEditorToolProvider.notifier).state =
+                      EditorTool.sticker;
+                },
+                onUpdateLayer: (updatedLayer) {
+                  ref.read(editorActionProvider.notifier).updateStickerLayer(
+                        projectId: project.id,
+                        layer: updatedLayer,
+                      );
+                },
+                playbackPositionMs: playbackPositionMs,
+              ),
+            );
+            continue;
+          }
+          final pip = pipById[id];
+          if (pip != null) {
+            if (!pipVisibleAtTimeline(
+              layer: pip,
+              timelineMs: playbackPositionMs,
+            )) {
+              continue;
+            }
+            children.add(
+              _TransformablePipLayer(
+                key: ValueKey('overlay-pip-$id'),
+                layer: pip,
+                canvasSize: canvasSize,
+                isSelected: selectedPipLayerId == pip.id,
+                playbackPositionMs: playbackPositionMs,
+                onTap: () {
+                  ref
+                      .read(selectedPipLayerIdProvider(project.id).notifier)
+                      .state = pip.id;
+                  ref.read(selectedEditorToolProvider.notifier).state =
+                      EditorTool.pip;
+                },
+                onUpdateLayer: (updated) {
+                  ref.read(editorActionProvider.notifier).updatePipLayer(
+                        projectId: project.id,
+                        layer: updated,
+                      );
+                },
+              ),
+            );
+          }
+        }
+
+        if (children.isEmpty) return const SizedBox.shrink();
+
+        return Stack(
+          fit: StackFit.expand,
+          children: children,
+        );
+      },
+    );
+  }
+}
+
+class _TransformableStickerLayer extends ConsumerStatefulWidget {
+  const _TransformableStickerLayer({
+    super.key,
+    required this.layer,
+    required this.canvasSize,
+    required this.isSelected,
+    required this.onTap,
+    required this.onUpdateLayer,
+    required this.playbackPositionMs,
+  });
+
+  final StickerLayer layer;
+  final Size canvasSize;
+  final bool isSelected;
+  final VoidCallback onTap;
+  final ValueChanged<StickerLayer> onUpdateLayer;
+  final int playbackPositionMs;
+
+  @override
+  ConsumerState<_TransformableStickerLayer> createState() => _TransformableStickerLayerState();
+}
+
+class _TransformableStickerLayerState
+    extends ConsumerState<_TransformableStickerLayer>
+    with TickerProviderStateMixin {
+  double _initialScale = 1.0;
+  double _initialRotation = 0.0;
+  Offset _initialPosition = Offset.zero;
+  Offset _startDragPosition = Offset.zero;
+  sticker_model.Sticker? _sticker;
+  StickerLayer? _dragLayer;
+  late AnimationController _loopAnimationController;
+  late Animation<double> _loopAnimation;
+  late AnimationController _demoController;
+  String? _demoKey;
+
+  @override
+  void initState() {
+    super.initState();
+    _loopAnimationController = AnimationController(
+      duration: Duration(milliseconds: widget.layer.loopAnimationDurationMs),
+      vsync: this,
+    );
+    _loopAnimation = CurvedAnimation(
+      parent: _loopAnimationController,
+      curve: Curves.easeInOut,
+    );
+    _demoController = AnimationController(
+      duration: const Duration(milliseconds: 500),
+      vsync: this,
+    );
+    _syncLoopController(forceRestart: true);
+    _loadSticker();
+  }
+
+  Future<void> _loadSticker() async {
+    final result =
+        await ref.read(stickerRepositoryProvider).getStickerById(widget.layer.stickerId);
+    if (!mounted) return;
+    setState(() {
+      switch (result) {
+        case Success(data: final sticker):
+          _sticker = sticker;
+        case Failure():
+          _sticker = null;
+      }
+    });
+  }
+
+  void _syncLoopController({bool forceRestart = false}) {
+    final duration = Duration(
+      milliseconds: widget.layer.loopAnimationDurationMs.clamp(100, 5000),
+    );
+    if (_loopAnimationController.duration != duration) {
+      _loopAnimationController.duration = duration;
+    }
+    if (widget.layer.loopAnimation != 'none') {
+      final reverse = widget.layer.loopAnimation == 'pulse' ||
+          widget.layer.loopAnimation == 'bounce';
+      if (!_loopAnimationController.isAnimating) {
+        _loopAnimationController.repeat(reverse: reverse);
+      } else if (forceRestart) {
+        _loopAnimationController
+          ..stop()
+          ..reset()
+          ..repeat(reverse: reverse);
+      }
+    } else {
+      _loopAnimationController.stop();
+      _loopAnimationController.reset();
+    }
+  }
+
+  void _syncDemoController(LayerAnimationDemo? demo) {
+    if (demo == null || demo.layerId != widget.layer.id) {
+      if (_demoKey != null) {
+        _demoKey = null;
+        _demoController.stop();
+        _demoController.reset();
+      }
+      return;
+    }
+    final key =
+        '${demo.layerId}|${demo.phase}|${demo.startedAtMs}|${demo.durationMs}';
+    if (key == _demoKey) return;
+    _demoKey = key;
+    _demoController.duration = Duration(
+      milliseconds: demo.durationMs.clamp(120, 5000),
+    );
+    _demoController
+      ..stop()
+      ..reset();
+    if (demo.phase == 'loop') {
+      final reverse = widget.layer.loopAnimation == 'pulse' ||
+          widget.layer.loopAnimation == 'bounce';
+      _demoController.repeat(reverse: reverse);
+    } else {
+      unawaited(_demoController.forward());
+    }
+  }
+
+  double _getInAnimationProgress(LayerAnimationDemo? demo) {
+    if (demo != null) {
+      if (demo.phase == 'in') return _demoController.value.clamp(0.0, 1.0);
+      if (demo.phase == 'out' || demo.phase == 'loop') return 1.0;
+    }
+    if (widget.layer.inAnimation == 'none') return 1.0;
+    final layerStart = widget.layer.timelineStartMs;
+    final progress = (widget.playbackPositionMs - layerStart) /
+        widget.layer.inAnimationDurationMs;
+    if (progress < 0) return 0.0;
+    if (progress > 1) return 1.0;
+    return progress.clamp(0.0, 1.0);
+  }
+
+  double _getOutAnimationProgress(LayerAnimationDemo? demo) {
+    if (demo != null) {
+      if (demo.phase == 'out') return _demoController.value.clamp(0.0, 1.0);
+      return 0.0;
+    }
+    if (widget.layer.outAnimation == 'none') return 0.0;
+    final layerEnd = widget.layer.timelineEndMs;
+    final animationStart = layerEnd - widget.layer.outAnimationDurationMs;
+    final progress = (widget.playbackPositionMs - animationStart) /
+        widget.layer.outAnimationDurationMs;
+    if (progress < 0) return 0.0;
+    if (progress > 1) return 1.0;
+    return progress.clamp(0.0, 1.0);
+  }
+
+  double _getLoopAnimationValue(LayerAnimationDemo? demo) {
+    if (demo != null) {
+      if (demo.phase == 'loop') return _demoController.value;
+      return 0.0;
+    }
+    if (widget.layer.loopAnimation == 'none') return 0.0;
+    return _loopAnimation.value;
+  }
+
+  double _easeOutCubic(double t) => 1 - (1 - t) * (1 - t) * (1 - t);
+
+  double _easeInCubic(double t) => t * t * t;
+
+  double _easeInOutCubic(double t) =>
+      t < 0.5 ? 4 * t * t * t : 1 - math.pow(-2 * t + 2, 3) / 2;
+
+  @override
+  void didUpdateWidget(covariant _TransformableStickerLayer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_dragLayer != null &&
+        (widget.layer.x != oldWidget.layer.x ||
+            widget.layer.y != oldWidget.layer.y ||
+            widget.layer.scale != oldWidget.layer.scale ||
+            widget.layer.rotation != oldWidget.layer.rotation)) {
+      _dragLayer = null;
+    }
+    if (oldWidget.layer.stickerId != widget.layer.stickerId) {
+      _loadSticker();
+    }
+    if (oldWidget.layer.loopAnimation != widget.layer.loopAnimation ||
+        oldWidget.layer.loopAnimationDurationMs !=
+            widget.layer.loopAnimationDurationMs) {
+      _syncLoopController(forceRestart: true);
+    }
+  }
+
+  @override
+  void dispose() {
+    _loopAnimationController.dispose();
+    _demoController.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final demo = ref.read(stickerAnimationDemoProvider);
+    _syncDemoController(
+      (demo != null && demo.layerId == widget.layer.id) ? demo : null,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final home = context.editorHomeTheme;
+    final layer = _dragLayer ?? widget.layer;
+    final halfW = widget.canvasSize.width / 2;
+    final halfH = widget.canvasSize.height / 2;
+    final demo = ref.watch(stickerAnimationDemoProvider);
+    final activeDemo =
+        (demo != null && demo.layerId == widget.layer.id) ? demo : null;
+
+    ref.listen<LayerAnimationDemo?>(stickerAnimationDemoProvider, (prev, next) {
+      _syncDemoController(
+        (next != null && next.layerId == widget.layer.id) ? next : null,
+      );
+    });
+
+    return AnimatedBuilder(
+      animation: Listenable.merge([_loopAnimationController, _demoController]),
+      builder: (context, _) {
+        final inProgress = _easeOutCubic(_getInAnimationProgress(activeDemo));
+        final outProgress = _easeInCubic(_getOutAnimationProgress(activeDemo));
+        final loopValue = _getLoopAnimationValue(activeDemo);
+
+        var animatedOpacity = layer.opacity;
+        var animatedScale = layer.scale;
+        var animatedOffset = Offset.zero;
+
+        switch (layer.inAnimation) {
+          case 'fade':
+            animatedOpacity = layer.opacity * inProgress;
+          case 'slideUp':
+            animatedOffset = Offset(0, (1 - inProgress) * 100);
+            animatedOpacity = layer.opacity * inProgress;
+          case 'slideDown':
+            animatedOffset = Offset(0, (1 - inProgress) * -100);
+            animatedOpacity = layer.opacity * inProgress;
+          case 'slideLeft':
+            animatedOffset = Offset((1 - inProgress) * 100, 0);
+            animatedOpacity = layer.opacity * inProgress;
+          case 'slideRight':
+            animatedOffset = Offset((1 - inProgress) * -100, 0);
+            animatedOpacity = layer.opacity * inProgress;
+          case 'zoom':
+            animatedScale = layer.scale * (0.15 + 0.85 * inProgress);
+            animatedOpacity = layer.opacity * inProgress;
+          case 'pop':
+            final popProgress = _easeOutCubic(inProgress);
+            animatedScale = layer.scale * (0.5 + 0.5 * popProgress);
+            animatedOpacity = layer.opacity * popProgress;
+          case 'none':
+          default:
+            break;
+        }
+
+        switch (layer.outAnimation) {
+          case 'fade':
+            animatedOpacity = animatedOpacity * (1 - outProgress);
+          case 'slideUp':
+            animatedOffset = animatedOffset + Offset(0, outProgress * -100);
+            animatedOpacity = animatedOpacity * (1 - outProgress);
+          case 'slideDown':
+            animatedOffset = animatedOffset + Offset(0, outProgress * 100);
+            animatedOpacity = animatedOpacity * (1 - outProgress);
+          case 'slideLeft':
+            animatedOffset = animatedOffset + Offset(outProgress * -100, 0);
+            animatedOpacity = animatedOpacity * (1 - outProgress);
+          case 'slideRight':
+            animatedOffset = animatedOffset + Offset(outProgress * 100, 0);
+            animatedOpacity = animatedOpacity * (1 - outProgress);
+          case 'zoom':
+            animatedScale = animatedScale * (1 - outProgress * 0.85);
+            animatedOpacity = animatedOpacity * (1 - outProgress);
+          case 'none':
+          default:
+            break;
+        }
+
+        switch (layer.loopAnimation) {
+          case 'pulse':
+            final pulseValue = 0.88 + 0.12 * _easeInOutCubic(loopValue);
+            animatedScale = animatedScale * pulseValue;
+          case 'bounce':
+            final bounceValue = (1 - _easeInOutCubic(loopValue)) * -12;
+            animatedOffset = animatedOffset + Offset(0, bounceValue);
+          case 'shake':
+            final shakeValue = math.sin(loopValue * math.pi * 2) * 8;
+            animatedOffset = animatedOffset + Offset(shakeValue, 0);
+          case 'none':
+          default:
+            break;
+        }
+
+        return Align(
+          alignment:
+              Alignment(layer.x.clamp(-1.0, 1.0), layer.y.clamp(-1.0, 1.0)),
+          child: Transform.translate(
+            offset: animatedOffset,
+            child: Transform.rotate(
+              angle: layer.rotation * math.pi / 180,
+              child: Transform.scale(
+                scale: animatedScale,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: widget.onTap,
+                  onScaleStart: (details) {
+                    widget.onTap();
+                    setState(() {
+                      _dragLayer = layer;
+                      _initialPosition = Offset(layer.x, layer.y);
+                      _startDragPosition = details.focalPoint;
+                      _initialScale = layer.scale;
+                      _initialRotation = layer.rotation.toDouble();
+                    });
+                  },
+                  onScaleUpdate: (details) {
+                    if (_dragLayer == null) return;
+                    final delta = details.focalPoint - _startDragPosition;
+                    final next = widget.layer.copyWith(
+                      x: (_initialPosition.dx + delta.dx / halfW)
+                          .clamp(-1.0, 1.0),
+                      y: (_initialPosition.dy + delta.dy / halfH)
+                          .clamp(-1.0, 1.0),
+                      scale: (_initialScale * details.scale).clamp(0.1, 5.0),
+                      rotation: (_initialRotation +
+                              details.rotation * (180 / math.pi))
+                          .round(),
+                    );
+                    setState(() => _dragLayer = next);
+                  },
+                  onScaleEnd: (_) {
+                    final live = _dragLayer;
+                    setState(() {
+                      _dragLayer = null;
+                      _initialPosition = Offset.zero;
+                      _startDragPosition = Offset.zero;
+                      _initialScale = 1.0;
+                      _initialRotation = 0.0;
+                    });
+                    if (live != null) widget.onUpdateLayer(live);
+                  },
+                  child: SizedBox(
+                    width: 88,
+                    height: 88,
+                    child: Stack(
+                      alignment: Alignment.center,
+                      children: [
+                        StickerBlendLayer(
+                          blendMode: layer.blendMode,
+                          child: Opacity(
+                            opacity: animatedOpacity.clamp(0.0, 1.0),
+                            child: Center(
+                              child: _buildStickerContent(home, layer),
+                            ),
+                          ),
+                        ),
+                        if (widget.isSelected)
+                          Positioned.fill(
+                            child: IgnorePointer(
+                              child: Container(
+                                decoration: BoxDecoration(
+                                  border: Border.all(
+                                    color: home.linkTextColor,
+                                    width: 2,
+                                  ),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildStickerContent(EditorHomeTheme home, StickerLayer layer) {
+    if (layer.isEmoji) {
+      return Text(
+        layer.glyph!,
+        style: const TextStyle(fontSize: 48),
+      );
+    }
+
+    if (layer.isGif) {
+      final localMs =
+          (widget.playbackPositionMs - layer.timelineStartMs).clamp(0, 1 << 30);
+      return PlayheadSyncedGif(
+        source: layer.sourcePath!,
+        localTimelineMs: localMs,
+        size: 72,
+      );
+    }
+
+    final imagePath = layer.sourcePath ??
+        (_sticker != null ? _sticker!.source : null);
+    if (imagePath != null && imagePath.isNotEmpty) {
+      final path = imagePath.trim();
+      if (path.startsWith('http://') || path.startsWith('https://')) {
+        return Image.network(
+          path,
+          width: 72,
+          height: 72,
+          fit: BoxFit.contain,
+          gaplessPlayback: true,
+          filterQuality: FilterQuality.medium,
+          errorBuilder: (_, _, _) => Icon(
+            Icons.broken_image_rounded,
+            color: home.linkTextColor,
+            size: 40,
+          ),
+        );
+      }
+      if (path.startsWith('assets/')) {
+        return Image.asset(
+          path,
+          width: 72,
+          height: 72,
+          fit: BoxFit.contain,
+          errorBuilder: (_, _, _) => Icon(
+            Icons.broken_image_rounded,
+            color: home.linkTextColor,
+            size: 40,
+          ),
+        );
+      }
+      final file = File(path);
+      if (file.existsSync()) {
+        return Image.file(
+          file,
+          width: 72,
+          height: 72,
+          fit: BoxFit.contain,
+          gaplessPlayback: true,
+          filterQuality: FilterQuality.medium,
+          errorBuilder: (_, _, _) => Icon(
+            Icons.broken_image_rounded,
+            color: home.linkTextColor,
+            size: 40,
+          ),
+        );
+      }
+    }
+
+    return Icon(
+      Icons.sticky_note_2_rounded,
+      color: home.linkTextColor,
+      size: 40,
+    );
+  }
+}
+
+class _TransformableTextLayer extends ConsumerStatefulWidget {
+  const _TransformableTextLayer({
+    super.key,
+    required this.layer,
+    required this.canvasSize,
+    required this.isSelected,
+    required this.onTap,
+    required this.onUpdateLayer,
+    required this.playbackPositionMs,
+  });
+
+  final TextLayer layer;
+  final Size canvasSize;
+  final bool isSelected;
+  final VoidCallback onTap;
+  final ValueChanged<TextLayer> onUpdateLayer;
+  final int playbackPositionMs;
+
+  @override
+  ConsumerState<_TransformableTextLayer> createState() =>
+      _TransformableTextLayerState();
+}
+
+class _TransformableTextLayerState
+    extends ConsumerState<_TransformableTextLayer>
+    with TickerProviderStateMixin {
+  double _initialScale = 1.0;
+  double _initialRotation = 0.0;
+  Offset _initialPosition = Offset.zero;
+  Offset _startDragPosition = Offset.zero;
+  TextLayer? _dragLayer;
+  late AnimationController _loopAnimationController;
+  late Animation<double> _loopAnimation;
+  late AnimationController _demoController;
+  String? _demoKey;
+
+  @override
+  void initState() {
+    super.initState();
+    _loopAnimationController = AnimationController(
+      duration: Duration(milliseconds: widget.layer.loopAnimationDurationMs),
+      vsync: this,
+    );
+    _loopAnimation = CurvedAnimation(
+      parent: _loopAnimationController,
+      curve: Curves.easeInOut,
+    );
+    _demoController = AnimationController(
+      duration: const Duration(milliseconds: 500),
+      vsync: this,
+    );
+
+    _syncLoopController(forceRestart: true);
+  }
+
+  void _syncLoopController({bool forceRestart = false}) {
+    final duration = Duration(
+      milliseconds: widget.layer.loopAnimationDurationMs.clamp(100, 5000),
+    );
+    if (_loopAnimationController.duration != duration) {
+      _loopAnimationController.duration = duration;
+    }
+    if (widget.layer.loopAnimation != 'none') {
+      final reverse = widget.layer.loopAnimation == 'pulse' ||
+          widget.layer.loopAnimation == 'bounce';
+      if (!_loopAnimationController.isAnimating) {
+        _loopAnimationController.repeat(reverse: reverse);
+      } else if (forceRestart) {
+        _loopAnimationController
+          ..stop()
+          ..reset()
+          ..repeat(reverse: reverse);
+      }
+    } else {
+      _loopAnimationController.stop();
+      _loopAnimationController.reset();
+    }
+  }
+
+  void _syncDemoController(LayerAnimationDemo? demo) {
+    if (demo == null || demo.layerId != widget.layer.id) {
+      if (_demoKey != null) {
+        _demoKey = null;
+        _demoController.stop();
+        _demoController.reset();
+      }
+      return;
+    }
+    final key =
+        '${demo.layerId}|${demo.phase}|${demo.startedAtMs}|${demo.durationMs}';
+    if (key == _demoKey) return;
+    _demoKey = key;
+    _demoController.duration = Duration(
+      milliseconds: demo.durationMs.clamp(120, 5000),
+    );
+    _demoController
+      ..stop()
+      ..reset();
+    if (demo.phase == 'loop') {
+      final reverse = widget.layer.loopAnimation == 'pulse' ||
+          widget.layer.loopAnimation == 'bounce';
+      _demoController.repeat(reverse: reverse);
+    } else {
+      unawaited(_demoController.forward());
+    }
+  }
+
+  @override
+  void didUpdateWidget(_TransformableTextLayer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_dragLayer != null &&
+        (widget.layer.x != oldWidget.layer.x ||
+            widget.layer.y != oldWidget.layer.y ||
+            widget.layer.scale != oldWidget.layer.scale ||
+            widget.layer.rotation != oldWidget.layer.rotation)) {
+      _dragLayer = null;
+    }
+    if (oldWidget.layer.loopAnimation != widget.layer.loopAnimation) {
+      _syncLoopController(forceRestart: true);
+    } else if (oldWidget.layer.loopAnimationDurationMs !=
+        widget.layer.loopAnimationDurationMs) {
+      _syncLoopController();
+    }
+  }
+
+  @override
+  void dispose() {
+    _loopAnimationController.dispose();
+    _demoController.dispose();
+    super.dispose();
+  }
+
+  /// Calculate in animation progress (0 to 1) based on timeline position
+  double _getInAnimationProgress(LayerAnimationDemo? demo) {
+    if (demo != null) {
+      if (demo.phase == 'in') return _demoController.value.clamp(0.0, 1.0);
+      if (demo.phase == 'out' || demo.phase == 'loop') return 1.0;
+    }
+    if (widget.layer.inAnimation == 'none') return 1.0;
+
+    final layerStart = widget.layer.timelineStartMs + widget.layer.trimStartMs;
+    final progress = (widget.playbackPositionMs - layerStart) /
+        widget.layer.inAnimationDurationMs;
+
+    if (progress < 0) return 0.0;
+    if (progress > 1) return 1.0;
+    return progress.clamp(0.0, 1.0);
+  }
+
+  /// Calculate out animation progress (0 to 1) based on timeline position
+  double _getOutAnimationProgress(LayerAnimationDemo? demo) {
+    if (demo != null) {
+      if (demo.phase == 'out') return _demoController.value.clamp(0.0, 1.0);
+      return 0.0;
+    }
+    if (widget.layer.outAnimation == 'none') return 0.0;
+
+    final layerEnd =
+        widget.layer.timelineStartMs + widget.layer.effectiveTrimEndMs;
+    final animationStart = layerEnd - widget.layer.outAnimationDurationMs;
+    final progress = (widget.playbackPositionMs - animationStart) /
+        widget.layer.outAnimationDurationMs;
+
+    if (progress < 0) return 0.0;
+    if (progress > 1) return 1.0;
+    return progress.clamp(0.0, 1.0);
+  }
+
+  /// Get loop animation value (0 to 1, repeated)
+  double _getLoopAnimationValue(LayerAnimationDemo? demo) {
+    if (demo != null) {
+      if (demo.phase == 'loop') return _demoController.value;
+      return 0.0;
+    }
+    if (widget.layer.loopAnimation == 'none') return 0.0;
+    return _loopAnimation.value;
+  }
+
+  /// Apply easing curve to animation progress
+  double _easeOutCubic(double t) {
+    return 1 - (1 - t) * (1 - t) * (1 - t);
+  }
+
+  double _easeInCubic(double t) {
+    return t * t * t;
+  }
+
+  double _easeInOutCubic(double t) {
+    return t < 0.5 ? 4 * t * t * t : 1 - math.pow(-2 * t + 2, 3) / 2;
+  }
+
+  Color _parseColor(String hexColor) {
+    try {
+      if (hexColor.startsWith('#') && hexColor.length == 9) {
+        final a = int.parse(hexColor.substring(1, 3), radix: 16);
+        final r = int.parse(hexColor.substring(3, 5), radix: 16);
+        final g = int.parse(hexColor.substring(5, 7), radix: 16);
+        final b = int.parse(hexColor.substring(7, 9), radix: 16);
+        return Color.fromARGB(a, r, g, b);
+      } else if (hexColor.startsWith('#') && hexColor.length == 7) {
+        return Color(int.parse(hexColor.substring(1), radix: 16) + 0xFF000000);
+      }
+      return Colors.white;
+    } catch (_) {
+      return Colors.white;
+    }
+  }
+
+  TextAlign _getTextAlign(String alignment) {
+    switch (alignment) {
+      case 'left':
+        return TextAlign.left;
+      case 'right':
+        return TextAlign.right;
+      case 'center':
+      default:
+        return TextAlign.center;
+    }
+  }
+
+  Widget _buildStyledText(TextLayer layer) {
+    final fillColor = _parseColor(layer.color);
+    final weight = layer.bold ? FontWeight.w700 : FontWeight.w400;
+    final styleFlag = layer.italic ? FontStyle.italic : FontStyle.normal;
+    final decoration =
+        layer.underline ? TextDecoration.underline : TextDecoration.none;
+    final shadows = layer.shadowEnabled
+        ? <Shadow>[
+            Shadow(
+              color: _parseColor(layer.shadowColor)
+                  .withValues(alpha: layer.shadowOpacity),
+              blurRadius: layer.shadowBlur.toDouble(),
+              offset: const Offset(0, 2),
+            ),
+          ]
+        : null;
+    final align = _getTextAlign(layer.alignment);
+    final boxAlign = switch (layer.alignment) {
+      'left' => Alignment.centerLeft,
+      'right' => Alignment.centerRight,
+      _ => Alignment.center,
+    };
+    // Cap wrap width only — do NOT force a full-screen box (breaks drag).
+    final maxW = (widget.canvasSize.width * 0.9).clamp(80.0, 900.0);
+    final fill = editorTextFontStyle(
+      fontFamily: layer.fontFamily,
+      fontSize: layer.fontSize.toDouble(),
+      fontWeight: weight,
+      fontStyle: styleFlag,
+      color: fillColor,
+      decoration: decoration,
+      decorationColor: fillColor,
+      shadows: shadows,
+    );
+
+    Widget buildLine(TextStyle style) {
+      return ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: maxW),
+        child: Text(
+          layer.text,
+          style: style,
+          textAlign: align,
+          softWrap: true,
+        ),
+      );
+    }
+
+    if (layer.strokeWidth <= 0) {
+      return buildLine(fill);
+    }
+
+    final strokeColor = _parseColor(layer.strokeColor);
+    if (strokeColor.a <= 0) {
+      return buildLine(fill);
+    }
+
+    final stroke = editorTextFontStyle(
+      fontFamily: layer.fontFamily,
+      fontSize: layer.fontSize.toDouble(),
+      fontWeight: weight,
+      fontStyle: styleFlag,
+      decoration: decoration,
+      decorationColor: strokeColor,
+      foreground: Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = layer.strokeWidth.toDouble()
+        ..color = strokeColor,
+    );
+
+    return Stack(
+      alignment: boxAlign,
+      children: [
+        buildLine(stroke),
+        buildLine(fill),
+      ],
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final demo = ref.read(textAnimationDemoProvider);
+    _syncDemoController(
+      (demo != null && demo.layerId == widget.layer.id) ? demo : null,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final home = context.editorHomeTheme;
+    final layer = _dragLayer ?? widget.layer;
+    final halfW = widget.canvasSize.width / 2;
+    final halfH = widget.canvasSize.height / 2;
+    final bg = _parseColor(layer.backgroundColor);
+    final demo = ref.watch(textAnimationDemoProvider);
+    final activeDemo =
+        (demo != null && demo.layerId == widget.layer.id) ? demo : null;
+
+    ref.listen<LayerAnimationDemo?>(textAnimationDemoProvider, (prev, next) {
+      _syncDemoController(
+        (next != null && next.layerId == widget.layer.id) ? next : null,
+      );
+    });
+
+    return AnimatedBuilder(
+      animation: Listenable.merge([_loopAnimationController, _demoController]),
+      builder: (context, _) {
+        final inProgress = _easeOutCubic(
+          _getInAnimationProgress(activeDemo),
+        );
+        final outProgress = _easeInCubic(
+          _getOutAnimationProgress(activeDemo),
+        );
+        final loopValue = _getLoopAnimationValue(activeDemo);
+
+        var animatedOpacity = layer.opacity;
+        var animatedScale = layer.scale;
+        var animatedOffset = Offset.zero;
+
+        switch (layer.inAnimation) {
+          case 'fade':
+            animatedOpacity = layer.opacity * inProgress;
+          case 'slideUp':
+            animatedOffset = Offset(0, (1 - inProgress) * 100);
+            animatedOpacity = layer.opacity * inProgress;
+          case 'slideDown':
+            animatedOffset = Offset(0, (1 - inProgress) * -100);
+            animatedOpacity = layer.opacity * inProgress;
+          case 'slideLeft':
+            animatedOffset = Offset((1 - inProgress) * 100, 0);
+            animatedOpacity = layer.opacity * inProgress;
+          case 'slideRight':
+            animatedOffset = Offset((1 - inProgress) * -100, 0);
+            animatedOpacity = layer.opacity * inProgress;
+          case 'zoom':
+            animatedScale = layer.scale * (0.15 + 0.85 * inProgress);
+            animatedOpacity = layer.opacity * inProgress;
+          case 'pop':
+            final popProgress = _easeOutCubic(inProgress);
+            animatedScale = layer.scale * (0.5 + 0.5 * popProgress);
+            animatedOpacity = layer.opacity * popProgress;
+          case 'none':
+          default:
+            break;
+        }
+
+        switch (layer.outAnimation) {
+          case 'fade':
+            animatedOpacity = animatedOpacity * (1 - outProgress);
+          case 'slideUp':
+            animatedOffset = animatedOffset + Offset(0, outProgress * -100);
+            animatedOpacity = animatedOpacity * (1 - outProgress);
+          case 'slideDown':
+            animatedOffset = animatedOffset + Offset(0, outProgress * 100);
+            animatedOpacity = animatedOpacity * (1 - outProgress);
+          case 'slideLeft':
+            animatedOffset =
+                animatedOffset + Offset(outProgress * -100, 0);
+            animatedOpacity = animatedOpacity * (1 - outProgress);
+          case 'slideRight':
+            animatedOffset = animatedOffset + Offset(outProgress * 100, 0);
+            animatedOpacity = animatedOpacity * (1 - outProgress);
+          case 'zoom':
+            animatedScale = animatedScale * (1 - outProgress * 0.85);
+            animatedOpacity = animatedOpacity * (1 - outProgress);
+          case 'none':
+          default:
+            break;
+        }
+
+        switch (layer.loopAnimation) {
+          case 'pulse':
+            final pulseValue = 0.88 + 0.12 * _easeInOutCubic(loopValue);
+            animatedScale = animatedScale * pulseValue;
+          case 'bounce':
+            final bounceValue = (1 - _easeInOutCubic(loopValue)) * -12;
+            animatedOffset = animatedOffset + Offset(0, bounceValue);
+          case 'shake':
+            final shakeValue = math.sin(loopValue * math.pi * 2) * 8;
+            animatedOffset = animatedOffset + Offset(shakeValue, 0);
+          case 'none':
+          default:
+            break;
+        }
+
+        return Align(
+          alignment:
+              Alignment(layer.x.clamp(-1.0, 1.0), layer.y.clamp(-1.0, 1.0)),
+          // Hang text from the position point by alignment (screen-relative).
+          child: FractionalTranslation(
+            translation: Offset(
+              switch (layer.alignment) {
+                'left' => 0.5,
+                'right' => -0.5,
+                _ => 0.0,
+              },
+              0.0,
+            ),
+            child: Transform.translate(
+              offset: animatedOffset,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: widget.onTap,
+                onScaleStart: (details) {
+                  if (!widget.isSelected) return;
+                  setState(() {
+                    _dragLayer = layer;
+                    _initialPosition = Offset(layer.x, layer.y);
+                    _startDragPosition = details.focalPoint;
+                    _initialScale = layer.scale;
+                    _initialRotation = layer.rotation.toDouble();
+                  });
+                },
+                onScaleUpdate: (details) {
+                  if (!widget.isSelected) return;
+                  final delta = details.focalPoint - _startDragPosition;
+                  setState(() {
+                    _dragLayer = widget.layer.copyWith(
+                      x: (_initialPosition.dx + delta.dx / halfW)
+                          .clamp(-1.0, 1.0),
+                      y: (_initialPosition.dy + delta.dy / halfH)
+                          .clamp(-1.0, 1.0),
+                      scale: (_initialScale * details.scale).clamp(0.1, 5.0),
+                      rotation: (_initialRotation +
+                              details.rotation * (180 / math.pi))
+                          .round(),
+                    );
+                  });
+                },
+                onScaleEnd: (_) {
+                  final live = _dragLayer;
+                  setState(() {
+                    _dragLayer = null;
+                    _initialPosition = Offset.zero;
+                    _startDragPosition = Offset.zero;
+                    _initialScale = 1.0;
+                    _initialRotation = 0.0;
+                  });
+                  if (live != null) widget.onUpdateLayer(live);
+                },
+                child: Transform.rotate(
+                  angle: layer.rotation * math.pi / 180,
+                  child: Transform.scale(
+                    alignment: switch (layer.alignment) {
+                      'left' => Alignment.centerLeft,
+                      'right' => Alignment.centerRight,
+                      _ => Alignment.center,
+                    },
+                    scale: animatedScale,
+                    child: Opacity(
+                      opacity: animatedOpacity.clamp(0.0, 1.0),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: bg.a > 0
+                              ? bg
+                              : (widget.isSelected
+                                  ? home.linkTextColor.withValues(alpha: 0.12)
+                                  : Colors.transparent),
+                          borderRadius: BorderRadius.circular(8),
+                          border: widget.isSelected
+                              ? Border.all(
+                                  color: home.linkTextColor,
+                                  width: 2,
+                                )
+                              : null,
+                        ),
+                        child: _buildStyledText(layer),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _TransformablePipLayer extends StatefulWidget {
+  const _TransformablePipLayer({
+    super.key,
+    required this.layer,
+    required this.canvasSize,
+    required this.isSelected,
+    required this.playbackPositionMs,
+    required this.onTap,
+    required this.onUpdateLayer,
+  });
+
+  final PipLayer layer;
+  final Size canvasSize;
+  final bool isSelected;
+  final int playbackPositionMs;
+  final VoidCallback onTap;
+  final ValueChanged<PipLayer> onUpdateLayer;
+
+  @override
+  State<_TransformablePipLayer> createState() => _TransformablePipLayerState();
+}
+
+class _TransformablePipLayerState extends State<_TransformablePipLayer> {
+  VideoPlayerController? _controller;
+  Offset _dragStart = Offset.zero;
+  Offset _origin = Offset.zero;
+  PipLayer? _dragLayer;
+
+  @override
+  void initState() {
+    super.initState();
+    _initPlayer();
+  }
+
+  Future<void> _initPlayer() async {
+    final path = widget.layer.sourcePath;
+    if (!File(path).existsSync()) return;
+    final controller = VideoPlayerController.file(File(path));
+    try {
+      await controller.initialize();
+      await controller.setVolume(0);
+      await controller.setLooping(false);
+      if (!mounted) {
+        await controller.dispose();
+        return;
+      }
+      setState(() => _controller = controller);
+      await _syncToPlayhead();
+    } catch (_) {
+      await controller.dispose();
+    }
+  }
+
+  Future<void> _syncToPlayhead() async {
+    final controller = _controller;
+    if (controller == null || !controller.value.isInitialized) return;
+    final sourceMs = pipSourceMsAtTimeline(
+      layer: widget.layer,
+      timelineMs: widget.playbackPositionMs,
+    );
+    final target = Duration(milliseconds: sourceMs);
+    final current = controller.value.position;
+    if ((current.inMilliseconds - sourceMs).abs() > 120) {
+      await controller.seekTo(target);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _TransformablePipLayer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.layer.sourcePath != widget.layer.sourcePath) {
+      _controller?.dispose();
+      _controller = null;
+      _initPlayer();
+      return;
+    }
+    if (oldWidget.playbackPositionMs != widget.playbackPositionMs) {
+      unawaited(_syncToPlayhead());
+    }
+    if (_dragLayer != null &&
+        (widget.layer.x != oldWidget.layer.x ||
+            widget.layer.y != oldWidget.layer.y ||
+            widget.layer.scale != oldWidget.layer.scale)) {
+      _dragLayer = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final home = context.editorHomeTheme;
+    final layer = _dragLayer ?? widget.layer;
+    final layout = pipExportLayout(
+      layer: layer,
+      outputWidth: widget.canvasSize.width.round().clamp(1, 4096),
+      outputHeight: widget.canvasSize.height.round().clamp(1, 4096),
+    );
+    final width = layout.width;
+    final height = layout.height;
+    final controller = _controller;
+    final thumb = layer.thumbnailPath;
+
+    return Align(
+      alignment: Alignment(layer.x.clamp(-1.0, 1.0), layer.y.clamp(-1.0, 1.0)),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        onPanStart: (details) {
+          widget.onTap();
+          _dragStart = details.globalPosition;
+          _origin = Offset(layer.x, layer.y);
+        },
+        onPanUpdate: (details) {
+          final dx = (details.globalPosition.dx - _dragStart.dx) /
+              (widget.canvasSize.width / 2);
+          final dy = (details.globalPosition.dy - _dragStart.dy) /
+              (widget.canvasSize.height / 2);
+          setState(() {
+            _dragLayer = layer.copyWith(
+              x: (_origin.dx + dx).clamp(-1.0, 1.0),
+              y: (_origin.dy + dy).clamp(-1.0, 1.0),
+            );
+          });
+        },
+        onPanEnd: (_) {
+          final next = _dragLayer;
+          if (next != null) widget.onUpdateLayer(next);
+        },
+        child: Container(
+          width: width,
+          height: height,
+          decoration: BoxDecoration(
+            color: Colors.black,
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(
+              color: widget.isSelected
+                  ? home.linkTextColor
+                  : Colors.white70,
+              width: widget.isSelected ? 2.5 : 1.5,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.35),
+                blurRadius: 8,
+                offset: const Offset(0, 2),
+              ),
+            ],
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: controller != null && controller.value.isInitialized
+              ? FittedBox(
+                  fit: BoxFit.cover,
+                  child: SizedBox(
+                    width: controller.value.size.width,
+                    height: controller.value.size.height,
+                    child: VideoPlayer(controller),
+                  ),
+                )
+              : thumb != null && File(thumb).existsSync()
+                  ? Image.file(File(thumb), fit: BoxFit.cover)
+                  : const ColoredBox(
+                      color: Color(0xFF222222),
+                      child: Center(
+                        child: Icon(
+                          Icons.picture_in_picture_alt_rounded,
+                          color: Colors.white70,
+                        ),
+                      ),
+                    ),
+        ),
+      ),
+    );
   }
 }

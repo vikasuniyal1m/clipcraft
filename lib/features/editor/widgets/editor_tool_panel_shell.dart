@@ -49,9 +49,7 @@ class EditorToolPanelShell extends StatelessWidget {
             ),
           ],
         ),
-        child: SafeArea(
-          top: false,
-          child: SizedBox(
+        child: SizedBox(
             height: height,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -103,7 +101,6 @@ class EditorToolPanelShell extends StatelessWidget {
                 Expanded(child: child),
               ],
             ),
-          ),
         ),
       ),
     );

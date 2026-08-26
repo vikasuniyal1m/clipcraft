@@ -18,6 +18,7 @@ import '../../features/media_gallery/screens/video_media_gallery_screen.dart';
 import '../../features/profile/screens/profile_screen.dart';
 import '../../features/projects/screens/projects_screen.dart';
 import '../../features/settings/screens/settings_screen.dart';
+import '../../features/subscribe/screens/subscribe_screen.dart';
 import 'main_shell.dart';
 
 /// Route path constants used across the app.
@@ -46,6 +47,9 @@ abstract final class AppRoutes {
   /// Full-screen album / material picker for new videos.
   static const videoMediaGallery = '/video-media-gallery';
 
+  /// Subscribe feed screen.
+  static const subscribe = '/subscribe';
+
   /// Builds `/editor/:projectId`.
   static String editorPath(String projectId) => '$editor/$projectId';
 
@@ -60,6 +64,7 @@ abstract final class AppRoutes {
     settings,
     editor,
     videoMediaGallery,
+    subscribe,
   };
 }
 
@@ -143,6 +148,12 @@ final goRouterProvider = Provider<GoRouter>((ref) {
         name: 'settings',
         parentNavigatorKey: rootNavigatorKey,
         builder: (context, state) => const SettingsScreen(),
+      ),
+      GoRoute(
+        path: AppRoutes.subscribe,
+        name: 'subscribe',
+        parentNavigatorKey: rootNavigatorKey,
+        builder: (context, state) => SubscribeScreen(),
       ),
       StatefulShellRoute.indexedStack(
         builder: (context, state, navigationShell) {

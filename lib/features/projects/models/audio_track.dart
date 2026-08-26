@@ -13,7 +13,15 @@ class AudioTrack {
     this.trimEndMs,
     this.timelineStartMs = 0,
     this.volume = 1.0,
+    this.muted = false,
+    this.fadeInMs = 0,
+    this.fadeOutMs = 0,
+    this.speed = 1.0,
     this.denoise = false,
+    this.pitchSemitones = 0,
+    this.bassBoost = 0,
+    this.loop = false,
+    this.lane = 0,
     this.originalFileName,
   });
 
@@ -28,7 +36,15 @@ class AudioTrack {
       trimEndMs: json['trimEndMs'] as int? ?? duration,
       timelineStartMs: json['timelineStartMs'] as int? ?? 0,
       volume: (json['volume'] as num?)?.toDouble() ?? 1.0,
+      muted: json['muted'] as bool? ?? false,
+      fadeInMs: json['fadeInMs'] as int? ?? 0,
+      fadeOutMs: json['fadeOutMs'] as int? ?? 0,
+      speed: (json['speed'] as num?)?.toDouble() ?? 1.0,
       denoise: json['denoise'] as bool? ?? false,
+      pitchSemitones: (json['pitchSemitones'] as num?)?.toDouble() ?? 0,
+      bassBoost: (json['bassBoost'] as num?)?.toDouble() ?? 0,
+      loop: json['loop'] as bool? ?? false,
+      lane: json['lane'] as int? ?? 0,
       originalFileName: json['originalFileName'] as String?,
     );
   }
@@ -54,8 +70,32 @@ class AudioTrack {
   /// Playback volume (0…1).
   final double volume;
 
-  /// Soft denoise toggle (UI flag until native denoise lands).
+  /// When true, playback volume is forced to 0.
+  final bool muted;
+
+  /// Fade-in length on the timeline (ms).
+  final int fadeInMs;
+
+  /// Fade-out length on the timeline (ms).
+  final int fadeOutMs;
+
+  /// Playback speed multiplier (1.0 = normal).
+  final double speed;
+
+  /// Hum / room-noise cleanup (baked into preview + export).
   final bool denoise;
+
+  /// Independent pitch shift in semitones (−12…+12). Does not change speed.
+  final double pitchSemitones;
+
+  /// Low-shelf boost (0…1).
+  final double bassBoost;
+
+  /// When true, the trimmed cycle repeats until the video lane ends.
+  final bool loop;
+
+  /// Timeline sub-lane: `0` = music / extracted audio, `1` = voiceover.
+  final int lane;
 
   /// Original file name when imported.
   final String? originalFileName;
@@ -63,10 +103,18 @@ class AudioTrack {
   /// Effective out-point (defaults to full duration).
   int get effectiveTrimEndMs => trimEndMs ?? sourceDurationMs;
 
-  /// Visible duration after trim (ms).
-  int get visibleDurationMs {
+  /// Source duration kept after trim (ms).
+  int get trimmedSourceDurationMs {
     final span = effectiveTrimEndMs - trimStartMs;
     return span < 0 ? 0 : span;
+  }
+
+  /// Visible duration after trim and speed (ms).
+  int get visibleDurationMs {
+    final span = trimmedSourceDurationMs;
+    if (span <= 0) return 0;
+    final factor = speed <= 0 ? 1.0 : speed;
+    return (span / factor).round();
   }
 
   /// Display title for UI.
@@ -86,31 +134,56 @@ class AudioTrack {
       'trimEndMs': effectiveTrimEndMs,
       'timelineStartMs': timelineStartMs,
       'volume': volume,
+      'muted': muted,
+      'fadeInMs': fadeInMs,
+      'fadeOutMs': fadeOutMs,
+      'speed': speed,
       'denoise': denoise,
+      'pitchSemitones': pitchSemitones,
+      'bassBoost': bassBoost,
+      'loop': loop,
+      'lane': lane,
       if (originalFileName != null) 'originalFileName': originalFileName,
     };
   }
 
   /// Returns a copy with optional overrides.
   AudioTrack copyWith({
+    String? id,
     String? sourcePath,
     int? sourceDurationMs,
     int? trimStartMs,
     int? trimEndMs,
     int? timelineStartMs,
     double? volume,
+    bool? muted,
+    int? fadeInMs,
+    int? fadeOutMs,
+    double? speed,
     bool? denoise,
+    double? pitchSemitones,
+    double? bassBoost,
+    bool? loop,
+    int? lane,
     String? originalFileName,
   }) {
     return AudioTrack(
-      id: id,
+      id: id ?? this.id,
       sourcePath: sourcePath ?? this.sourcePath,
       sourceDurationMs: sourceDurationMs ?? this.sourceDurationMs,
       trimStartMs: trimStartMs ?? this.trimStartMs,
       trimEndMs: trimEndMs ?? this.trimEndMs,
       timelineStartMs: timelineStartMs ?? this.timelineStartMs,
       volume: volume ?? this.volume,
+      muted: muted ?? this.muted,
+      fadeInMs: fadeInMs ?? this.fadeInMs,
+      fadeOutMs: fadeOutMs ?? this.fadeOutMs,
+      speed: speed ?? this.speed,
       denoise: denoise ?? this.denoise,
+      pitchSemitones: pitchSemitones ?? this.pitchSemitones,
+      bassBoost: bassBoost ?? this.bassBoost,
+      loop: loop ?? this.loop,
+      lane: lane ?? this.lane,
       originalFileName: originalFileName ?? this.originalFileName,
     );
   }

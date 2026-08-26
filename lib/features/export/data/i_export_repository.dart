@@ -16,6 +16,6 @@ abstract class IExportRepository {
     void Function(ExportProgress progress)? onProgress,
   });
 
-  /// Cancels the active FFmpeg session, if any.
+  /// Cancels the active export session, if any.
   Future<void> cancelActiveExport();
 }

@@ -334,11 +334,15 @@ class GalleryMediaGrid extends StatelessWidget {
     required this.itemCount,
     required this.itemBuilder,
     this.padding,
+    this.onEndReached,
   });
 
   final int itemCount;
   final IndexedWidgetBuilder itemBuilder;
   final EdgeInsets? padding;
+
+  /// Called when the user scrolls near the end of the grid.
+  final VoidCallback? onEndReached;
 
   @override
   Widget build(BuildContext context) {
@@ -347,15 +351,24 @@ class GalleryMediaGrid extends StatelessWidget {
     final gap = GalleryLayout.gridGapForWidth(width);
     final resolvedPadding = padding ?? GalleryLayout.gridPaddingForWidth(width);
 
-    return GridView.builder(
-      padding: resolvedPadding,
-      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: columns,
-        mainAxisSpacing: gap,
-        crossAxisSpacing: gap,
+    return NotificationListener<ScrollNotification>(
+      onNotification: (notification) {
+        if (onEndReached == null) return false;
+        if (notification.metrics.extentAfter < 600) {
+          onEndReached!();
+        }
+        return false;
+      },
+      child: GridView.builder(
+        padding: resolvedPadding,
+        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: columns,
+          mainAxisSpacing: gap,
+          crossAxisSpacing: gap,
+        ),
+        itemCount: itemCount,
+        itemBuilder: itemBuilder,
       ),
-      itemCount: itemCount,
-      itemBuilder: itemBuilder,
     );
   }
 }

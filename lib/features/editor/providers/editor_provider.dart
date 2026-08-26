@@ -4,11 +4,21 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/api/api_result.dart';
 import '../../projects/models/editor_project.dart';
+import '../../projects/models/clip_filter_state.dart';
+import '../../projects/models/sticker_layer.dart';
+import '../../projects/models/text_layer.dart';
+import '../../projects/models/preview_look.dart';
 import '../../projects/providers/projects_provider.dart';
+import '../data/audio_extract_repository.dart';
+import '../data/audio_record_repository.dart';
+import '../data/i_audio_extract_repository.dart';
+import '../data/i_audio_record_repository.dart';
 import '../data/i_media_import_repository.dart';
 import '../data/i_music_import_repository.dart';
+import '../data/i_sticker_import_repository.dart';
 import '../data/media_import_repository.dart';
 import '../data/music_import_repository.dart';
+import '../data/sticker_import_repository.dart';
 import '../models/trim_preview_range.dart';
 
 
@@ -20,6 +30,21 @@ final mediaImportRepositoryProvider = Provider<IMediaImportRepository>((ref) {
 /// Exposes [IMusicImportRepository].
 final musicImportRepositoryProvider = Provider<IMusicImportRepository>((ref) {
   return const MusicImportRepository();
+});
+
+/// Exposes [IAudioRecordRepository].
+final audioRecordRepositoryProvider = Provider<IAudioRecordRepository>((ref) {
+  return const AudioRecordRepository();
+});
+
+/// Exposes [IAudioExtractRepository].
+final audioExtractRepositoryProvider = Provider<IAudioExtractRepository>((ref) {
+  return const AudioExtractRepository();
+});
+
+/// Exposes [IStickerImportRepository].
+final stickerImportRepositoryProvider = Provider<IStickerImportRepository>((ref) {
+  return StickerImportRepository();
 });
 
 
@@ -44,3 +69,74 @@ final editorProjectProvider =
 /// Index of the clip selected in the timeline for [projectId].
 final selectedClipIndexProvider =
     StateProvider.autoDispose.family<int, String>((ref, projectId) => 0);
+
+/// Selected audio clip id on the timeline for [projectId], or null.
+final selectedAudioTrackIdProvider =
+    StateProvider.autoDispose.family<String?, String>((ref, projectId) => null);
+
+/// Selected text layer id on the timeline for [projectId], or null.
+final selectedTextLayerIdProvider =
+    StateProvider.autoDispose.family<String?, String>((ref, projectId) => null);
+
+/// Selected sticker layer id on the timeline for [projectId], or null.
+final selectedStickerLayerIdProvider =
+    StateProvider.autoDispose.family<String?, String>((ref, projectId) => null);
+
+/// Selected PIP layer id for [projectId], or null.
+final selectedPipLayerIdProvider =
+    StateProvider.autoDispose.family<String?, String>((ref, projectId) => null);
+
+/// In-progress sticker clip while dragging or trimming on the timeline.
+final liveStickerTimelineLayerProvider =
+    StateProvider<StickerLayer?>((ref) => null);
+
+/// Live text layer while dragging or scrubbing style/transform sliders.
+final liveTextLayerProvider = StateProvider<TextLayer?>((ref) => null);
+
+/// One-shot / looping demo while browsing Text or Sticker Animation options.
+class LayerAnimationDemo {
+  const LayerAnimationDemo({
+    required this.layerId,
+    required this.phase,
+    required this.startedAtMs,
+    required this.durationMs,
+  });
+
+  final String layerId;
+
+  /// `in`, `out`, or `loop`.
+  final String phase;
+  final int startedAtMs;
+  final int durationMs;
+}
+
+/// Preview-only text animation demo (not persisted).
+final textAnimationDemoProvider =
+    StateProvider<LayerAnimationDemo?>((ref) => null);
+
+/// Preview-only sticker animation demo (not persisted).
+final stickerAnimationDemoProvider =
+    StateProvider<LayerAnimationDemo?>((ref) => null);
+
+/// Expanded audio waveform lanes (collapsed by default).
+final audioLanesExpandedProvider = StateProvider<bool>((ref) => false);
+
+/// True when the original video soundtrack (Track 1) is selected.
+final selectedOriginalAudioProvider =
+    StateProvider.autoDispose.family<bool, String>((ref, projectId) => false);
+
+/// Brief highlight after extract-audio lands on Track 1.
+final highlightedAudioTrackIdProvider = StateProvider<String?>((ref) => null);
+
+/// Temporary visual effect id while browsing Effects (null = none).
+final pendingVisualEffectProvider = StateProvider<String?>((ref) => null);
+
+/// Draft color look while Filter panel is open (legacy project-wide; effects).
+final draftPreviewLookProvider = StateProvider<PreviewLook?>((ref) => null);
+
+/// Live per-clip filter + adjustments while the Filter panel is open.
+final draftClipFilterProvider = StateProvider<ClipFilterState?>((ref) => null);
+
+/// Live per-clip tint while the Adjust tab tint slider is moving.
+@Deprecated('Use draftClipFilterProvider')
+final draftClipTintProvider = StateProvider<double?>((ref) => null);

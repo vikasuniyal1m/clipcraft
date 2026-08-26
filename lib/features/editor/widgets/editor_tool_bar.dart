@@ -11,13 +11,11 @@ class _ToolSpec {
     required this.tool,
     required this.label,
     required this.icon,
-    this.available = false,
   });
 
   final EditorTool tool;
   final String label;
   final IconData icon;
-  final bool available;
 }
 
 const _tools = <_ToolSpec>[
@@ -25,18 +23,11 @@ const _tools = <_ToolSpec>[
     tool: EditorTool.canvas,
     label: 'Canvas',
     icon: Icons.crop_square_rounded,
-    available: true,
   ),
   _ToolSpec(
     tool: EditorTool.audio,
     label: 'Audio',
     icon: Icons.music_note_rounded,
-    available: true,
-  ),
-  _ToolSpec(
-    tool: EditorTool.sticker,
-    label: 'Sticker',
-    icon: Icons.emoji_emotions_outlined,
   ),
   _ToolSpec(
     tool: EditorTool.text,
@@ -44,9 +35,9 @@ const _tools = <_ToolSpec>[
     icon: Icons.text_fields_rounded,
   ),
   _ToolSpec(
-    tool: EditorTool.effect,
-    label: 'Effect',
-    icon: Icons.auto_awesome,
+    tool: EditorTool.sticker,
+    label: 'Sticker',
+    icon: Icons.emoji_emotions_outlined,
   ),
   _ToolSpec(
     tool: EditorTool.filter,
@@ -54,9 +45,39 @@ const _tools = <_ToolSpec>[
     icon: Icons.filter_vintage_rounded,
   ),
   _ToolSpec(
+    tool: EditorTool.effect,
+    label: 'Effect',
+    icon: Icons.auto_awesome,
+  ),
+  _ToolSpec(
+    tool: EditorTool.edit,
+    label: 'Crop',
+    icon: Icons.crop_rounded,
+  ),
+  _ToolSpec(
+    tool: EditorTool.speed,
+    label: 'Speed',
+    icon: Icons.speed_rounded,
+  ),
+  _ToolSpec(
+    tool: EditorTool.transition,
+    label: 'Transition',
+    icon: Icons.movie_filter_outlined,
+  ),
+  _ToolSpec(
     tool: EditorTool.pip,
     label: 'PIP',
-    icon: Icons.picture_in_picture_alt_outlined,
+    icon: Icons.picture_in_picture_alt_rounded,
+  ),
+  _ToolSpec(
+    tool: EditorTool.ai,
+    label: 'AI',
+    icon: Icons.psychology_alt_rounded,
+  ),
+  _ToolSpec(
+    tool: EditorTool.more,
+    label: 'More',
+    icon: Icons.more_horiz_rounded,
   ),
 ];
 
@@ -65,9 +86,15 @@ class EditorToolBar extends ConsumerWidget {
   const EditorToolBar({
     super.key,
     required this.onToolTap,
+    this.speedEnabled = false,
   });
 
   final void Function(EditorTool tool, bool available) onToolTap;
+  final bool speedEnabled;
+
+  static const double _itemWidth = 68;
+  static const double _iconSize = 24;
+  static const double _barHeight = 76;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -75,42 +102,63 @@ class EditorToolBar extends ConsumerWidget {
     final selected = ref.watch(selectedEditorToolProvider);
 
     return SizedBox(
-      height: 72,
+      height: _barHeight,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 12),
+        physics: const BouncingScrollPhysics(),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         itemCount: _tools.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 4),
+        separatorBuilder: (_, _) => const SizedBox(width: 2),
         itemBuilder: (context, index) {
           final spec = _tools[index];
+          final isSpeed = spec.tool == EditorTool.speed;
+          final enabled = !isSpeed || speedEnabled;
           final isSelected = selected == spec.tool;
-          final color =
-              isSelected ? home.linkTextColor : home.actionLabelColor;
+          final color = !enabled
+              ? home.actionLabelColor.withValues(alpha: 0.28)
+              : isSelected
+                  ? home.linkTextColor
+                  : home.actionLabelColor;
 
-          return InkWell(
-            onTap: () {
-              ref.read(selectedEditorToolProvider.notifier).state =
-                  isSelected ? null : spec.tool;
-              onToolTap(spec.tool, spec.available);
-            },
+          return Material(
+            color: isSelected
+                ? home.linkTextColor.withValues(alpha: 0.14)
+                : Colors.transparent,
             borderRadius: BorderRadius.circular(12),
-            child: SizedBox(
-              width: 64,
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(spec.icon, color: color, size: 26),
-                  const SizedBox(height: 6),
-                  Text(
-                    spec.label,
-                    style: TextStyle(
-                      color: color,
-                      fontSize: 11,
-                      fontWeight:
-                          isSelected ? FontWeight.w700 : FontWeight.w500,
+            child: InkWell(
+              onTap: enabled
+                  ? () {
+                      ref.read(selectedEditorToolProvider.notifier).state =
+                          isSelected ? null : spec.tool;
+                      onToolTap(spec.tool, true);
+                    }
+                  : null,
+              borderRadius: BorderRadius.circular(12),
+              splashColor: home.linkTextColor.withValues(alpha: 0.16),
+              highlightColor: home.linkTextColor.withValues(alpha: 0.08),
+              child: SizedBox(
+                width: _itemWidth,
+                height: _barHeight - 12,
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(spec.icon, color: color, size: _iconSize),
+                    const SizedBox(height: 4),
+                    Text(
+                      spec.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: color,
+                        fontSize: 11,
+                        height: 1.1,
+                        fontWeight:
+                            isSelected ? FontWeight.w700 : FontWeight.w500,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           );
