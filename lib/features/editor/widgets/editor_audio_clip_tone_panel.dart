@@ -13,24 +13,25 @@ class EditorAudioClipTonePanel extends StatelessWidget {
     required this.track,
     required this.onConfirm,
     required this.onBack,
-    required this.onPitch,
-    required this.onBass,
+    required this.onPitchPreview,
+    required this.onPitchCommit,
+    required this.onBassPreview,
+    required this.onBassCommit,
   });
 
   final AudioTrack track;
   final VoidCallback onConfirm;
   final VoidCallback onBack;
-  final ValueChanged<double> onPitch;
-  final ValueChanged<double> onBass;
+  final ValueChanged<double> onPitchPreview;
+  final ValueChanged<double> onPitchCommit;
+  final ValueChanged<double> onBassPreview;
+  final ValueChanged<double> onBassCommit;
 
   @override
   Widget build(BuildContext context) {
     final home = context.editorHomeTheme;
     final pitch = track.pitchSemitones.clamp(-12.0, 12.0).toDouble();
     final bass = track.bassBoost.clamp(0.0, 1.0).toDouble();
-    final pitchLabel = pitch >= 0
-        ? '+${pitch.toStringAsFixed(1)} st'
-        : '${pitch.toStringAsFixed(1)} st';
 
     return EditorToolPanelShell(
       title: 'Tone',
@@ -42,20 +43,26 @@ class EditorAudioClipTonePanel extends StatelessWidget {
         child: Column(
           children: [
             _LabeledSlider(
-              label: 'Pitch  $pitchLabel',
+              title: 'Pitch',
               value: pitch,
               min: -12,
               max: 12,
               color: home.actionVideoColor,
-              onChanged: onPitch,
+              formatValue: (v) => v >= 0
+                  ? '+${v.toStringAsFixed(1)} st'
+                  : '${v.toStringAsFixed(1)} st',
+              onPreview: onPitchPreview,
+              onCommit: onPitchCommit,
             ),
             _LabeledSlider(
-              label: 'Bass boost  ${(bass * 100).round()}%',
+              title: 'Bass boost',
               value: bass,
               min: 0,
               max: 1,
               color: home.actionPhotoColor,
-              onChanged: onBass,
+              formatValue: (v) => '${(v * 100).round()}%',
+              onPreview: onBassPreview,
+              onCommit: onBassCommit,
             ),
           ],
         ),
@@ -64,31 +71,71 @@ class EditorAudioClipTonePanel extends StatelessWidget {
   }
 }
 
-class _LabeledSlider extends StatelessWidget {
+class _LabeledSlider extends StatefulWidget {
   const _LabeledSlider({
-    required this.label,
+    required this.title,
     required this.value,
     required this.min,
     required this.max,
     required this.color,
-    required this.onChanged,
+    required this.formatValue,
+    required this.onPreview,
+    required this.onCommit,
   });
 
-  final String label;
+  final String title;
   final double value;
   final double min;
   final double max;
   final Color color;
-  final ValueChanged<double> onChanged;
+  final String Function(double value) formatValue;
+  final ValueChanged<double> onPreview;
+  final ValueChanged<double> onCommit;
+
+  @override
+  State<_LabeledSlider> createState() => _LabeledSliderState();
+}
+
+class _LabeledSliderState extends State<_LabeledSlider> {
+  double? _localValue;
+  bool _dragging = false;
+
+  double get _displayValue => (_localValue ?? widget.value).clamp(widget.min, widget.max);
+
+  @override
+  void didUpdateWidget(covariant _LabeledSlider oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_dragging && oldWidget.value != widget.value) {
+      _localValue = null;
+    }
+  }
+
+  void _onChanged(double value) {
+    setState(() {
+      _dragging = true;
+      _localValue = value.clamp(widget.min, widget.max);
+    });
+    widget.onPreview(_displayValue);
+  }
+
+  void _onEnd(double value) {
+    final v = value.clamp(widget.min, widget.max);
+    setState(() {
+      _dragging = false;
+      _localValue = v;
+    });
+    widget.onCommit(v);
+  }
 
   @override
   Widget build(BuildContext context) {
     final home = context.editorHomeTheme;
+    final display = _displayValue;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(
-          label,
+          '${widget.title}  ${widget.formatValue(display)}',
           style: TextStyle(
             color: home.brandTextColor,
             fontWeight: FontWeight.w700,
@@ -97,17 +144,19 @@ class _LabeledSlider extends StatelessWidget {
         ),
         SliderTheme(
           data: SliderTheme.of(context).copyWith(
-            activeTrackColor: color,
-            inactiveTrackColor: color.withValues(alpha: 0.22),
-            thumbColor: color,
+            activeTrackColor: widget.color,
+            inactiveTrackColor: widget.color.withValues(alpha: 0.22),
+            thumbColor: widget.color,
             trackHeight: 3,
-            overlayShape: SliderComponentShape.noOverlay,
+            overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
           ),
           child: Slider(
-            value: value,
-            min: min,
-            max: max,
-            onChanged: onChanged,
+            value: display,
+            min: widget.min,
+            max: widget.max,
+            onChanged: _onChanged,
+            onChangeEnd: _onEnd,
           ),
         ),
       ],

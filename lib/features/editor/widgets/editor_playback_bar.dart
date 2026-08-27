@@ -17,6 +17,8 @@ class EditorPlaybackBar extends ConsumerWidget {
     final home = context.editorHomeTheme;
     final playback = ref.watch(editorPlaybackProvider);
     final mutedIcon = home.actionLabelColor.withValues(alpha: 0.4);
+    // Always tappable so a stuck scrub/lock can be recovered via toggle.
+    final playActive = playback.isReady || playback.isPlaying;
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -35,18 +37,16 @@ class EditorPlaybackBar extends ConsumerWidget {
           const Spacer(),
           IconButton(
             tooltip: playback.isPlaying ? 'Pause' : 'Play',
-            onPressed: playback.isReady
-                ? () =>
-                    ref.read(editorPlaybackProvider.notifier).togglePlayPause()
-                : null,
+            onPressed: () =>
+                ref.read(editorPlaybackProvider.notifier).togglePlayPause(),
             icon: Icon(
               playback.isPlaying
                   ? Icons.pause_rounded
                   : Icons.play_arrow_rounded,
               size: 36,
-              color: playback.isReady
+              color: playActive
                   ? home.brandTextColor
-                  : home.actionLabelColor.withValues(alpha: 0.4),
+                  : home.actionLabelColor.withValues(alpha: 0.55),
             ),
           ),
           const Spacer(),

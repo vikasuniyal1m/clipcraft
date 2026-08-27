@@ -7,13 +7,14 @@ import '../../projects/models/audio_track.dart';
 import 'editor_tool_panel_shell.dart';
 
 /// Slider, mute, denoise, and loop-to-end for one [AudioTrack].
-class EditorAudioClipVolumePanel extends StatelessWidget {
+class EditorAudioClipVolumePanel extends StatefulWidget {
   const EditorAudioClipVolumePanel({
     super.key,
     required this.track,
     required this.onConfirm,
     required this.onBack,
-    required this.onVolume,
+    required this.onVolumePreview,
+    required this.onVolumeCommit,
     required this.onToggleMute,
     required this.onDenoise,
     required this.onLoop,
@@ -22,21 +23,64 @@ class EditorAudioClipVolumePanel extends StatelessWidget {
   final AudioTrack track;
   final VoidCallback onConfirm;
   final VoidCallback onBack;
-  final ValueChanged<double> onVolume;
+  final ValueChanged<double> onVolumePreview;
+  final ValueChanged<double> onVolumeCommit;
   final VoidCallback onToggleMute;
   final ValueChanged<bool> onDenoise;
   final ValueChanged<bool> onLoop;
 
   @override
+  State<EditorAudioClipVolumePanel> createState() =>
+      _EditorAudioClipVolumePanelState();
+}
+
+class _EditorAudioClipVolumePanelState extends State<EditorAudioClipVolumePanel> {
+  double? _localVolume;
+  bool _dragging = false;
+
+  double get _displayVolume {
+    if (_localVolume != null) return _localVolume!.clamp(0.0, 1.0);
+    return widget.track.muted ? 0 : widget.track.volume.clamp(0.0, 1.0);
+  }
+
+  @override
+  void didUpdateWidget(covariant EditorAudioClipVolumePanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_dragging &&
+        (oldWidget.track.volume != widget.track.volume ||
+            oldWidget.track.muted != widget.track.muted)) {
+      _localVolume = null;
+    }
+  }
+
+  void _onChanged(double value) {
+    final v = value.clamp(0.0, 1.0);
+    setState(() {
+      _dragging = true;
+      _localVolume = v;
+    });
+    widget.onVolumePreview(v);
+  }
+
+  void _onEnd(double value) {
+    final v = value.clamp(0.0, 1.0);
+    setState(() {
+      _dragging = false;
+      _localVolume = v;
+    });
+    widget.onVolumeCommit(v);
+  }
+
+  @override
   Widget build(BuildContext context) {
     final home = context.editorHomeTheme;
-    final percent = track.muted ? 0 : (track.volume * 100).round();
-    final isVoice = track.lane == 1;
+    final percent = (_displayVolume * 100).round();
+    final isVoice = widget.track.lane == 1;
 
     return EditorToolPanelShell(
       title: isVoice ? 'Voice volume' : 'Volume',
-      onBack: onBack,
-      onConfirm: onConfirm,
+      onBack: widget.onBack,
+      onConfirm: widget.onConfirm,
       height: 268,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
@@ -61,10 +105,10 @@ class EditorAudioClipVolumePanel extends StatelessWidget {
                     ),
                   ),
                   IconButton(
-                    tooltip: track.muted ? 'Unmute' : 'Mute',
-                    onPressed: onToggleMute,
+                    tooltip: widget.track.muted ? 'Unmute' : 'Mute',
+                    onPressed: widget.onToggleMute,
                     icon: Icon(
-                      track.muted
+                      widget.track.muted
                           ? Icons.volume_off_rounded
                           : Icons.volume_up_rounded,
                       color: home.linkTextColor,
@@ -79,10 +123,13 @@ class EditorAudioClipVolumePanel extends StatelessWidget {
                       home.actionVideoColor.withValues(alpha: 0.22),
                   thumbColor: home.actionVideoColor,
                   trackHeight: 3,
+                  overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+                  thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
                 ),
                 child: Slider(
-                  value: track.muted ? 0 : track.volume.clamp(0.0, 1.0),
-                  onChanged: onVolume,
+                  value: _displayVolume,
+                  onChanged: _onChanged,
+                  onChangeEnd: _onEnd,
                 ),
               ),
               _ToggleRow(
@@ -90,15 +137,15 @@ class EditorAudioClipVolumePanel extends StatelessWidget {
                 subtitle: isVoice
                     ? 'Clear hums on this voice clip'
                     : 'Clear hums on this clip',
-                value: track.denoise,
-                onChanged: onDenoise,
+                value: widget.track.denoise,
+                onChanged: widget.onDenoise,
               ),
               const SizedBox(height: 6),
               _ToggleRow(
                 title: 'Loop to video end',
                 subtitle: 'Repeat this clip until the video finishes',
-                value: track.loop,
-                onChanged: onLoop,
+                value: widget.track.loop,
+                onChanged: widget.onLoop,
               ),
             ],
           ),

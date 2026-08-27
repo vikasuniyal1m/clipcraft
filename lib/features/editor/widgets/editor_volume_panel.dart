@@ -7,7 +7,7 @@ import '../../projects/models/audio_track.dart';
 import 'editor_tool_panel_shell.dart';
 
 /// Inline Volume chrome — original clip volume + music volume + denoise.
-class EditorVolumePanel extends StatelessWidget {
+class EditorVolumePanel extends StatefulWidget {
   const EditorVolumePanel({
     super.key,
     required this.originalMuted,
@@ -17,8 +17,10 @@ class EditorVolumePanel extends StatelessWidget {
     required this.onConfirm,
     required this.onBack,
     required this.onToggleOriginalMute,
-    required this.onOriginalVolume,
-    required this.onMusicVolume,
+    required this.onOriginalVolumePreview,
+    required this.onOriginalVolumeCommit,
+    required this.onMusicVolumePreview,
+    required this.onMusicVolumeCommit,
     required this.onDenoise,
     this.autoDuckMusic = true,
     this.onAutoDuck,
@@ -31,24 +33,103 @@ class EditorVolumePanel extends StatelessWidget {
   final VoidCallback onConfirm;
   final VoidCallback onBack;
   final VoidCallback onToggleOriginalMute;
-  final ValueChanged<double> onOriginalVolume;
-  final ValueChanged<double> onMusicVolume;
+  final ValueChanged<double> onOriginalVolumePreview;
+  final ValueChanged<double> onOriginalVolumeCommit;
+  final ValueChanged<double> onMusicVolumePreview;
+  final ValueChanged<double> onMusicVolumeCommit;
   final ValueChanged<bool> onDenoise;
   final bool autoDuckMusic;
   final ValueChanged<bool>? onAutoDuck;
 
   @override
+  State<EditorVolumePanel> createState() => _EditorVolumePanelState();
+}
+
+class _EditorVolumePanelState extends State<EditorVolumePanel> {
+  double? _localOriginal;
+  double? _localMusic;
+  bool _draggingOriginal = false;
+  bool _draggingMusic = false;
+
+  double get _originalGain {
+    if (_localOriginal != null) return _localOriginal!.clamp(0.0, 1.0);
+    return widget.originalMuted ? 0.0 : widget.originalVolume.clamp(0.0, 1.0);
+  }
+
+  double get _musicGain {
+    if (_localMusic != null) return _localMusic!.clamp(0.0, 1.0);
+    final music = widget.musicTrack;
+    if (music == null) return 0;
+    return music.volume.clamp(0.0, 1.0);
+  }
+
+  @override
+  void didUpdateWidget(covariant EditorVolumePanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_draggingOriginal &&
+        (oldWidget.originalVolume != widget.originalVolume ||
+            oldWidget.originalMuted != widget.originalMuted)) {
+      _localOriginal = null;
+    }
+    if (!_draggingMusic) {
+      final oldMusic = oldWidget.musicTrack;
+      final newMusic = widget.musicTrack;
+      if (oldMusic?.id != newMusic?.id ||
+          oldMusic?.volume != newMusic?.volume) {
+        _localMusic = null;
+      }
+    }
+  }
+
+  void _onOriginalChanged(double value) {
+    final v = value.clamp(0.0, 1.0);
+    setState(() {
+      _draggingOriginal = true;
+      _localOriginal = v;
+    });
+    widget.onOriginalVolumePreview(v);
+  }
+
+  void _onOriginalEnd(double value) {
+    final v = value.clamp(0.0, 1.0);
+    setState(() {
+      _draggingOriginal = false;
+      _localOriginal = v;
+    });
+    widget.onOriginalVolumeCommit(v);
+  }
+
+  void _onMusicChanged(double value) {
+    if (widget.musicTrack == null) return;
+    final v = value.clamp(0.0, 1.0);
+    setState(() {
+      _draggingMusic = true;
+      _localMusic = v;
+    });
+    widget.onMusicVolumePreview(v);
+  }
+
+  void _onMusicEnd(double value) {
+    if (widget.musicTrack == null) return;
+    final v = value.clamp(0.0, 1.0);
+    setState(() {
+      _draggingMusic = false;
+      _localMusic = v;
+    });
+    widget.onMusicVolumeCommit(v);
+  }
+
+  @override
   Widget build(BuildContext context) {
     final home = context.editorHomeTheme;
-    final music = musicTrack;
-    final originalGain = originalMuted ? 0.0 : originalVolume.clamp(0.0, 1.0);
-    final originalPercent = (originalGain * 100).round();
-    final musicVol = ((music?.volume ?? 1) * 100).round();
+    final music = widget.musicTrack;
+    final originalPercent = (_originalGain * 100).round();
+    final musicVol = (_musicGain * 100).round();
 
     return EditorToolPanelShell(
       title: 'Volume',
-      onBack: onBack,
-      onConfirm: onConfirm,
+      onBack: widget.onBack,
+      onConfirm: widget.onConfirm,
       height: 292,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
@@ -62,16 +143,16 @@ class EditorVolumePanel extends StatelessWidget {
                 label: 'Track 1  Original  $originalPercent%',
                 trailing: IconButton(
                   tooltip:
-                      originalMuted ? 'Unmute original' : 'Mute original',
+                      widget.originalMuted ? 'Unmute original' : 'Mute original',
                   visualDensity: VisualDensity.compact,
                   constraints: const BoxConstraints(
                     minWidth: 32,
                     minHeight: 32,
                   ),
                   padding: EdgeInsets.zero,
-                  onPressed: onToggleOriginalMute,
+                  onPressed: widget.onToggleOriginalMute,
                   icon: Icon(
-                    originalMuted
+                    widget.originalMuted
                         ? Icons.volume_off_rounded
                         : Icons.volume_up_rounded,
                     color: home.linkTextColor,
@@ -80,9 +161,10 @@ class EditorVolumePanel extends StatelessWidget {
                 ),
               ),
               _CompactSlider(
-                value: originalGain,
+                value: _originalGain,
                 color: home.actionLabelColor,
-                onChanged: onOriginalVolume,
+                onChanged: _onOriginalChanged,
+                onChangeEnd: _onOriginalEnd,
               ),
               _TrackHeader(
                 icon: Icons.music_note_rounded,
@@ -92,9 +174,10 @@ class EditorVolumePanel extends StatelessWidget {
                     : 'Track 2  Music  $musicVol%',
               ),
               _CompactSlider(
-                value: music == null ? 0 : music.volume.clamp(0.0, 1.0),
+                value: _musicGain,
                 color: home.actionVideoColor,
-                onChanged: music == null ? null : onMusicVolume,
+                onChanged: music == null ? null : _onMusicChanged,
+                onChangeEnd: music == null ? null : _onMusicEnd,
               ),
               const SizedBox(height: 4),
               Material(
@@ -127,10 +210,10 @@ class EditorVolumePanel extends StatelessWidget {
                         ),
                       ),
                       Switch.adaptive(
-                        value: originalDenoise,
+                        value: widget.originalDenoise,
                         activeThumbColor: home.actionIconColor,
                         activeTrackColor: home.linkTextColor,
-                        onChanged: onDenoise,
+                        onChanged: widget.onDenoise,
                       ),
                     ],
                   ),
@@ -167,10 +250,10 @@ class EditorVolumePanel extends StatelessWidget {
                         ),
                       ),
                       Switch.adaptive(
-                        value: autoDuckMusic,
+                        value: widget.autoDuckMusic,
                         activeThumbColor: home.actionIconColor,
                         activeTrackColor: home.linkTextColor,
-                        onChanged: onAutoDuck,
+                        onChanged: widget.onAutoDuck,
                       ),
                     ],
                   ),
@@ -189,11 +272,13 @@ class _CompactSlider extends StatelessWidget {
     required this.value,
     required this.color,
     required this.onChanged,
+    this.onChangeEnd,
   });
 
   final double value;
   final Color color;
   final ValueChanged<double>? onChanged;
+  final ValueChanged<double>? onChangeEnd;
 
   @override
   Widget build(BuildContext context) {
@@ -203,15 +288,16 @@ class _CompactSlider extends StatelessWidget {
         inactiveTrackColor: color.withValues(alpha: 0.22),
         thumbColor: color,
         trackHeight: 3,
-        overlayShape: SliderComponentShape.noOverlay,
+        overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
         thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
         trackShape: const RoundedRectSliderTrackShape(),
       ),
       child: SizedBox(
-        height: 28,
+        height: 32,
         child: Slider(
           value: value,
           onChanged: onChanged,
+          onChangeEnd: onChangeEnd,
         ),
       ),
     );

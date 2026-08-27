@@ -1,5 +1,7 @@
 // Import and save actions for the video editor.
 
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -18,6 +20,7 @@ import '../../projects/models/text_layer.dart';
 import '../../projects/models/video_clip.dart';
 import '../../projects/providers/projects_provider.dart';
 import '../utils/featured_music_audio_factory.dart';
+import '../utils/reverse_clip_bake.dart';
 import '../utils/timeline_layout.dart';
 import 'editor_provider.dart';
 
@@ -77,7 +80,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
             title: 'Gallery access needed',
             message:
                 'Video library permission is turned off. Open Settings to '
-                'allow access so you can import clips.',
+                'allow full access, or try again — the system picker may still work.',
             confirmLabel: 'Open Settings',
             cancelLabel: 'Not now',
           );
@@ -156,11 +159,21 @@ class EditorActionNotifier extends AsyncNotifier<void> {
           endMs: trimEndMs,
         );
 
-        final updatedClips = List<VideoClip>.from(data.videoClips);
-        updatedClips[index] = clip.copyWith(
+        var next = clip.copyWith(
           trimStartMs: trimmed.startMs,
           trimEndMs: trimmed.endMs,
+          clearReversedCachePath: true,
         );
+        if (next.reversed) {
+          final cache = await bakeReversedClipPreview(
+            projectId: projectId,
+            clip: next,
+          );
+          next = next.copyWith(reversedCachePath: cache);
+        }
+
+        final updatedClips = List<VideoClip>.from(data.videoClips);
+        updatedClips[index] = next;
 
         final saveResult = await ref.read(projectRepositoryProvider).saveProject(
               data.copyWith(
@@ -173,6 +186,68 @@ class EditorActionNotifier extends AsyncNotifier<void> {
             state = const AsyncData(null);
             ref.invalidate(editorProjectProvider(projectId));
             ref.read(trimPreviewProvider(clipId).notifier).state = null;
+            return true;
+          case Failure(:final message, :final code):
+            state = AsyncError(
+              FailureException(message: message, code: code),
+              StackTrace.current,
+            );
+            return false;
+        }
+    }
+  }
+
+  /// Duplicates [clipId] and inserts the copy after the original on the timeline.
+  Future<bool> duplicateClip({
+    required String projectId,
+    required String clipId,
+  }) async {
+    state = const AsyncLoading();
+
+    final projectResult =
+        await ref.read(projectRepositoryProvider).getProject(projectId);
+    switch (projectResult) {
+      case Failure(:final message, :final code):
+        state = AsyncError(
+          FailureException(message: message, code: code),
+          StackTrace.current,
+        );
+        return false;
+      case Success(:final data):
+        final index = data.videoClips.indexWhere((clip) => clip.id == clipId);
+        if (index < 0) {
+          state = AsyncError(
+            const FailureException(
+              message: 'Clip not found.',
+              code: 'NOT_FOUND',
+            ),
+            StackTrace.current,
+          );
+          return false;
+        }
+
+        final originalClip = data.videoClips[index];
+        final duplicatedClip = originalClip.copyWith(
+          id: VideoClip.newId(),
+          clearTransition: true,
+        );
+
+        final updatedClips = List<VideoClip>.from(data.videoClips);
+        updatedClips.insert(index + 1, duplicatedClip);
+
+        final saveResult = await ref.read(projectRepositoryProvider).saveProject(
+              data.copyWith(
+                videoClips: recalculateTimelinePositions(updatedClips),
+              ),
+            );
+
+        switch (saveResult) {
+          case Success():
+            state = const AsyncData(null);
+            ref.invalidate(editorProjectProvider(projectId));
+            ref.invalidate(projectsListProvider);
+            ref.read(selectedClipIndexProvider(projectId).notifier).state =
+                index + 1;
             return true;
           case Failure(:final message, :final code):
             state = AsyncError(
@@ -934,9 +1009,35 @@ class EditorActionNotifier extends AsyncNotifier<void> {
           playheadTimelineMs: playheadTimelineMs,
         );
         if (split == null) return false;
+        var left = split.left;
+        var right = split.right;
+        // Always drop stale reverse caches after a cut; rebake per new trim.
+        if (left.reversed) {
+          final cache = await bakeReversedClipPreview(
+            projectId: projectId,
+            clip: left,
+          );
+          if (cache == null) {
+            left = left.copyWith(reversed: false, clearReversedCachePath: true);
+          } else {
+            left = left.copyWith(reversedCachePath: cache);
+          }
+        }
+        if (right.reversed) {
+          final cache = await bakeReversedClipPreview(
+            projectId: projectId,
+            clip: right,
+          );
+          if (cache == null) {
+            right =
+                right.copyWith(reversed: false, clearReversedCachePath: true);
+          } else {
+            right = right.copyWith(reversedCachePath: cache);
+          }
+        }
         final clips = [...data.videoClips];
-        clips[index] = split.left;
-        clips.insert(index + 1, split.right);
+        clips[index] = left;
+        clips.insert(index + 1, right);
         final saveResult = await ref.read(projectRepositoryProvider).saveProject(
               data.copyWith(videoClips: recalculateTimelinePositions(clips)),
             );
@@ -952,11 +1053,70 @@ class EditorActionNotifier extends AsyncNotifier<void> {
     }
   }
 
-  /// Updates playback speed on a video clip and reflows the timeline.
-  Future<bool> updateVideoClipSpeed({
+  /// Toggles reverse playback on a video clip (bakes a smooth preview cache).
+  Future<bool> toggleVideoClipReverse({
     required String projectId,
     required String clipId,
-    required double speed,
+  }) async {
+    try {
+      final projectResult =
+          await ref.read(projectRepositoryProvider).getProject(projectId);
+      switch (projectResult) {
+        case Failure():
+          return false;
+        case Success(:final data):
+          final index = data.videoClips.indexWhere((c) => c.id == clipId);
+          if (index < 0) return false;
+          final current = data.videoClips[index];
+          final enable = !current.reversed;
+
+          var cachePath = current.reversedCachePath;
+          if (enable) {
+            cachePath = await bakeReversedClipPreview(
+              projectId: projectId,
+              clip: current,
+            );
+            if (cachePath == null ||
+                cachePath.trim().isEmpty ||
+                !File(cachePath).existsSync() ||
+                File(cachePath).lengthSync() <= 0) {
+              return false;
+            }
+          }
+
+          final clips = [...data.videoClips];
+          clips[index] = current.copyWith(
+            reversed: enable,
+            reversedCachePath: enable ? cachePath : current.reversedCachePath,
+          );
+
+          final saveResult =
+              await ref.read(projectRepositoryProvider).saveProject(
+                    data.copyWith(videoClips: clips),
+                  );
+          switch (saveResult) {
+            case Success():
+              // Never leave a prior AsyncLoading from another action hanging.
+              if (state.isLoading) {
+                state = const AsyncData(null);
+              }
+              ref.invalidate(editorProjectProvider(projectId));
+              return true;
+            case Failure():
+              return false;
+          }
+      }
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Updates clip orientation: 90° rotate and/or horizontal flip.
+  Future<bool> updateVideoClipOrientation({
+    required String projectId,
+    required String clipId,
+    int? rotation,
+    bool? flipHorizontal,
   }) async {
     final projectResult =
         await ref.read(projectRepositoryProvider).getProject(projectId);
@@ -966,11 +1126,56 @@ class EditorActionNotifier extends AsyncNotifier<void> {
       case Success(:final data):
         final index = data.videoClips.indexWhere((c) => c.id == clipId);
         if (index < 0) return false;
-        final nextSpeed = speed.isNaN || speed.isInfinite
-            ? data.videoClips[index].speed
-            : speed.clamp(0.5, 2.0);
+        final current = data.videoClips[index];
+        final nextRotation = rotation == null
+            ? current.rotation
+            : ((rotation % 360) + 360) % 360;
         final clips = [...data.videoClips];
-        clips[index] = clips[index].copyWith(speed: nextSpeed);
+        clips[index] = current.copyWith(
+          rotation: nextRotation,
+          flipHorizontal: flipHorizontal,
+        );
+        final saveResult = await ref.read(projectRepositoryProvider).saveProject(
+              data.copyWith(videoClips: clips),
+            );
+        switch (saveResult) {
+          case Success():
+            ref.invalidate(editorProjectProvider(projectId));
+            return true;
+          case Failure():
+            return false;
+        }
+    }
+  }
+
+  /// Updates playback speed / curve on a video clip and reflows the timeline.
+  Future<bool> updateVideoClipSpeed({
+    required String projectId,
+    required String clipId,
+    double? speed,
+    String? speedCurve,
+    double? speedCurveMid,
+  }) async {
+    final projectResult =
+        await ref.read(projectRepositoryProvider).getProject(projectId);
+    switch (projectResult) {
+      case Failure():
+        return false;
+      case Success(:final data):
+        final index = data.videoClips.indexWhere((c) => c.id == clipId);
+        if (index < 0) return false;
+        final current = data.videoClips[index];
+        final nextSpeed = speed == null
+            ? current.speed
+            : (speed.isNaN || speed.isInfinite
+                ? current.speed
+                : speed.clamp(0.25, 4.0));
+        final clips = [...data.videoClips];
+        clips[index] = current.copyWith(
+          speed: nextSpeed,
+          speedCurve: speedCurve,
+          speedCurveMid: speedCurveMid,
+        );
         final saveResult = await ref.read(projectRepositoryProvider).saveProject(
               data.copyWith(videoClips: recalculateTimelinePositions(clips)),
             );
@@ -1797,33 +2002,39 @@ class EditorActionNotifier extends AsyncNotifier<void> {
     required String projectId,
     required String layerId,
   }) async {
-    final projectResult =
-        await ref.read(projectRepositoryProvider).getProject(projectId);
-    switch (projectResult) {
-      case Failure():
-        return false;
-      case Success(:final data):
-        final remaining =
-            data.pipLayers.where((l) => l.id != layerId).toList();
-        if (remaining.length == data.pipLayers.length) return false;
-        final saveResult = await ref.read(projectRepositoryProvider).saveProject(
-              data.copyWith(
-                pipLayers: remaining,
-                overlayStack:
-                    removeOverlayId(data.resolvedOverlayStack, layerId),
-              ),
-            );
-        switch (saveResult) {
-          case Success():
-            if (ref.read(selectedPipLayerIdProvider(projectId)) == layerId) {
+    try {
+      final projectResult =
+          await ref.read(projectRepositoryProvider).getProject(projectId);
+      switch (projectResult) {
+        case Failure():
+          return false;
+        case Success(:final data):
+          final remaining =
+              data.pipLayers.where((l) => l.id != layerId).toList();
+          if (remaining.length == data.pipLayers.length) return false;
+          final saveResult =
+              await ref.read(projectRepositoryProvider).saveProject(
+                    data.copyWith(
+                      pipLayers: remaining,
+                      overlayStack:
+                          removeOverlayId(data.resolvedOverlayStack, layerId),
+                    ),
+                  );
+          switch (saveResult) {
+            case Success():
               ref.read(selectedPipLayerIdProvider(projectId).notifier).state =
                   null;
-            }
-            ref.invalidate(editorProjectProvider(projectId));
-            return true;
-          case Failure():
-            return false;
-        }
+              if (state.isLoading) {
+                state = const AsyncData(null);
+              }
+              ref.invalidate(editorProjectProvider(projectId));
+              return true;
+            case Failure():
+              return false;
+          }
+      }
+    } catch (_) {
+      return false;
     }
   }
 

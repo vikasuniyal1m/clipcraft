@@ -2,6 +2,7 @@
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:ffmpeg_kit_flutter_new/ffmpeg_kit.dart';
 import 'package:ffmpeg_kit_flutter_new/ffmpeg_session.dart';
@@ -18,6 +19,8 @@ import '../../projects/models/pip_layer.dart';
 import '../../projects/models/sticker_layer.dart';
 import '../../projects/models/text_layer.dart';
 import '../../projects/models/video_clip.dart';
+import '../../editor/utils/reverse_clip_bake.dart';
+import '../../editor/utils/speed_curve.dart';
 import '../models/export_settings.dart';
 import '../utils/audio_fx.dart';
 import '../utils/clip_crop_export_mapper.dart';
@@ -25,6 +28,7 @@ import '../utils/clip_speed_export.dart';
 import '../utils/ffmpeg_color_matrix_export.dart';
 import '../utils/pip_export_mapper.dart';
 import '../utils/pve_color_filter_mapper.dart';
+import '../utils/sticker_overlay_export.dart';
 import '../utils/timeline_audio_mix.dart';
 import '../utils/visual_effect_export_mapper.dart';
 import '../../projects/models/preview_look.dart';
@@ -32,6 +36,9 @@ import '../../editor/models/filter_catalog.dart';
 import 'i_export_repository.dart';
 
 /// FFmpeg-backed export implementation (V1 engine from blueprint).
+///
+/// Supports animated GIF / image stickers via a late overlay pass (same idea
+/// as PIP). Emoji stickers stay on the per-clip drawtext path.
 class FfmpegExportRepository implements IExportRepository {
   FFmpegSession? _activeSession;
   bool _cancelRequested = false;
@@ -56,17 +63,6 @@ class FfmpegExportRepository implements IExportRepository {
       return const Failure(
         message: 'Import at least one video before exporting.',
         code: 'NO_CLIPS',
-      );
-    }
-
-    final gifStickers = project.stickerLayers.where((l) => l.isGif).toList();
-    if (gifStickers.isNotEmpty) {
-      return Failure(
-        message:
-            'Export cannot preserve animated GIF stickers. '
-            'Remove or replace the ${gifStickers.length} GIF sticker(s) before exporting. '
-            'GIF animation requires frame-by-frame rendering, which is not supported in the current MP4 export pipeline.',
-        code: 'GIF_EXPORT_NOT_SUPPORTED',
       );
     }
 
@@ -172,11 +168,39 @@ class FfmpegExportRepository implements IExportRepository {
         case Failure(:final message, :final code):
           return Failure(message: message, code: code);
         case Success(:final data):
+          var currentPath = data;
+
+          final mediaStickers = mediaOverlayStickers(project.stickerLayers);
+          if (mediaStickers.isNotEmpty) {
+            onProgress?.call(
+              const ExportProgress(
+                progress: 0.96,
+                stage: 'Adding stickers…',
+              ),
+            );
+            final stickerOut = p.join(workDir.path, 'export_stickers.mp4');
+            final stickerResult = await _overlayMediaStickers(
+              videoPath: currentPath,
+              outputPath: stickerOut,
+              layers: mediaStickers,
+              workDir: workDir,
+              outputWidth: outW,
+              outputHeight: outH,
+              fps: settings.fps,
+            );
+            switch (stickerResult) {
+              case Failure(:final message, :final code):
+                return Failure(message: message, code: code);
+              case Success(:final data):
+                currentPath = data;
+            }
+          }
+
           if (project.pipLayers.isEmpty) {
             onProgress?.call(
               const ExportProgress(progress: 1, stage: 'Export complete'),
             );
-            return Success(data);
+            return Success(currentPath);
           }
 
           onProgress?.call(
@@ -184,7 +208,7 @@ class FfmpegExportRepository implements IExportRepository {
           );
           final pipOut = p.join(workDir.path, 'export_pip.mp4');
           final pipResult = await _overlayPipLayers(
-            videoPath: data,
+            videoPath: currentPath,
             outputPath: pipOut,
             layers: project.pipLayers,
             outputWidth: outW,
@@ -234,7 +258,8 @@ class FfmpegExportRepository implements IExportRepository {
 
     final startSec = _seconds(clip.trimStartMs);
     final sourceDurationSec = _seconds(clip.trimmedSourceDurationMs);
-    final speed = clip.speed <= 0 ? 1.0 : clip.speed;
+    // Curves bake as constant average speed (FFmpeg setpts is not time-varying).
+    final speed = videoClipAverageSpeed(clip);
 
     var textFilter = buildFfmpegScalePadBlurFilter(
       width: outputWidth,
@@ -244,6 +269,11 @@ class FfmpegExportRepository implements IExportRepository {
     textFilter = prependClipCropToVideoFilter(
       textFilter,
       clipCropExportSpec(clip),
+    );
+    // Reverse before speed so export matches InShot (reverse content, then rate).
+    textFilter = appendVideoReverseFilter(
+      textFilter,
+      reversed: clip.reversed,
     );
     textFilter = appendVideoSpeedFilter(textFilter, speed);
     final overlayFilters = <String>[];
@@ -272,7 +302,13 @@ class FfmpegExportRepository implements IExportRepository {
       exportColorMatrixForClipFilter(clip.filter),
     );
 
-    final audioFilter = buildClipSpeedAudioFilter(speed);
+    final speedAf = buildClipSpeedAudioFilter(speed);
+    final reverseAf = buildClipReverseAudioFilter(reversed: clip.reversed);
+    final audioFilter = [
+      if (reverseAf != null) reverseAf,
+      if (speedAf != null) speedAf,
+    ].join(',');
+    final audioFilterOrNull = audioFilter.isEmpty ? null : audioFilter;
 
     final commandParts = <String>[
       '-y',
@@ -284,19 +320,19 @@ class FfmpegExportRepository implements IExportRepository {
       sourceDurationSec,
       '-vf',
       textFilter,
-      if (audioFilter != null) ...['-af', audioFilter],
+      if (audioFilterOrNull != null) ...['-af', audioFilterOrNull],
       '-r',
       '$fps',
       '-c:v',
       'libx264',
       '-preset',
-      'veryfast',
+      'medium',
       '-crf',
-      '23',
+      '20',
       '-c:a',
       'aac',
       '-b:a',
-      '128k',
+      '192k',
       '-movflags',
       '+faststart',
       _quote(outputPath),
@@ -391,11 +427,8 @@ class FfmpegExportRepository implements IExportRepository {
   }
 
   String? _buildStickerFilter(StickerLayer layer, VideoClip clip) {
-    if (layer.isGif) {
-      // Animated GIF overlay needs filter_complex; skip rather than a broken
-      // first-frame drawtext hack.
-      return null;
-    }
+    // GIF / image stickers are composited in [_overlayMediaStickers].
+    if (!layer.isEmoji) return null;
     final clipTimelineStart = clip.timelineStartMs;
     final clipTimelineEnd = clip.timelineStartMs + clip.visibleDurationMs;
     final layerStart = layer.timelineStartMs;
@@ -408,12 +441,6 @@ class FfmpegExportRepository implements IExportRepository {
     final startTime = (layerStart - clipTimelineStart) / 1000;
     final endTime = (layerEnd - clipTimelineStart) / 1000;
     final enable = "between(t,$startTime,$endTime)";
-
-    // Image stickers need an overlay input; this exporter path only supports
-    // emoji via drawtext.
-    if (!layer.isEmoji) {
-      return null;
-    }
 
     String fontPath;
     if (Platform.isWindows) {
@@ -673,7 +700,108 @@ class FfmpegExportRepository implements IExportRepository {
     return run(includeOriginalVideoAudio: false);
   }
 
-  /// Composites PIP videos onto [videoPath] using FFmpeg `overlay`.
+  /// Composites animated GIF / image stickers onto [videoPath].
+  Future<Result<String>> _overlayMediaStickers({
+    required String videoPath,
+    required String outputPath,
+    required List<StickerLayer> layers,
+    required Directory workDir,
+    required int outputWidth,
+    required int outputHeight,
+    required int fps,
+  }) async {
+    final resolved = <StickerOverlayInput>[];
+    for (final layer in layers) {
+      final path = layer.sourcePath;
+      if (path == null || path.trim().isEmpty) continue;
+      final local = await resolveStickerMediaPath(
+        sourcePath: path,
+        workDir: workDir,
+      );
+      if (local == null) {
+        return Failure(
+          message:
+              'Could not load sticker media for export'
+              '${layer.isGif ? ' (GIF)' : ''}.',
+          code: 'STICKER_SOURCE_MISSING',
+        );
+      }
+      resolved.add(StickerOverlayInput(layer: layer, localPath: local));
+    }
+    if (resolved.isEmpty) {
+      await File(videoPath).copy(outputPath);
+      return Success(outputPath);
+    }
+
+    final graph = buildStickerOverlayFilterComplex(
+      inputs: resolved,
+      outputWidth: outputWidth,
+      outputHeight: outputHeight,
+    );
+    if (graph == null) {
+      await File(videoPath).copy(outputPath);
+      return Success(outputPath);
+    }
+
+    final parts = <String>['-y', '-i', _quote(videoPath)];
+    for (final item in resolved) {
+      if (item.layer.isGif) {
+        parts.addAll([
+          '-ignore_loop',
+          '0',
+          '-stream_loop',
+          '-1',
+          '-i',
+          _quote(item.localPath),
+        ]);
+      } else {
+        parts.addAll([
+          '-loop',
+          '1',
+          '-i',
+          _quote(item.localPath),
+        ]);
+      }
+    }
+    parts.addAll([
+      '-filter_complex',
+      '"${graph.filterComplex}"',
+      '-map',
+      '[${graph.outputLabel}]',
+      '-map',
+      '0:a?',
+      '-r',
+      '$fps',
+      '-c:v',
+      'libx264',
+      '-preset',
+      'medium',
+      '-crf',
+      '20',
+      '-c:a',
+      'copy',
+      '-shortest',
+      '-movflags',
+      '+faststart',
+      _quote(outputPath),
+    ]);
+
+    switch (await _runFfmpeg(command: parts.join(' '))) {
+      case Failure(:final message, :final code):
+        return Failure(message: message, code: code);
+      case Success():
+        break;
+    }
+    if (!File(outputPath).existsSync()) {
+      return const Failure(
+        message: 'Could not composite sticker overlays.',
+        code: 'STICKER_OVERLAY_FAILED',
+      );
+    }
+    return Success(outputPath);
+  }
+
+  /// Composites PIP videos/images onto [videoPath] using FFmpeg `overlay`.
   Future<Result<String>> _overlayPipLayers({
     required String videoPath,
     required String outputPath,
@@ -687,7 +815,7 @@ class FfmpegExportRepository implements IExportRepository {
       if (layer.visibleDurationMs <= 0) continue;
       if (!File(layer.sourcePath).existsSync()) {
         return const Failure(
-          message: 'A PIP source video file is missing.',
+          message: 'A PIP source file is missing.',
           code: 'PIP_SOURCE_MISSING',
         );
       }
@@ -697,14 +825,25 @@ class FfmpegExportRepository implements IExportRepository {
 
     final parts = <String>['-y', '-i', _quote(videoPath)];
     for (final layer in usable) {
-      parts.addAll([
-        '-ss',
-        _seconds(layer.trimStartMs),
-        '-t',
-        _seconds(layer.visibleDurationMs),
-        '-i',
-        _quote(layer.sourcePath),
-      ]);
+      if (layer.isImage) {
+        parts.addAll([
+          '-loop',
+          '1',
+          '-t',
+          _seconds(layer.visibleDurationMs),
+          '-i',
+          _quote(layer.sourcePath),
+        ]);
+      } else {
+        parts.addAll([
+          '-ss',
+          _seconds(layer.trimStartMs),
+          '-t',
+          _seconds(layer.visibleDurationMs),
+          '-i',
+          _quote(layer.sourcePath),
+        ]);
+      }
     }
 
     final filterParts = <String>[];
@@ -723,14 +862,47 @@ class FfmpegExportRepository implements IExportRepository {
       final startSec = layer.timelineStartMs / 1000.0;
       final endSec = layer.timelineEndMs / 1000.0;
       final pipLabel = 'pip$i';
+      final shaped = 'pipshape$i';
       final outLabel = i == usable.length - 1 ? 'vout' : 'v$i';
       final inputIndex = i + 1;
-      filterParts.add(
-        '[$inputIndex:v]scale=$w:$h:force_original_aspect_ratio=increase,'
-        'crop=$w:$h,setsar=1[$pipLabel]',
+
+      final cropInset = layer.cropInset.clamp(0.0, 0.4);
+      final scaleFactor = 1.0 / (1.0 - 2 * cropInset).clamp(0.2, 1.0);
+      final rotDeg = layer.rotation;
+      final opacity = layer.opacity.clamp(0.0, 1.0);
+
+      final chain = StringBuffer(
+        '[$inputIndex:v]scale=${(w * scaleFactor).round()}:'
+        '${(h * scaleFactor).round()}:force_original_aspect_ratio=increase,'
+        'crop=$w:$h',
       );
+      if (rotDeg != 0) {
+        final rad = rotDeg * math.pi / 180;
+        chain.write(',rotate=$rad:ow=iw:oh=ih:c=black');
+      }
+      if (opacity < 0.999) {
+        chain.write(
+          ',format=rgba,colorchannelmixer=aa=${opacity.toStringAsFixed(3)}',
+        );
+      } else if (layer.mask == PipMask.circle) {
+        chain.write(',format=rgba');
+      }
+      chain.write(',setsar=1[$pipLabel]');
+      filterParts.add(chain.toString());
+
+      var overlaySrc = pipLabel;
+      if (layer.mask == PipMask.circle) {
+        filterParts.add(
+          '[$pipLabel]geq='
+          "lum='p(X,Y)':"
+          "a='if(lte(hypot(X-W/2,Y-H/2),min(W,H)/2),255,0)'"
+          '[$shaped]',
+        );
+        overlaySrc = shaped;
+      }
+
       filterParts.add(
-        '[$lastLabel][$pipLabel]overlay=$x:$y:enable='
+        '[$lastLabel][$overlaySrc]overlay=$x:$y:enable='
         "'between(t,$startSec,$endSec)'[$outLabel]",
       );
       lastLabel = outLabel;
@@ -746,15 +918,16 @@ class FfmpegExportRepository implements IExportRepository {
       '-c:v',
       'libx264',
       '-preset',
-      'veryfast',
+      'medium',
       '-crf',
-      '23',
+      '20',
       '-c:a',
       'copy',
       '-r',
       '$fps',
       '-movflags',
       '+faststart',
+      '-shortest',
       _quote(outputPath),
     ]);
 

@@ -26,6 +26,7 @@ import '../providers/editor_action_provider.dart';
 import '../providers/editor_playback_provider.dart';
 import '../providers/editor_provider.dart';
 import '../../projects/providers/projects_provider.dart';
+import '../utils/speed_curve.dart';
 import '../utils/text_fonts.dart';
 import '../utils/timeline_layout.dart';
 import 'editor_crop_panel.dart';
@@ -71,6 +72,23 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
   int _trimStartMs = 0;
   int _trimEndMs = 0;
   bool _advancing = false;
+  double _lastAppliedPlaybackSpeed = 1.0;
+
+  /// Bumps on every main-clip init so overlapping async inits cannot wipe a newer player.
+  int _controllerGen = 0;
+
+  /// Bumps on every next-clip warmup init.
+  int _nextControllerGen = 0;
+
+  /// Clip id currently decoded by [_controller]. Advance is only allowed when
+  /// this matches [widget.clip.id] — otherwise reverse→next handoff skips a clip.
+  String? _boundClipId;
+
+  /// Clip id warmed in [_nextController] for seamless promote / soft dissolve.
+  String? _nextBoundClipId;
+
+  /// Soft hard-cut blend window when no export transition is set (ms).
+  static const int _kSoftCutMs = 280;
 
   @override
   void initState() {
@@ -83,7 +101,22 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
   void didUpdateWidget(covariant EditorVideoPreview oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.clip.id != widget.clip.id ||
-        oldWidget.clip.sourcePath != widget.clip.sourcePath) {
+        oldWidget.clip.sourcePath != widget.clip.sourcePath ||
+        oldWidget.clip.playbackSourcePath != widget.clip.playbackSourcePath ||
+        oldWidget.clip.reversed != widget.clip.reversed ||
+        oldWidget.clip.reversedCachePath != widget.clip.reversedCachePath) {
+      // Already promoted the warmed next decoder — skip full re-init flash.
+      if (_boundClipId == widget.clip.id &&
+          _controller != null &&
+          _controller!.value.isInitialized) {
+        _advancing = false;
+        unawaited(_initNextController(widget.nextClip));
+        return;
+      }
+      // Stop end-of-clip ticks from the previous (e.g. reverse) decoder while
+      // the next clip is still loading — otherwise we skip that next clip.
+      _controller?.removeListener(_onPlaybackTick);
+      _boundClipId = null;
       _advancing = false;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
@@ -94,14 +127,22 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
     }
     if (oldWidget.nextClip?.id != widget.nextClip?.id ||
         oldWidget.nextClip?.sourcePath != widget.nextClip?.sourcePath ||
+        oldWidget.nextClip?.playbackSourcePath !=
+            widget.nextClip?.playbackSourcePath ||
         oldWidget.nextClip?.trimStartMs != widget.nextClip?.trimStartMs ||
         oldWidget.clip.transitionType != widget.clip.transitionType ||
         oldWidget.clip.transitionDurationMs !=
             widget.clip.transitionDurationMs ||
-        oldWidget.nextClip?.speed != widget.nextClip?.speed) {
+        oldWidget.nextClip?.speed != widget.nextClip?.speed ||
+        oldWidget.nextClip?.speedCurve != widget.nextClip?.speedCurve ||
+        oldWidget.nextClip?.speedCurveMid !=
+            widget.nextClip?.speedCurveMid ||
+        oldWidget.nextClip?.reversed != widget.nextClip?.reversed) {
       unawaited(_initNextController(widget.nextClip));
     }
-    if (oldWidget.clip.speed != widget.clip.speed) {
+    if (oldWidget.clip.speed != widget.clip.speed ||
+        oldWidget.clip.speedCurve != widget.clip.speedCurve ||
+        oldWidget.clip.speedCurveMid != widget.clip.speedCurveMid) {
       unawaited(_applyClipSpeed(widget.clip));
     }
     // Trim bound updates are applied after the frame from [build].
@@ -124,8 +165,12 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
     final controller = _controller;
     if (controller == null || !controller.value.isInitialized) return;
     if (ref.read(editorPlaybackProvider).isScrubbing) return;
-    final vol = widget.project.originalPlaybackVolume.clamp(0.0, 1.0);
+    final vol = resolveOriginalPlaybackVolume(
+      widget.project,
+      ref.read(liveMixDraftProvider),
+    );
     if (vol.isNaN || vol.isInfinite) return;
+    ref.read(editorPlaybackProvider.notifier).syncVolumeBaseline(vol);
     if ((controller.value.volume - vol).abs() < 0.001) return;
     try {
       unawaited(controller.setVolume(vol));
@@ -137,9 +182,16 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
     VideoClip clip,
   ) async {
     if (!controller.value.isInitialized) return;
-    final speed = videoClipSpeedFactor(clip).clamp(0.25, 4.0);
+    final span = clip.trimmedSourceDurationMs;
+    final origin = clip.playsReversedBake ? 0 : clip.trimStartMs;
+    final progress = span <= 0
+        ? 0.0
+        : ((controller.value.position.inMilliseconds - origin) / span)
+            .clamp(0.0, 1.0);
+    final speed = videoClipInstantSpeed(clip, progress);
     try {
       await controller.setPlaybackSpeed(speed);
+      _lastAppliedPlaybackSpeed = speed;
     } catch (_) {}
   }
 
@@ -153,7 +205,7 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
           trimEndMs: _trimEndMs,
           clipId: clip.id,
           timelineStartMs: clip.timelineStartMs,
-          playbackSpeed: clip.speed,
+          playbackSpeed: videoClipSpeedFactor(clip),
         );
   }
 
@@ -166,26 +218,35 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
         endMs: preview.endMs,
       );
     }
+    if (clip.playsReversedBake) {
+      final span = clip.trimmedSourceDurationMs;
+      return (startMs: 0, endMs: span < 0 ? 0 : span);
+    }
     return (
       startMs: clip.trimStartMs,
       endMs: clip.effectiveTrimEndMs,
     );
   }
 
+  bool _isActiveControllerGen(int gen) =>
+      mounted && gen == _controllerGen;
+
+  bool _isActiveNextControllerGen(int gen) =>
+      mounted && gen == _nextControllerGen;
+
+  /// Loads [clip] without dropping the current player until the new one is ready.
+  /// Overlapping calls are ignored via [_controllerGen] so play never stays stuck.
   Future<void> _initController(
     VideoClip clip,
     ({int startMs, int endMs}) trim,
   ) async {
-    final old = _controller;
-    if (old != null) {
-      ref.read(editorPlaybackProvider.notifier).unbind(old);
-      await old.dispose();
-    }
-    _controller = null;
-    _initError = null;
+    final gen = ++_controllerGen;
 
-    final file = File(clip.sourcePath);
+    final file = File(clip.playbackSourcePath);
     if (!file.existsSync()) {
+      if (!_isActiveControllerGen(gen)) return;
+      // Keep the previous player (and play button) if we already have one.
+      if (_controller != null) return;
       setState(() => _initError = 'Video file is missing.');
       return;
     }
@@ -194,24 +255,48 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
       file,
       videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
     );
-    setState(() => _controller = controller);
 
     try {
-      await controller.initialize();
+      await controller.initialize().timeout(const Duration(seconds: 20));
+      if (!_isActiveControllerGen(gen)) {
+        await controller.dispose();
+        return;
+      }
       await controller.setLooping(false);
       await _applyPlaybackSpeed(controller, clip);
       try {
         await controller.setVolume(0);
       } catch (_) {}
+      if (!_isActiveControllerGen(gen)) {
+        await controller.dispose();
+        return;
+      }
+
+      // Reverse bake duration often differs a few ms from the trim span.
+      // Use the real file length so playback does not freeze before advance.
+      var boundTrim = trim;
+      if (clip.playsReversedBake) {
+        final bakedMs = controller.value.duration.inMilliseconds;
+        final endMs = bakedMs > 80 ? bakedMs : trim.endMs;
+        boundTrim = (startMs: 0, endMs: endMs);
+      }
+
       final scrubbing = ref.read(editorPlaybackProvider).isScrubbing;
       if (!scrubbing) {
         final resume = ref
             .read(editorPlaybackProvider.notifier)
             .takeNextClipResumeSourceMs();
-        final seekMs = (resume ?? trim.startMs)
-            .clamp(trim.startMs, math.max(trim.startMs, trim.endMs - 1))
+        final seekMs = (resume ?? boundTrim.startMs)
+            .clamp(
+              boundTrim.startMs,
+              math.max(boundTrim.startMs, boundTrim.endMs - 1),
+            )
             .toInt();
         await controller.seekTo(Duration(milliseconds: seekMs));
+        if (!_isActiveControllerGen(gen)) {
+          await controller.dispose();
+          return;
+        }
         final sequence =
             ref.read(editorPlaybackProvider.notifier).sequencePlaying;
         if (!sequence) {
@@ -219,75 +304,226 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
           await controller.pause();
         }
       }
-      controller.addListener(_onPlaybackTick);
-      _trimStartMs = trim.startMs;
-      _trimEndMs = trim.endMs;
-      if (!mounted) return;
+      if (!_isActiveControllerGen(gen)) {
+        await controller.dispose();
+        return;
+      }
+
       if (!ref.read(editorPlaybackProvider).isScrubbing) {
-        final vol = widget.project.originalPlaybackVolume.clamp(0.0, 1.0);
+        final vol = resolveOriginalPlaybackVolume(
+          widget.project,
+          ref.read(liveMixDraftProvider),
+        );
         try {
           await controller.setVolume(vol);
+          ref.read(editorPlaybackProvider.notifier).syncVolumeBaseline(vol);
         } catch (_) {}
       }
-      await ref.read(editorPlaybackProvider.notifier).bind(
+      if (!_isActiveControllerGen(gen)) {
+        await controller.dispose();
+        return;
+      }
+
+      // Swap only after the new controller is ready so isReady never drops.
+      final old = _controller;
+      old?.removeListener(_onPlaybackTick);
+      controller.addListener(_onPlaybackTick);
+      _trimStartMs = boundTrim.startMs;
+      _trimEndMs = boundTrim.endMs;
+      _controller = controller;
+      _boundClipId = clip.id;
+      _advancing = false;
+      _initError = null;
+
+      // Drop any leftover scrub lock from record / timeline before binding.
+      final playback = ref.read(editorPlaybackProvider.notifier);
+      if (ref.read(editorPlaybackProvider).isScrubbing) {
+        playback.forceClearScrub();
+      }
+
+      await playback.bind(
             controller: controller,
-            trimStartMs: trim.startMs,
-            trimEndMs: trim.endMs,
+            trimStartMs: boundTrim.startMs,
+            trimEndMs: boundTrim.endMs,
             clipId: clip.id,
             timelineStartMs: clip.timelineStartMs,
-            playbackSpeed: clip.speed,
+            playbackSpeed: videoClipSpeedFactor(clip),
           );
-      if (!mounted) return;
-      setState(() {});
+      playback.recoverPlayback();
+
+      if (old != null) {
+        // bind() already replaced the notifier controller; just free the old one.
+        unawaited(old.dispose());
+      }
+      if (_isActiveControllerGen(gen)) {
+        setState(() {});
+      }
     } catch (error) {
       await controller.dispose();
-      if (mounted) {
-        setState(() {
-          _controller = null;
-          _initError = error;
-        });
+      if (!_isActiveControllerGen(gen)) return;
+      // Failed re-init: keep the previous player if it still works.
+      if (_controller != null) {
+        try {
+          ref.read(editorPlaybackProvider.notifier).recoverPlayback();
+        } catch (_) {}
+        return;
       }
+      setState(() {
+        _controller = null;
+        _initError = error;
+      });
     }
   }
 
   Future<void> _initNextController(VideoClip? next) async {
-    final old = _nextController;
-    _nextController = null;
-    if (old != null) {
-      await old.dispose();
-    }
-    if (next == null || !widget.clip.hasExportTransition) {
-      if (mounted) setState(() {});
+    final gen = ++_nextControllerGen;
+
+    if (next == null) {
+      final old = _nextController;
+      _nextController = null;
+      _nextBoundClipId = null;
+      if (old != null) unawaited(old.dispose());
+      if (_isActiveNextControllerGen(gen) && mounted) setState(() {});
       return;
     }
-    final file = File(next.sourcePath);
-    if (!file.existsSync()) return;
+
+    // Already warm for this clip.
+    if (_nextBoundClipId == next.id &&
+        _nextController != null &&
+        _nextController!.value.isInitialized) {
+      return;
+    }
+
+    final file = File(next.playbackSourcePath);
+    if (!file.existsSync()) {
+      if (!_isActiveNextControllerGen(gen)) return;
+      final old = _nextController;
+      _nextController = null;
+      _nextBoundClipId = null;
+      if (old != null) unawaited(old.dispose());
+      return;
+    }
+
     final controller = VideoPlayerController.file(
       file,
       videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
     );
     try {
-      await controller.initialize();
+      await controller.initialize().timeout(const Duration(seconds: 20));
+      if (!_isActiveNextControllerGen(gen)) {
+        await controller.dispose();
+        return;
+      }
       await controller.setLooping(false);
       await _applyPlaybackSpeed(controller, next);
       try {
         await controller.setVolume(0);
       } catch (_) {}
-      await controller.seekTo(Duration(milliseconds: next.trimStartMs));
-      await controller.pause();
-      if (!mounted || widget.nextClip?.id != next.id) {
+      if (!_isActiveNextControllerGen(gen)) {
         await controller.dispose();
         return;
       }
+      final seekMs = next.playsReversedBake ? 0 : next.trimStartMs;
+      await controller.seekTo(Duration(milliseconds: seekMs));
+      await controller.pause();
+      if (!_isActiveNextControllerGen(gen) || widget.nextClip?.id != next.id) {
+        await controller.dispose();
+        return;
+      }
+      final old = _nextController;
       _nextController = controller;
+      _nextBoundClipId = next.id;
+      if (old != null) unawaited(old.dispose());
       if (mounted) setState(() {});
     } catch (_) {
       await controller.dispose();
     }
   }
 
+  /// Instantly switches to a pre-warmed next decoder (no loading flash).
+  Future<void> _promoteNextController({
+    required VideoClip nextClip,
+    required VideoPlayerController incoming,
+  }) async {
+    final gen = ++_controllerGen;
+    final old = _controller;
+    old?.removeListener(_onPlaybackTick);
+
+    if (identical(_nextController, incoming)) {
+      _nextController = null;
+      _nextBoundClipId = null;
+    }
+
+    var startMs = nextClip.playsReversedBake ? 0 : nextClip.trimStartMs;
+    var endMs = nextClip.playsReversedBake
+        ? nextClip.trimmedSourceDurationMs
+        : nextClip.effectiveTrimEndMs;
+    if (nextClip.playsReversedBake) {
+      final baked = incoming.value.duration.inMilliseconds;
+      if (baked > 80) endMs = baked;
+    }
+
+    final playback = ref.read(editorPlaybackProvider.notifier);
+    final resume = playback.takeNextClipResumeSourceMs();
+    final livePos = incoming.value.position.inMilliseconds;
+    // Prefer the live soft-blend position so we don't jump or skip.
+    final seekMs = (resume ??
+            ((livePos >= startMs && livePos < endMs - 50) ? livePos : startMs))
+        .clamp(startMs, math.max(startMs, endMs - 1))
+        .toInt();
+    try {
+      if ((incoming.value.position.inMilliseconds - seekMs).abs() > 50) {
+        await incoming.seekTo(Duration(milliseconds: seekMs));
+      }
+      await _applyPlaybackSpeed(incoming, nextClip);
+      final vol = resolveOriginalPlaybackVolume(
+        widget.project,
+        ref.read(liveMixDraftProvider),
+      );
+      if (!ref.read(editorPlaybackProvider).isScrubbing) {
+        await incoming.setVolume(vol);
+        ref.read(editorPlaybackProvider.notifier).syncVolumeBaseline(vol);
+      }
+      if (playback.sequencePlaying) {
+        await incoming.play();
+      } else {
+        await incoming.pause();
+      }
+    } catch (_) {}
+
+    if (!mounted || gen != _controllerGen) {
+      await incoming.dispose();
+      return;
+    }
+
+    incoming.addListener(_onPlaybackTick);
+    _controller = incoming;
+    _boundClipId = nextClip.id;
+    _trimStartMs = startMs;
+    _trimEndMs = endMs;
+    _advancing = false;
+    _initError = null;
+
+    await playback.bind(
+      controller: incoming,
+      trimStartMs: startMs,
+      trimEndMs: endMs,
+      clipId: nextClip.id,
+      timelineStartMs: nextClip.timelineStartMs,
+      playbackSpeed: videoClipSpeedFactor(nextClip),
+    );
+    playback.recoverPlayback();
+
+    if (old != null) unawaited(old.dispose());
+    if (mounted) setState(() {});
+  }
+
   bool _tryAdvanceToNextClip() {
     if (_advancing) return true;
+    // Decoder must belong to the clip currently shown — critical after reverse.
+    if (_boundClipId == null || _boundClipId != widget.clip.id) {
+      return false;
+    }
     if (!ref.read(editorPlaybackProvider.notifier).sequencePlaying) {
       return false;
     }
@@ -308,18 +544,47 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
         outgoingVisibleMs: widget.clip.visibleDurationMs,
         incomingVisibleMs: nextClip.visibleDurationMs,
       );
-      if (window >= 80) {
+      // Don't resume mid-clip on short split pieces (causes instant skip).
+      if (window >= 80 && nextClip.visibleDurationMs > window * 2) {
         final nextSpeed = videoClipSpeedFactor(nextClip);
-        final resume = (nextClip.trimStartMs + (window * nextSpeed).round())
-            .clamp(nextClip.trimStartMs, nextClip.effectiveTrimEndMs - 1);
-        playback.setNextClipResumeSourceMs(resume);
+        if (nextClip.playsReversedBake) {
+          final span = nextClip.trimmedSourceDurationMs;
+          final resume = (window * nextSpeed)
+              .round()
+              .clamp(0, math.max(0, span - 1))
+              .toInt();
+          playback.setNextClipResumeSourceMs(resume);
+        } else {
+          final resume = (nextClip.trimStartMs + (window * nextSpeed).round())
+              .clamp(nextClip.trimStartMs, nextClip.effectiveTrimEndMs - 1)
+              .toInt();
+          playback.setNextClipResumeSourceMs(resume);
+        }
       } else {
         playback.setNextClipResumeSourceMs(null);
       }
     } else {
+      // Soft visual blend only — never seek into the next clip by a fixed
+      // window (short split pieces were jumping to the end and getting skipped).
       playback.setNextClipResumeSourceMs(null);
     }
+
+    final warmed = _nextController;
+    final canPromote = warmed != null &&
+        warmed.value.isInitialized &&
+        _nextBoundClipId == nextClip.id;
+
     _advancing = true;
+    // Detach immediately so the ending reverse file cannot fire another advance.
+    _controller?.removeListener(_onPlaybackTick);
+    _boundClipId = null;
+
+    if (canPromote) {
+      unawaited(
+        _promoteNextController(nextClip: nextClip, incoming: warmed),
+      );
+    }
+
     ref.read(selectedClipIndexProvider(widget.project.id).notifier).state =
         next;
     return true;
@@ -330,6 +595,7 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
     _trimEndMs = trim.endMs;
     final controller = _controller;
     if (controller == null || !controller.value.isInitialized) return;
+    if (_boundClipId != widget.clip.id) return;
     final pos = controller.value.position.inMilliseconds;
     if (pos >= _trimEndMs) {
       if (_tryAdvanceToNextClip()) {
@@ -348,24 +614,58 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
 
   void _onPlaybackTick() {
     if (ref.read(editorPlaybackProvider).isScrubbing) return;
+    if (_advancing) return;
+    // Ignore ticks while widget already moved to the next clip but the old
+    // reverse decoder is still attached.
+    if (_boundClipId == null || _boundClipId != widget.clip.id) return;
     final controller = _controller;
     if (controller == null || !controller.value.isInitialized) return;
 
     final positionMs = controller.value.position.inMilliseconds;
+    final durationMs = controller.value.duration.inMilliseconds;
     final playing = controller.value.isPlaying ||
         ref.read(editorPlaybackProvider.notifier).sequencePlaying;
-    if (playing && positionMs >= _trimEndMs) {
+
+    // Prefer real file end for reverse bakes (span can be a few ms longer).
+    final endMs = durationMs > 80
+        ? math.min(_trimEndMs, durationMs)
+        : _trimEndMs;
+    // Require being truly near the end while still decoding this clip.
+    // Do NOT treat "paused + sequencePlaying" as end — that skipped the next clip.
+    final atClipEnd = endMs > 80 && positionMs >= endMs - 60;
+
+    if (playing && atClipEnd) {
       if (_tryAdvanceToNextClip()) {
         unawaited(controller.pause());
         return;
       }
       unawaited(controller.pause());
+      ref.read(editorPlaybackProvider.notifier).markSequenceStopped();
       return;
     }
     if (playing && positionMs < _trimStartMs) {
       unawaited(controller.seekTo(Duration(milliseconds: _trimStartMs)));
     }
+    _syncCurvePlaybackSpeed(positionMs);
     _syncIncomingPreview(positionMs);
+  }
+
+  void _syncCurvePlaybackSpeed(int positionMs) {
+    final clip = widget.clip;
+    if (clip.speedCurve.isEmpty || clip.speedCurve == SpeedCurveId.none) {
+      return;
+    }
+    final controller = _controller;
+    if (controller == null || !controller.value.isInitialized) return;
+    final span = clip.trimmedSourceDurationMs;
+    if (span <= 0) return;
+    final origin = clip.playsReversedBake ? 0 : clip.trimStartMs;
+    final progress =
+        ((positionMs - origin) / span).clamp(0.0, 1.0);
+    final speed = videoClipInstantSpeed(clip, progress);
+    if ((speed - _lastAppliedPlaybackSpeed).abs() < 0.04) return;
+    _lastAppliedPlaybackSpeed = speed;
+    unawaited(controller.setPlaybackSpeed(speed));
   }
 
   void _syncIncomingPreview(int positionMs) {
@@ -374,33 +674,43 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
     if (next == null ||
         incoming == null ||
         !incoming.value.isInitialized ||
-        !widget.clip.hasExportTransition) {
+        _nextBoundClipId != next.id) {
       return;
     }
-    final window = clampTransitionDurationMs(
-      requestedMs: widget.clip.transitionDurationMs,
-      outgoingVisibleMs: widget.clip.visibleDurationMs,
-      incomingVisibleMs: next.visibleDurationMs,
-    );
+
+    final hasExport = widget.clip.hasExportTransition;
+    if (!hasExport &&
+        (_trimEndMs < 500 || next.visibleDurationMs < 500)) {
+      return;
+    }
+
+    final window = hasExport
+        ? clampTransitionDurationMs(
+            requestedMs: widget.clip.transitionDurationMs,
+            outgoingVisibleMs: widget.clip.visibleDurationMs,
+            incomingVisibleMs: next.visibleDurationMs,
+          )
+        : math.min(_kSoftCutMs, math.max(80, (_trimEndMs * 0.18).round()));
     if (window < 80) return;
-    final start = clipTransitionSourceStartMs(
-      clip: widget.clip,
-      windowMs: window,
-    );
-    // Warm the next decoder ~350ms early so the blend does not hitch.
-    const warmupMs = 350;
+
+    final start = hasExport
+        ? clipTransitionSourceStartMs(clip: widget.clip, windowMs: window)
+        : math.max(_trimStartMs, _trimEndMs - window);
+
+    // Warm the next decoder early so the blend does not hitch.
+    const warmupMs = 400;
     if (positionMs < start - warmupMs) {
       if (incoming.value.isPlaying) {
         unawaited(incoming.pause());
       }
       return;
     }
+    final nextIn = next.playsReversedBake ? 0 : next.trimStartMs;
     if (positionMs < start) {
       final atStart =
-          (incoming.value.position.inMilliseconds - next.trimStartMs).abs() <
-              40;
+          (incoming.value.position.inMilliseconds - nextIn).abs() < 40;
       if (!atStart) {
-        unawaited(incoming.seekTo(Duration(milliseconds: next.trimStartMs)));
+        unawaited(incoming.seekTo(Duration(milliseconds: nextIn)));
       }
       if (incoming.value.isPlaying) {
         unawaited(incoming.pause());
@@ -408,13 +718,16 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
       return;
     }
     if (!incoming.value.isPlaying) {
-      unawaited(incoming.seekTo(Duration(milliseconds: next.trimStartMs)));
+      unawaited(incoming.seekTo(Duration(milliseconds: nextIn)));
       unawaited(incoming.play());
     }
   }
 
   @override
   void dispose() {
+    _controllerGen++;
+    _nextControllerGen++;
+    _boundClipId = null;
     final c = _controller;
     _controller?.removeListener(_onPlaybackTick);
     if (c != null) {
@@ -425,11 +738,15 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
     }
     _controller?.dispose();
     _nextController?.dispose();
+    _nextBoundClipId = null;
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<LiveMixDraft?>(liveMixDraftProvider, (previous, next) {
+      _scheduleOriginalVolume();
+    });
     ref.watch(trimPreviewProvider(widget.clip.id));
     ref.watch(editorPlaybackProvider.select((s) => s.isScrubbing));
     ref.watch(editorPlaybackProvider.select((s) => s.scrubRevision));
@@ -448,7 +765,14 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
     );
     final effectId = pendingEffect ?? look.visualEffect;
     final trim = _effectiveTrim(widget.clip);
-    if (_trimStartMs != trim.startMs || _trimEndMs != trim.endMs) {
+    // Reverse-bake bounds are synced to the real file duration in
+    // [_initController]. Do not overwrite them with the nominal trim span
+    // or playback freezes just before the next (split) clip.
+    final bakeSynced = widget.clip.playsReversedBake &&
+        _controller != null &&
+        _controller!.value.isInitialized;
+    if (!bakeSynced &&
+        (_trimStartMs != trim.startMs || _trimEndMs != trim.endMs)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _applyTrimBounds(trim);
       });
@@ -486,6 +810,7 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
               cropOverride: widget.cropOverride,
               ignoreClipCrop: widget.ignoreClipCrop,
               trimEndMs: _trimEndMs,
+              softCutMs: _kSoftCutMs,
             ),
           ),
         _TextOverlay(
@@ -520,6 +845,7 @@ class _TransitionPreview extends StatefulWidget {
     required this.clip,
     required this.nextClip,
     required this.trimEndMs,
+    this.softCutMs = 280,
     this.cropOverride,
     this.ignoreClipCrop = false,
   });
@@ -529,6 +855,7 @@ class _TransitionPreview extends StatefulWidget {
   final VideoClip clip;
   final VideoClip? nextClip;
   final int trimEndMs;
+  final int softCutMs;
   final CropDraft? cropOverride;
   final bool ignoreClipCrop;
 
@@ -561,7 +888,7 @@ class _TransitionPreviewState extends State<_TransitionPreview>
         : (elapsed - _lastTick).inMicroseconds / 1000.0;
     _lastTick = elapsed;
     // Follow video progress with a soft ease so frame jumps feel continuous.
-    final alpha = (1 - math.exp(-dtMs / 55)).clamp(0.08, 0.45);
+    final alpha = (1 - math.exp(-dtMs / 70)).clamp(0.06, 0.38);
     final next = _smoothT + (_targetT - _smoothT) * alpha;
     if ((next - _smoothT).abs() < 0.0008 &&
         (next - _targetT).abs() < 0.002) {
@@ -575,18 +902,28 @@ class _TransitionPreviewState extends State<_TransitionPreview>
 
   double _rawProgress() {
     final next = widget.nextClip;
-    if (next == null || !widget.clip.hasExportTransition) return 0;
-    final window = clampTransitionDurationMs(
-      requestedMs: widget.clip.transitionDurationMs,
-      outgoingVisibleMs: widget.clip.visibleDurationMs,
-      incomingVisibleMs: next.visibleDurationMs,
-    );
+    if (next == null) return 0;
+    final hasExport = widget.clip.hasExportTransition;
+    // Short split pieces: no soft blend (avoids jump/skip).
+    if (!hasExport &&
+        (widget.trimEndMs < 500 || next.visibleDurationMs < 500)) {
+      return 0;
+    }
+    final window = hasExport
+        ? clampTransitionDurationMs(
+            requestedMs: widget.clip.transitionDurationMs,
+            outgoingVisibleMs: widget.clip.visibleDurationMs,
+            incomingVisibleMs: next.visibleDurationMs,
+          )
+        : math.min(
+            widget.softCutMs,
+            math.max(80, (widget.trimEndMs * 0.18).round()),
+          );
     if (window < 80) return 0;
     final pos = widget.controller.value.position.inMilliseconds;
-    final start = clipTransitionSourceStartMs(
-      clip: widget.clip,
-      windowMs: window,
-    );
+    final start = hasExport
+        ? clipTransitionSourceStartMs(clip: widget.clip, windowMs: window)
+        : math.max(0, widget.trimEndMs - window);
     final span = (widget.trimEndMs - start).clamp(1, 1 << 30);
     if (pos < start) return 0;
     return ((pos - start) / span).clamp(0.0, 1.0);
@@ -606,13 +943,14 @@ class _TransitionPreviewState extends State<_TransitionPreview>
     if (next == null ||
         incoming == null ||
         !incoming.value.isInitialized ||
-        !widget.clip.hasExportTransition ||
         _smoothT <= 0.001) {
       return current;
     }
 
     final t = Curves.easeInOutCubic.transform(_smoothT.clamp(0.0, 1.0));
-    final type = widget.clip.transitionType;
+    final type = widget.clip.hasExportTransition
+        ? widget.clip.transitionType
+        : ClipTransitionType.dissolve;
 
     final incomingPlayer = _CroppedPlayer(
       controller: incoming,
@@ -763,6 +1101,11 @@ class _CroppedPlayer extends StatelessWidget {
       framed = Center(
         child: AspectRatio(aspectRatio: aspect, child: framed),
       );
+    }
+
+    // Match export order: hflip, then clockwise rotate.
+    if (clip.flipHorizontal) {
+      framed = Transform.flip(flipX: true, child: framed);
     }
 
     final rotationDeg =
@@ -2377,10 +2720,13 @@ class _TransformablePipLayerState extends State<_TransformablePipLayer> {
   @override
   void initState() {
     super.initState();
-    _initPlayer();
+    if (!widget.layer.isImage) {
+      _initPlayer();
+    }
   }
 
   Future<void> _initPlayer() async {
+    if (widget.layer.isImage) return;
     final path = widget.layer.sourcePath;
     if (!File(path).existsSync()) return;
     final controller = VideoPlayerController.file(File(path));
@@ -2416,13 +2762,17 @@ class _TransformablePipLayerState extends State<_TransformablePipLayer> {
   @override
   void didUpdateWidget(covariant _TransformablePipLayer oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.layer.sourcePath != widget.layer.sourcePath) {
+    if (oldWidget.layer.isImage != widget.layer.isImage ||
+        oldWidget.layer.sourcePath != widget.layer.sourcePath) {
       _controller?.dispose();
       _controller = null;
-      _initPlayer();
+      if (!widget.layer.isImage) {
+        _initPlayer();
+      }
       return;
     }
-    if (oldWidget.playbackPositionMs != widget.playbackPositionMs) {
+    if (!widget.layer.isImage &&
+        oldWidget.playbackPositionMs != widget.playbackPositionMs) {
       unawaited(_syncToPlayhead());
     }
     if (_dragLayer != null &&
@@ -2439,6 +2789,65 @@ class _TransformablePipLayerState extends State<_TransformablePipLayer> {
     super.dispose();
   }
 
+  Widget _maskClip({required Widget child, required PipLayer layer}) {
+    return switch (layer.mask) {
+      PipMask.circle => ClipOval(child: child),
+      PipMask.rounded => ClipRRect(
+          borderRadius: BorderRadius.circular(16),
+          child: child,
+        ),
+      PipMask.none => ClipRRect(
+          borderRadius: BorderRadius.circular(6),
+          child: child,
+        ),
+    };
+  }
+
+  Widget _mediaChild(PipLayer layer, VideoPlayerController? controller) {
+    final inset = layer.cropInset.clamp(0.0, 0.4);
+    final scale = 1.0 / (1.0 - 2 * inset).clamp(0.2, 1.0);
+
+    Widget content;
+    if (layer.isImage) {
+      final path = layer.sourcePath;
+      content = File(path).existsSync()
+          ? Image.file(File(path), fit: BoxFit.cover)
+          : const ColoredBox(
+              color: Color(0xFF222222),
+              child: Center(
+                child: Icon(Icons.image_rounded, color: Colors.white70),
+              ),
+            );
+    } else if (controller != null && controller.value.isInitialized) {
+      content = FittedBox(
+        fit: BoxFit.cover,
+        child: SizedBox(
+          width: controller.value.size.width,
+          height: controller.value.size.height,
+          child: VideoPlayer(controller),
+        ),
+      );
+    } else {
+      final thumb = layer.thumbnailPath;
+      content = thumb != null && File(thumb).existsSync()
+          ? Image.file(File(thumb), fit: BoxFit.cover)
+          : const ColoredBox(
+              color: Color(0xFF222222),
+              child: Center(
+                child: Icon(
+                  Icons.picture_in_picture_alt_rounded,
+                  color: Colors.white70,
+                ),
+              ),
+            );
+    }
+
+    if (inset > 0.001) {
+      content = Transform.scale(scale: scale, child: content);
+    }
+    return content;
+  }
+
   @override
   Widget build(BuildContext context) {
     final home = context.editorHomeTheme;
@@ -2451,11 +2860,11 @@ class _TransformablePipLayerState extends State<_TransformablePipLayer> {
     final width = layout.width;
     final height = layout.height;
     final controller = _controller;
-    final thumb = layer.thumbnailPath;
 
     return Align(
       alignment: Alignment(layer.x.clamp(-1.0, 1.0), layer.y.clamp(-1.0, 1.0)),
       child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
         onPanStart: (details) {
           widget.onTap();
@@ -2478,47 +2887,44 @@ class _TransformablePipLayerState extends State<_TransformablePipLayer> {
           final next = _dragLayer;
           if (next != null) widget.onUpdateLayer(next);
         },
-        child: Container(
-          width: width,
-          height: height,
-          decoration: BoxDecoration(
-            color: Colors.black,
-            borderRadius: BorderRadius.circular(6),
-            border: Border.all(
-              color: widget.isSelected
-                  ? home.linkTextColor
-                  : Colors.white70,
-              width: widget.isSelected ? 2.5 : 1.5,
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.35),
-                blurRadius: 8,
-                offset: const Offset(0, 2),
-              ),
-            ],
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: controller != null && controller.value.isInitialized
-              ? FittedBox(
-                  fit: BoxFit.cover,
-                  child: SizedBox(
-                    width: controller.value.size.width,
-                    height: controller.value.size.height,
-                    child: VideoPlayer(controller),
-                  ),
-                )
-              : thumb != null && File(thumb).existsSync()
-                  ? Image.file(File(thumb), fit: BoxFit.cover)
-                  : const ColoredBox(
-                      color: Color(0xFF222222),
-                      child: Center(
-                        child: Icon(
-                          Icons.picture_in_picture_alt_rounded,
-                          color: Colors.white70,
-                        ),
+        child: Transform.rotate(
+          angle: layer.rotation * math.pi / 180,
+          child: Opacity(
+            opacity: layer.opacity.clamp(0.0, 1.0),
+            child: Container(
+              width: width,
+              height: height,
+              decoration: BoxDecoration(
+                color: Colors.black,
+                borderRadius: layer.mask == PipMask.circle
+                    ? null
+                    : BorderRadius.circular(
+                        layer.mask == PipMask.rounded ? 16 : 6,
                       ),
-                    ),
+                shape: layer.mask == PipMask.circle
+                    ? BoxShape.circle
+                    : BoxShape.rectangle,
+                border: Border.all(
+                  color: widget.isSelected
+                      ? home.linkTextColor
+                      : Colors.white70,
+                  width: widget.isSelected ? 2.5 : 1.5,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.35),
+                    blurRadius: 8,
+                    offset: const Offset(0, 2),
+                  ),
+                ],
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: _maskClip(
+                layer: layer,
+                child: _mediaChild(layer, controller),
+              ),
+            ),
+          ),
         ),
       ),
     );

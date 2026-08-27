@@ -47,7 +47,10 @@ class ImageUploadService {
     required String storagePath,
     BuildContext? context,
   }) async {
-    final permission = await _permissions.requestGalleryPermission();
+    final permission = await _permissions.prepareSystemMediaPicker(
+      includeVideo: false,
+      includePhoto: true,
+    );
     switch (permission) {
       case Failure(:final message, :final code):
         if (code == 'PERMISSION_PERMANENTLY_DENIED' &&

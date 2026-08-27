@@ -39,6 +39,30 @@ class PermissionService {
     return _requestGalleryAccess(includeVideo: true, includePhoto: false);
   }
 
+  /// Soft-prepares access for [ImagePicker] / system Photo Picker.
+  ///
+  /// On **Android 13+** the system picker works even when READ_MEDIA_* is
+  /// denied — so this always returns [Success] `(true)` after optionally
+  /// prompting (so Album browse can still gain access when the user accepts).
+  ///
+  /// On **iOS**, Photos permission is still required for the gallery picker.
+  Future<Result<bool>> prepareSystemMediaPicker({
+    required bool includeVideo,
+    bool includePhoto = true,
+  }) async {
+    if (kIsWeb) {
+      return const Success(true);
+    }
+    final result = await _requestGalleryAccess(
+      includeVideo: includeVideo,
+      includePhoto: includePhoto,
+    );
+    if (Platform.isAndroid) {
+      return const Success(true);
+    }
+    return result;
+  }
+
   /// Requests gallery access for the Album picker ([AlbumMediaFilter]).
   Future<Result<bool>> requestAlbumGalleryPermission({
     required bool includeVideo,
@@ -144,9 +168,15 @@ class PermissionService {
       if (_isGrantedOrLimited(statuses)) {
         return const Success(true);
       }
-      if (statuses.values.any(
+      // Only "permanently denied" when nothing is usable AND at least one
+      // permission is locked — partial grants must not block album browse.
+      final anyPermanent = statuses.values.any(
         (status) => status.isPermanentlyDenied || status.isRestricted,
-      )) {
+      );
+      final anyUsable = statuses.values.any(
+        (status) => status.isGranted || status.isLimited,
+      );
+      if (anyPermanent && !anyUsable) {
         return const Failure(
           message:
               'Permission was permanently denied. Enable it in Settings.',
@@ -163,7 +193,11 @@ class PermissionService {
   }
 
   /// Full grant, or Android 14 / iOS limited ("selected items") access.
+  ///
+  /// For visual media, any granted/limited status is enough to proceed —
+  /// PhotoManager still enforces what the OS actually exposes.
   bool _isGrantedOrLimited(Map<Permission, PermissionStatus> statuses) {
+    if (statuses.isEmpty) return false;
     return statuses.values.any(
       (status) => status.isGranted || status.isLimited,
     );

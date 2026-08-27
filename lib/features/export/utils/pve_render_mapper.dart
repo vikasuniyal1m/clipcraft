@@ -11,6 +11,7 @@ import '../../projects/models/editor_project.dart';
 import '../../projects/models/sticker_layer.dart';
 import '../../projects/models/text_layer.dart';
 import '../../projects/models/video_clip.dart';
+import '../../editor/utils/speed_curve.dart';
 import '../models/export_settings.dart';
 import 'clip_crop_export_mapper.dart';
 import 'pip_export_mapper.dart';
@@ -147,6 +148,7 @@ pve.ExportTransform buildPveExportTransform({
     width: outputWidth,
     height: outputHeight,
     rotateTurns: pveRotateTurnsFromDegrees(spec.rotationDegrees),
+    flipX: spec.flipHorizontal,
     scaleX: spec.zoom,
     scaleY: spec.zoom,
     x: (spec.offsetX * outputWidth * 0.12).round(),
@@ -154,7 +156,7 @@ pve.ExportTransform buildPveExportTransform({
   );
 }
 
-/// Stickers + text (+ emoji glyphs) in [EditorProject.resolvedOverlayStack] order.
+/// Stickers + text (+ emoji) + image PIPs in [EditorProject.resolvedOverlayStack] order.
 Future<List<pve.ImageLayer>> mapOverlayImageLayers({
   required EditorProject project,
   required int outputWidth,
@@ -166,6 +168,9 @@ Future<List<pve.ImageLayer>> mapOverlayImageLayers({
   final textsById = {
     for (final layer in project.textLayers) layer.id: layer,
   };
+  final pipsById = {
+    for (final layer in project.pipLayers) layer.id: layer,
+  };
 
   final orderedIds = <String>[
     ...project.resolvedOverlayStack,
@@ -175,6 +180,11 @@ Future<List<pve.ImageLayer>> mapOverlayImageLayers({
   }
   for (final layer in project.textLayers) {
     if (!orderedIds.contains(layer.id)) orderedIds.add(layer.id);
+  }
+  for (final layer in project.pipLayers) {
+    if (layer.isImage && !orderedIds.contains(layer.id)) {
+      orderedIds.add(layer.id);
+    }
   }
 
   final result = <pve.ImageLayer>[];
@@ -197,6 +207,16 @@ Future<List<pve.ImageLayer>> mapOverlayImageLayers({
         outputHeight: outputHeight,
         canvasWidth: project.canvas.width,
         canvasHeight: project.canvas.height,
+      );
+      if (mapped != null) result.add(mapped);
+      continue;
+    }
+    final pip = pipsById[id];
+    if (pip != null && pip.isImage) {
+      final mapped = mapPipLayerToImageLayer(
+        layer: pip,
+        outputWidth: outputWidth,
+        outputHeight: outputHeight,
       );
       if (mapped != null) result.add(mapped);
     }
@@ -623,12 +643,14 @@ pve.VideoSegment _mapSegment({
     }
   }
 
+  final avgSpeed = videoClipAverageSpeed(clip);
   return pve.VideoSegment(
     video: pve.EditorVideo.file(File(clip.sourcePath)),
     startTime: Duration(milliseconds: clip.trimStartMs),
     endTime: Duration(milliseconds: clip.effectiveTrimEndMs),
     volume: originalVolume,
-    playbackSpeed: (clip.speed - 1.0).abs() < 0.01 ? null : clip.speed,
+    playbackSpeed: (avgSpeed - 1.0).abs() < 0.01 ? null : avgSpeed,
+    reverseVideo: clip.reversed,
     transition: transition,
     transform: mapClipCropToSegmentTransform(
       clip: clip,

@@ -114,15 +114,15 @@ class EditorPreviewPlayButton extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final playback = ref.watch(editorPlaybackProvider);
+    final playActive = playback.isReady || playback.isPlaying;
 
     return Material(
       color: Colors.white.withValues(alpha: 0.28),
       shape: const CircleBorder(),
       child: InkWell(
         customBorder: const CircleBorder(),
-        onTap: playback.isReady
-            ? () => ref.read(editorPlaybackProvider.notifier).togglePlayPause()
-            : null,
+        onTap: () =>
+            ref.read(editorPlaybackProvider.notifier).togglePlayPause(),
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Icon(
@@ -130,9 +130,9 @@ class EditorPreviewPlayButton extends ConsumerWidget {
                 ? Icons.pause_rounded
                 : Icons.play_arrow_rounded,
             size: 40,
-            color: playback.isReady
+            color: playActive
                 ? Colors.white
-                : Colors.white.withValues(alpha: 0.4),
+                : Colors.white.withValues(alpha: 0.55),
           ),
         ),
       ),

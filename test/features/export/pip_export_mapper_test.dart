@@ -178,5 +178,54 @@ void main() {
       expect(restored.knownOverlayIds, contains('pip1'));
       expect(restored.resolvedOverlayStack, contains('pip1'));
     });
+    test('PipLayer JSON round-trips image/rotate/opacity/mask/crop', () {
+      const layer = PipLayer(
+        id: 'pip1',
+        sourcePath: r'D:\tmp\photo.png',
+        sourceDurationMs: 3000,
+        durationMs: 3000,
+        isImage: true,
+        rotation: 45,
+        opacity: 0.7,
+        mask: PipMask.circle,
+        cropInset: 0.15,
+      );
+      final restored = PipLayer.fromJson(layer.toJson());
+      expect(restored.isImage, isTrue);
+      expect(restored.rotation, 45);
+      expect(restored.opacity, 0.7);
+      expect(restored.mask, PipMask.circle);
+      expect(restored.cropInset, closeTo(0.15, 0.001));
+    });
+
+    test('projectUsesPipComposition ignores image-only PIP', () {
+      final withImage = EditorProject(
+        id: 'p0',
+        name: 'Img',
+        canvas: const ProjectCanvas(
+          preset: CanvasPreset.fit,
+          width: 1080,
+          height: 1920,
+        ),
+        createdAt: DateTime.utc(2026, 1, 1),
+        updatedAt: DateTime.utc(2026, 1, 1),
+        videoClips: const [
+          VideoClip(
+            id: 'c1',
+            sourcePath: r'D:\tmp\a.mp4',
+            sourceDurationMs: 3000,
+          ),
+        ],
+        pipLayers: const [
+          PipLayer(
+            id: 'pip1',
+            sourcePath: r'D:\tmp\a.png',
+            sourceDurationMs: 3000,
+            isImage: true,
+          ),
+        ],
+      );
+      expect(projectUsesPipComposition(withImage), isFalse);
+    });
   });
 }

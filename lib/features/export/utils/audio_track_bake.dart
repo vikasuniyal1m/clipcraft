@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 
 import '../../projects/models/audio_track.dart';
 import '../../projects/models/video_clip.dart';
+import '../../editor/utils/speed_curve.dart';
 import 'audio_fx.dart';
 import 'clip_speed_export.dart';
 
@@ -144,10 +145,11 @@ Future<bool> bakeOriginalClipAudio({
   final durSec = (clip.trimmedSourceDurationMs / 1000).toStringAsFixed(3);
   if (clip.trimmedSourceDurationMs <= 0) return false;
 
-  final speed = clip.speed <= 0 ? 1.0 : clip.speed;
+  final speed = videoClipAverageSpeed(clip);
   final parts = <String>[
     kDenoiseAudioFilter,
-    if ((speed - 1.0).abs() > 0.01) buildAtempoChain(speed.clamp(0.5, 2.0)),
+    if (clip.reversed) 'areverse',
+    if ((speed - 1.0).abs() > 0.01) buildAtempoChain(speed),
   ];
 
   final command = [

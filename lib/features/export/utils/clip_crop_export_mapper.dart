@@ -11,6 +11,7 @@ class ClipCropExportSpec {
     required this.offsetY,
     required this.aspectRatio,
     required this.rotationDegrees,
+    this.flipHorizontal = false,
   });
 
   final double zoom;
@@ -18,13 +19,15 @@ class ClipCropExportSpec {
   final double offsetY;
   final double? aspectRatio;
   final int rotationDegrees;
+  final bool flipHorizontal;
 
   bool get isIdentity =>
       (zoom - 1.0).abs() < 0.01 &&
       offsetX.abs() < 0.001 &&
       offsetY.abs() < 0.001 &&
       aspectRatio == null &&
-      rotationDegrees % 360 == 0;
+      rotationDegrees % 360 == 0 &&
+      !flipHorizontal;
 }
 
 /// Whether [clip] has any non-default crop or rotation.
@@ -39,6 +42,7 @@ ClipCropExportSpec clipCropExportSpec(VideoClip clip) {
     offsetY: clip.cropOffsetY,
     aspectRatio: _aspectRatioFromKey(clip.cropAspectKey),
     rotationDegrees: clip.rotation,
+    flipHorizontal: clip.flipHorizontal,
   );
 }
 
@@ -46,6 +50,7 @@ ClipCropExportSpec clipCropExportSpec(VideoClip clip) {
 ClipCropExportSpec cropDraftExportSpec(
   CropDraft draft, {
   int baseRotationDegrees = 0,
+  bool flipHorizontal = false,
 }) {
   return ClipCropExportSpec(
     zoom: draft.previewZoom,
@@ -53,6 +58,7 @@ ClipCropExportSpec cropDraftExportSpec(
     offsetY: draft.offsetY,
     aspectRatio: draft.aspect.aspectRatio,
     rotationDegrees: baseRotationDegrees + draft.rotationDegrees,
+    flipHorizontal: flipHorizontal,
   );
 }
 
@@ -69,6 +75,10 @@ String ffmpegClipCropFilterChain(ClipCropExportSpec spec) {
   if (spec.isIdentity) return '';
 
   final parts = <String>[];
+
+  if (spec.flipHorizontal) {
+    parts.add('hflip');
+  }
 
   final turns = ((spec.rotationDegrees % 360) + 360) % 360 ~/ 90;
   if (turns == 1) {

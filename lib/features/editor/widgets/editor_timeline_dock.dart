@@ -38,6 +38,7 @@ class EditorTimelineDock extends ConsumerStatefulWidget {
     this.textTrimMode = false,
     this.stickerTrimMode = true,
     this.onSelectOriginalAudio,
+    this.onVideoClipTap,
   });
 
   final String projectId;
@@ -62,6 +63,9 @@ class EditorTimelineDock extends ConsumerStatefulWidget {
 
   /// Called when the original video soundtrack clip is tapped.
   final VoidCallback? onSelectOriginalAudio;
+
+  /// Called when a video filmstrip clip is tapped (opens clip actions).
+  final ValueChanged<int>? onVideoClipTap;
 
   @override
   ConsumerState<EditorTimelineDock> createState() => _EditorTimelineDockState();
@@ -158,6 +162,16 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
 
   @override
   void dispose() {
+    if (_userScrolling) {
+      _userScrolling = false;
+      try {
+        unawaited(ref.read(editorPlaybackProvider.notifier).endScrub());
+      } catch (_) {
+        try {
+          ref.read(editorPlaybackProvider.notifier).forceClearScrub();
+        } catch (_) {}
+      }
+    }
     _scroll.removeListener(_onScroll);
     _scroll.dispose();
     super.dispose();
@@ -290,7 +304,7 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
         ),
       ),
     );
-    final trimMode = isSelected;
+    final trimMode = widget.audioTrimMode && isSelected;
     return Positioned(
       left: geometry.leftPx,
       top: 4,
@@ -426,10 +440,11 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
           timelineStartMs: trim.timelineStartMs,
         );
     if (!mounted) return;
+    setState(() {
+      _audioTrimOverrides.remove(trackId);
+    });
     if (!ok) {
-      setState(() {
-        _audioTrimOverrides.remove(trackId);
-      });
+      // Override cleared so the lane snaps back to the last saved trim.
     }
   }
 
@@ -1241,6 +1256,7 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
                                                   projectId: widget.projectId,
                                                   clips: clips,
                                                   showMuteBadge: originalMuted,
+                                                  onClipTap: widget.onVideoClipTap,
                                                 ),
                                               ),
                                             ),
@@ -2306,11 +2322,13 @@ class _FilmstripTrack extends ConsumerWidget {
     required this.projectId,
     required this.clips,
     required this.showMuteBadge,
+    this.onClipTap,
   });
 
   final String projectId;
   final List<VideoClip> clips;
   final bool showMuteBadge;
+  final ValueChanged<int>? onClipTap;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -2342,6 +2360,7 @@ class _FilmstripTrack extends ConsumerWidget {
                       .read(selectedOriginalAudioProvider(projectId).notifier)
                       .state = false;
                   ref.read(audioLanesExpandedProvider.notifier).state = false;
+                  onClipTap?.call(index);
                 },
                 child: AnimatedContainer(
                   duration: const Duration(milliseconds: 160),
@@ -2400,6 +2419,16 @@ class _FilmstripTrack extends ConsumerWidget {
                                 color: Colors.white,
                               ),
                             ),
+                          ),
+                        ),
+                      if (clip.reversed)
+                        const Positioned(
+                          left: 4,
+                          bottom: 4,
+                          child: Icon(
+                            Icons.replay_rounded,
+                            size: 14,
+                            color: Colors.white,
                           ),
                         ),
                     ],

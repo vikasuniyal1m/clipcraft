@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/api/api_result.dart';
 import '../../projects/models/editor_project.dart';
+import '../../projects/models/audio_track.dart';
 import '../../projects/models/clip_filter_state.dart';
 import '../../projects/models/sticker_layer.dart';
 import '../../projects/models/text_layer.dart';
@@ -140,3 +141,52 @@ final draftClipFilterProvider = StateProvider<ClipFilterState?>((ref) => null);
 /// Live per-clip tint while the Adjust tab tint slider is moving.
 @Deprecated('Use draftClipFilterProvider')
 final draftClipTintProvider = StateProvider<double?>((ref) => null);
+
+/// Non-persisted mix levels while volume sliders are dragging.
+class LiveMixDraft {
+  const LiveMixDraft({
+    this.originalVolume,
+    this.originalMuted,
+    this.trackVolumes = const {},
+  });
+
+  final double? originalVolume;
+  final bool? originalMuted;
+  final Map<String, double> trackVolumes;
+
+  LiveMixDraft copyWith({
+    double? originalVolume,
+    bool? originalMuted,
+    Map<String, double>? trackVolumes,
+  }) {
+    return LiveMixDraft(
+      originalVolume: originalVolume ?? this.originalVolume,
+      originalMuted: originalMuted ?? this.originalMuted,
+      trackVolumes: trackVolumes ?? this.trackVolumes,
+    );
+  }
+
+  LiveMixDraft withTrackVolume(String trackId, double volume) {
+    return copyWith(trackVolumes: {...trackVolumes, trackId: volume});
+  }
+}
+
+/// Live original / track gain while mix sliders move (cleared on panel close).
+final liveMixDraftProvider = StateProvider<LiveMixDraft?>((ref) => null);
+
+/// Effective original soundtrack gain for preview playback.
+double resolveOriginalPlaybackVolume(
+  EditorProject project,
+  LiveMixDraft? draft,
+) {
+  final muted = draft?.originalMuted ?? project.originalAudioMuted;
+  if (muted) return 0;
+  final vol = draft?.originalVolume ?? project.originalAudioVolume;
+  return vol.clamp(0.0, 1.0);
+}
+
+/// Effective track gain for preview playback.
+double resolveTrackPlaybackVolume(AudioTrack track, LiveMixDraft? draft) {
+  final vol = draft?.trackVolumes[track.id] ?? track.volume;
+  return vol.clamp(0.0, 1.0);
+}

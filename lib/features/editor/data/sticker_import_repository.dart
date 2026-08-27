@@ -24,7 +24,10 @@ class StickerImportRepository implements IStickerImportRepository {
 
   @override
   Future<Result<sticker_model.Sticker>> importStickerFromGallery() async {
-    final permission = await _permissions.requestGalleryPermission();
+    final permission = await _permissions.prepareSystemMediaPicker(
+      includeVideo: false,
+      includePhoto: true,
+    );
     switch (permission) {
       case Failure(:final message, :final code):
         return Failure(message: message, code: code);

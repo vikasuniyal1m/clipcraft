@@ -41,7 +41,10 @@ class MediaImportRepository implements IMediaImportRepository {
     required String projectId,
     required List<VideoClip> existingClips,
   }) async {
-    final permission = await _permissions.requestGalleryVideoPermission();
+    final permission = await _permissions.prepareSystemMediaPicker(
+      includeVideo: true,
+      includePhoto: false,
+    );
     switch (permission) {
       case Failure(:final message, :final code):
         return Failure(message: message, code: code);
@@ -123,7 +126,7 @@ class MediaImportRepository implements IMediaImportRepository {
             .reduce((a, b) => a > b ? a : b);
       }
       final mediaDir = await _mediaDirectory(projectId);
-      return _importSingleFile(
+      return await _importSingleFile(
         picked: XFile(sourcePath, name: displayName),
         projectId: projectId,
         mediaDir: mediaDir,

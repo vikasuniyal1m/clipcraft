@@ -96,7 +96,15 @@ class _EditorMusicPlaybackBinderState
     for (var i = 0; i < a.audioTracks.length; i++) {
       final x = a.audioTracks[i];
       final y = widget.project.audioTracks[i];
-      if (x.id != y.id || x.sourcePath != y.sourcePath) return true;
+      if (x.id != y.id ||
+          x.sourcePath != y.sourcePath ||
+          x.trimStartMs != y.trimStartMs ||
+          x.effectiveTrimEndMs != y.effectiveTrimEndMs ||
+          x.timelineStartMs != y.timelineStartMs ||
+          x.speed != y.speed ||
+          x.loop != y.loop) {
+        return true;
+      }
     }
     return false;
   }
@@ -239,6 +247,8 @@ class _EditorMusicPlaybackBinderState
     }
     slot.loadedKey = key;
     slot.lastSeekMs = 0;
+    // just_audio resets gain on source replace — force volume re-apply.
+    slot.lastVolume = -1;
   }
 
   int _expectedLocalMs(AudioTrack track, int timelineMs) {
@@ -264,7 +274,11 @@ class _EditorMusicPlaybackBinderState
       windows: duckWindows,
       timelineMs: timelineMs,
     );
-    final span = audioTimelineSpanMs(track, videoEndMs: videoEnd);
+    final draft = ref.read(liveMixDraftProvider);
+    final mixTrack = draft?.trackVolumes.containsKey(track.id) == true
+        ? track.copyWith(volume: resolveTrackPlaybackVolume(track, draft))
+        : track;
+    final span = audioTimelineSpanMs(mixTrack, videoEndMs: videoEnd);
     final start = track.timelineStartMs;
     final inRange = timelineMs >= start && timelineMs < start + span;
     final wantPlay = playback.isPlaying && !playback.isScrubbing && inRange;
@@ -311,15 +325,16 @@ class _EditorMusicPlaybackBinderState
     } catch (_) {}
 
     final targetVol = audioPlaybackVolumeAtTimeline(
-      track: track,
+      track: mixTrack,
       timelineMs: timelineMs,
       videoEndMs: videoEnd,
       duckUnderVoiceover: duck,
     );
-    if ((slot.lastVolume - targetVol).abs() >= 0.02) {
+    final clampedVol = targetVol.clamp(0.0, 1.0);
+    if (slot.lastVolume < 0 || (slot.lastVolume - clampedVol).abs() >= 0.01) {
       try {
-        await slot.player.setVolume(targetVol.clamp(0.0, 1.0));
-        slot.lastVolume = targetVol;
+        await slot.player.setVolume(clampedVol);
+        slot.lastVolume = clampedVol;
       } catch (_) {}
     }
 
@@ -365,6 +380,9 @@ class _EditorMusicPlaybackBinderState
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<LiveMixDraft?>(liveMixDraftProvider, (previous, next) {
+      unawaited(_syncAll());
+    });
     ref.listen<EditorPlaybackState>(editorPlaybackProvider, (prev, next) {
       final playChanged = prev?.isPlaying != next.isPlaying;
       final scrubChanged = prev?.isScrubbing != next.isScrubbing;

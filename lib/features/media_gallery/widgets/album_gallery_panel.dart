@@ -5,9 +5,10 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:path/path.dart' as p;
 import 'package:photo_manager/photo_manager.dart';
 
-import '../../../core/api/api_result.dart';
 import '../../../core/providers/core_providers.dart';
 import '../../../core/services/permission_service.dart';
 import '../../../core/theme/editor_home_theme.dart';
@@ -22,17 +23,22 @@ class AlbumGalleryPanel extends ConsumerStatefulWidget {
     required this.filter,
     required this.onVideoSelected,
     required this.onPhotoSelected,
+    this.onSystemVideoPicked,
   });
 
   final AlbumMediaFilter filter;
   final ValueChanged<AssetEntity> onVideoSelected;
   final ValueChanged<AssetEntity> onPhotoSelected;
 
+  /// Fallback when full album access is denied — system Photo Picker path.
+  final void Function(String path, String displayName)? onSystemVideoPicked;
+
   @override
   ConsumerState<AlbumGalleryPanel> createState() => _AlbumGalleryPanelState();
 }
 
-class _AlbumGalleryPanelState extends ConsumerState<AlbumGalleryPanel> {
+class _AlbumGalleryPanelState extends ConsumerState<AlbumGalleryPanel>
+    with WidgetsBindingObserver {
   static const _pageSize = 80;
 
   List<AssetEntity> _assets = [];
@@ -43,11 +49,13 @@ class _AlbumGalleryPanelState extends ConsumerState<AlbumGalleryPanel> {
   bool _limitedAccess = false;
   String? _error;
   bool _permanentlyDenied = false;
+  bool _pickingSystem = false;
   Timer? _reloadDebounce;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     PhotoManager.addChangeCallback(_onLibraryChanged);
     unawaited(PhotoManager.startChangeNotify());
     unawaited(_loadAssets());
@@ -56,9 +64,18 @@ class _AlbumGalleryPanelState extends ConsumerState<AlbumGalleryPanel> {
   @override
   void dispose() {
     _reloadDebounce?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
     PhotoManager.removeChangeCallback(_onLibraryChanged);
     unawaited(PhotoManager.stopChangeNotify());
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // User often toggles Photos/Videos in Settings, then returns.
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_loadAssets(showSpinner: _error != null || _assets.isEmpty));
+    }
   }
 
   @override
@@ -76,25 +93,15 @@ class _AlbumGalleryPanelState extends ConsumerState<AlbumGalleryPanel> {
     });
   }
 
-  /// No size / duration / date caps — fetch every image and video the OS allows.
+  /// Soft gallery filter — avoid exotic constraints that crash some OEM MediaStores.
   FilterOptionGroup get _mediaFilter {
-    const unconstrainedVideo = FilterOption(
-      sizeConstraint: SizeConstraint(ignoreSize: true),
-      durationConstraint: DurationConstraint(
-        min: Duration.zero,
-        max: Duration(days: 365 * 20),
-        allowNullable: true,
-      ),
-    );
     return FilterOptionGroup(
       imageOption: const FilterOption(
         sizeConstraint: SizeConstraint(ignoreSize: true),
       ),
-      videoOption: unconstrainedVideo,
-      createTimeCond: DateTimeCond(
-        min: DateTime.fromMillisecondsSinceEpoch(0),
-        max: DateTime.now().add(const Duration(days: 1)),
-        ignore: true,
+      videoOption: const FilterOption(
+        sizeConstraint: SizeConstraint(ignoreSize: true),
+        durationConstraint: DurationConstraint(allowNullable: true),
       ),
       orders: const [
         OrderOption(type: OrderOptionType.createDate, asc: false),
@@ -106,27 +113,15 @@ class _AlbumGalleryPanelState extends ConsumerState<AlbumGalleryPanel> {
     final includeVideo = widget.filter != AlbumMediaFilter.photo;
     final includePhoto = widget.filter != AlbumMediaFilter.video;
 
-    final result = await ref
-        .read(permissionServiceProvider)
-        .requestAlbumGalleryPermission(
-          includeVideo: includeVideo,
-          includePhoto: includePhoto,
-        );
-
-    switch (result) {
-      case Failure(:final message, :final code):
-        _permanentlyDenied = code == 'PERMISSION_PERMANENTLY_DENIED';
-        _error = message;
-        _limitedAccess = false;
-        return false;
-      case Success(:final data) when !data:
-        _permanentlyDenied = false;
-        _limitedAccess = false;
-        _error = 'Gallery permission is required to browse your album.';
-        return false;
-      case Success():
-        break;
-    }
+    // Soft OS prompt via permission_handler. Do NOT hard-fail here —
+    // Settings can show Allow while this plugin still reports denied, and
+    // PhotoManager is what actually unlocks the MediaStore.
+    try {
+      await ref.read(permissionServiceProvider).requestAlbumGalleryPermission(
+            includeVideo: includeVideo,
+            includePhoto: includePhoto,
+          );
+    } catch (_) {}
 
     final photoState = await PhotoManager.requestPermissionExtend(
       requestOption: PermissionRequestOption(
@@ -137,19 +132,21 @@ class _AlbumGalleryPanelState extends ConsumerState<AlbumGalleryPanel> {
       ),
     );
 
-    // isAuth is full access only. Android 14 / iOS "Select photos" is
-    // limited — that still lets PhotoManager list the chosen items.
-    if (!photoState.hasAccess) {
-      _permanentlyDenied = photoState == PermissionState.restricted;
-      _limitedAccess = false;
-      _error = 'Gallery permission is required to browse your album.';
-      return false;
+    // isAuth = full access. hasAccess also covers Android 14 / iOS limited.
+    if (photoState.hasAccess) {
+      _limitedAccess = photoState.isLimited;
+      _error = null;
+      _permanentlyDenied = false;
+      return true;
     }
 
-    _limitedAccess = photoState.isLimited;
-    _error = null;
-    _permanentlyDenied = false;
-    return true;
+    _limitedAccess = false;
+    _permanentlyDenied = photoState == PermissionState.restricted ||
+        photoState == PermissionState.denied;
+    _error = _permanentlyDenied
+        ? 'Gallery access is turned off. Open Settings to allow it, or pick videos below.'
+        : 'Gallery permission is needed to browse your album. You can still pick videos below.';
+    return false;
   }
 
   Future<void> _loadAssets({bool showSpinner = true}) async {
@@ -182,47 +179,82 @@ class _AlbumGalleryPanelState extends ConsumerState<AlbumGalleryPanel> {
     }
 
     try {
-      final paths = await PhotoManager.getAssetPathList(
-        type: _requestType,
-        onlyAll: true,
-        filterOption: _mediaFilter,
-      );
-      if (paths.isEmpty) {
-        if (mounted) {
-          setState(() {
-            _album = null;
-            _assets = [];
-            _hasMore = false;
-            _loading = false;
-          });
-        }
+      // Stale MediaStore cache after toggling permission in Settings.
+      try {
+        await PhotoManager.clearFileCache();
+      } catch (_) {}
+
+      final page = await _fetchFirstPage();
+      if (!mounted) return;
+
+      if (page.assets.isEmpty && _limitedAccess) {
+        setState(() {
+          _album = page.album;
+          _assets = const [];
+          _hasMore = false;
+          _loading = false;
+          _error = null;
+        });
         return;
       }
 
-      final album = paths.firstWhere(
-        (path) => path.isAll,
-        orElse: () => paths.first,
-      );
-      final page = await album.getAssetListPaged(page: 0, size: _pageSize);
-      if (mounted) {
-        setState(() {
-          _album = album;
-          _assets = page;
-          _hasMore = page.length >= _pageSize;
-          _loading = false;
-        });
-      }
-    } catch (_) {
-      if (mounted) {
-        setState(() {
-          _loading = false;
-          _album = null;
-          _assets = [];
-          _hasMore = false;
-          _error = 'Could not load gallery.';
-        });
-      }
+      setState(() {
+        _album = page.album;
+        _assets = page.assets;
+        _hasMore = page.assets.length >= _pageSize;
+        _loading = false;
+        _error = null;
+        _permanentlyDenied = false;
+      });
+    } catch (error, stack) {
+      debugPrint('AlbumGalleryPanel load failed: $error\n$stack');
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _album = null;
+        _assets = [];
+        _hasMore = false;
+        // Keep system-picker fallback available; retry after Settings return.
+        _error =
+            'Could not load gallery. Tap Allow / Retry, or Pick videos below.';
+        _permanentlyDenied = false;
+      });
     }
+  }
+
+  Future<({AssetPathEntity? album, List<AssetEntity> assets})>
+      _fetchFirstPage() async {
+    // Prefer filtered "All" album; fall back to unfiltered list on OEM quirks.
+    var paths = await PhotoManager.getAssetPathList(
+      type: _requestType,
+      onlyAll: true,
+      filterOption: _mediaFilter,
+    );
+    if (paths.isEmpty) {
+      paths = await PhotoManager.getAssetPathList(
+        type: _requestType,
+        onlyAll: false,
+        hasAll: true,
+        filterOption: _mediaFilter,
+      );
+    }
+    if (paths.isEmpty) {
+      paths = await PhotoManager.getAssetPathList(
+        type: _requestType,
+        onlyAll: false,
+        hasAll: true,
+      );
+    }
+    if (paths.isEmpty) {
+      return (album: null, assets: const <AssetEntity>[]);
+    }
+
+    final album = paths.firstWhere(
+      (path) => path.isAll,
+      orElse: () => paths.first,
+    );
+    final assets = await album.getAssetListPaged(page: 0, size: _pageSize);
+    return (album: album, assets: assets);
   }
 
   Future<void> _loadMore() async {
@@ -262,6 +294,46 @@ class _AlbumGalleryPanelState extends ConsumerState<AlbumGalleryPanel> {
     await const PermissionService().openAppSettingsPage();
   }
 
+  Future<void> _pickViaSystemPicker() async {
+    final onPicked = widget.onSystemVideoPicked;
+    if (onPicked == null || _pickingSystem) return;
+    setState(() => _pickingSystem = true);
+    try {
+      await ref.read(permissionServiceProvider).prepareSystemMediaPicker(
+            includeVideo: true,
+            includePhoto: widget.filter != AlbumMediaFilter.video,
+          );
+      final picker = ImagePicker();
+      final files = await picker.pickMultipleMedia(requestFullMetadata: false);
+      if (!mounted) return;
+      final videos = files.where(_isVideoXFile).toList();
+      if (videos.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Please select at least one video.')),
+        );
+        return;
+      }
+      final first = videos.first;
+      onPicked(first.path, first.name);
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Could not open the system media picker.'),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _pickingSystem = false);
+    }
+  }
+
+  bool _isVideoXFile(XFile file) {
+    final mime = file.mimeType?.toLowerCase();
+    if (mime != null && mime.startsWith('video/')) return true;
+    const exts = {'.mp4', '.mov', '.m4v', '.avi', '.mkv', '.webm', '.3gp'};
+    return exts.contains(p.extension(file.path).toLowerCase());
+  }
+
   Future<void> _manageLimitedSelection() async {
     await PhotoManager.presentLimited(type: _requestType);
     if (mounted) await _loadAssets(showSpinner: false);
@@ -299,8 +371,12 @@ class _AlbumGalleryPanelState extends ConsumerState<AlbumGalleryPanel> {
       return _PermissionPrompt(
         message: _error!,
         permanentlyDenied: _permanentlyDenied,
+        picking: _pickingSystem,
+        showSystemPicker: widget.onSystemVideoPicked != null &&
+            widget.filter != AlbumMediaFilter.photo,
         onRetry: () => unawaited(_loadAssets()),
         onOpenSettings: () => unawaited(_openSettings()),
+        onPickFiles: () => unawaited(_pickViaSystemPicker()),
       );
     }
     if (_assets.isEmpty) {
@@ -435,14 +511,20 @@ class _PermissionPrompt extends StatelessWidget {
   const _PermissionPrompt({
     required this.message,
     required this.permanentlyDenied,
+    required this.picking,
+    required this.showSystemPicker,
     required this.onRetry,
     required this.onOpenSettings,
+    required this.onPickFiles,
   });
 
   final String message;
   final bool permanentlyDenied;
+  final bool picking;
+  final bool showSystemPicker;
   final VoidCallback onRetry;
   final VoidCallback onOpenSettings;
+  final VoidCallback onPickFiles;
 
   @override
   Widget build(BuildContext context) {
@@ -467,7 +549,24 @@ class _PermissionPrompt extends StatelessWidget {
                 color: home.brandTextColor,
               ),
             ),
+            const SizedBox(height: 8),
+            Text(
+              showSystemPicker
+                  ? 'You can still pick videos with the system picker — full album browse needs gallery access.'
+                  : 'Allow gallery access in Settings, then return here.',
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: home.actionLabelColor.withValues(alpha: 0.75),
+              ),
+            ),
             const SizedBox(height: 20),
+            if (showSystemPicker) ...[
+              CustomButton(
+                label: picking ? 'Opening…' : 'Pick videos',
+                onPressed: picking ? null : onPickFiles,
+              ),
+              const SizedBox(height: 10),
+            ],
             CustomButton(
               label:
                   permanentlyDenied ? 'Open Settings' : 'Allow gallery access',

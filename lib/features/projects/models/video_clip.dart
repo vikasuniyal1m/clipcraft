@@ -1,5 +1,6 @@
 // A single video clip on the editor timeline (local sandbox file).
 
+import 'dart:io';
 import 'dart:math';
 
 import 'clip_filter_state.dart';
@@ -16,7 +17,12 @@ class VideoClip {
     this.trimEndMs,
     this.timelineStartMs = 0,
     this.speed = 1.0,
+    this.speedCurve = 'none',
+    this.speedCurveMid = 0.45,
+    this.reversed = false,
+    this.reversedCachePath,
     this.rotation = 0,
+    this.flipHorizontal = false,
     this.thumbnailPath,
     this.originalFileName,
     this.cropZoom = 0,
@@ -45,7 +51,13 @@ class VideoClip {
       trimEndMs: json['trimEndMs'] as int? ?? duration,
       timelineStartMs: json['timelineStartMs'] as int? ?? 0,
       speed: (json['speed'] as num?)?.toDouble() ?? 1.0,
+      speedCurve: json['speedCurve'] as String? ?? 'none',
+      speedCurveMid:
+          ((json['speedCurveMid'] as num?)?.toDouble() ?? 0.45).clamp(0.25, 1.6),
+      reversed: json['reversed'] as bool? ?? false,
+      reversedCachePath: json['reversedCachePath'] as String?,
       rotation: json['rotation'] as int? ?? 0,
+      flipHorizontal: json['flipHorizontal'] as bool? ?? false,
       thumbnailPath: json['thumbnailPath'] as String?,
       originalFileName: json['originalFileName'] as String?,
       cropZoom: zoom.clamp(-50, 50),
@@ -76,11 +88,26 @@ class VideoClip {
   /// Position on the timeline (ms).
   final int timelineStartMs;
 
-  /// Playback speed multiplier (1.0 = normal).
+  /// Playback speed multiplier (1.0 = normal). Range 0.25…4.
   final double speed;
+
+  /// Named speed curve (`none`, `montage`, `bullet`, `jumpCut`, `hero`, `custom`).
+  final String speedCurve;
+
+  /// Mid-peak factor for [speedCurve] == `custom` (0.25…1.6).
+  final double speedCurveMid;
+
+  /// When true, the clip plays backwards (export + baked preview cache).
+  final bool reversed;
+
+  /// Local MP4 of the trimmed segment already reversed (preview only).
+  final String? reversedCachePath;
 
   /// Clockwise rotation in degrees (0, 90, 180, 270).
   final int rotation;
+
+  /// Horizontal mirror (InShot-style Flip).
+  final bool flipHorizontal;
 
   /// Optional generated thumbnail path for the timeline.
   final String? thumbnailPath;
@@ -111,6 +138,27 @@ class VideoClip {
   /// Per-clip filter preset + color adjustments.
   final ClipFilterState filter;
 
+  /// Preview / decode path: reversed bake when available, else original.
+  String get playbackSourcePath {
+    if (playsReversedBake) {
+      return reversedCachePath!.trim();
+    }
+    return sourcePath;
+  }
+
+  /// True when preview should treat the file as a full 0…span reverse bake.
+  bool get playsReversedBake {
+    if (!reversed) return false;
+    final cache = reversedCachePath?.trim();
+    if (cache == null || cache.isEmpty) return false;
+    try {
+      final file = File(cache);
+      return file.existsSync() && file.lengthSync() > 1024;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Back-compat: tint lives on [filter].
   double get tint => filter.tint;
 
@@ -131,8 +179,37 @@ class VideoClip {
     final span = trimmedSourceDurationMs;
     if (span <= 0) return 0;
     final factor = speed <= 0 ? 1.0 : speed;
-    return (span / factor).round();
+    // Curves modulate around [speed]; duration uses average shape.
+    final curveAvg = _averageCurveForDuration(speedCurve, speedCurveMid);
+    final effective = (factor * curveAvg).clamp(0.25, 4.0);
+    return (span / effective).round();
   }
+
+  static double _averageCurveForDuration(String curve, double mid) {
+    if (curve.isEmpty || curve == 'none') return 1.0;
+    // Lightweight inline average (mirrors speed_curve.dart; keep model free
+    // of editor imports).
+    const n = 32;
+    var sum = 0.0;
+    for (var i = 0; i < n; i++) {
+      final p = (i + 0.5) / n;
+      sum += switch (curve) {
+        'montage' => 0.55 + 0.95 * _sinPi(p),
+        'bullet' => 1.55 + 0.45 * _sinPi(p * 4),
+        'jumpCut' => p < 0.33
+            ? 0.75
+            : p < 0.66
+                ? 2.15
+                : 0.95,
+        'hero' => 1.35 - 0.95 * _sinPi(p),
+        'custom' => 1.0 + (mid.clamp(0.25, 1.6) - 1.0) * _sinPi(p),
+        _ => 1.0,
+      };
+    }
+    return sum / n;
+  }
+
+  static double _sinPi(double x) => sin(x * pi);
 
   /// Whether export should xfade this clip into the next.
   bool get hasExportTransition =>
@@ -148,7 +225,12 @@ class VideoClip {
       'trimEndMs': effectiveTrimEndMs,
       'timelineStartMs': timelineStartMs,
       'speed': speed,
+      'speedCurve': speedCurve,
+      'speedCurveMid': speedCurveMid,
+      'reversed': reversed,
+      if (reversedCachePath != null) 'reversedCachePath': reversedCachePath,
       'rotation': rotation,
+      'flipHorizontal': flipHorizontal,
       'cropZoom': cropZoom,
       'cropOffsetX': cropOffsetX,
       'cropOffsetY': cropOffsetY,
@@ -170,7 +252,13 @@ class VideoClip {
     int? trimEndMs,
     int? timelineStartMs,
     double? speed,
+    String? speedCurve,
+    double? speedCurveMid,
+    bool? reversed,
+    String? reversedCachePath,
+    bool clearReversedCachePath = false,
     int? rotation,
+    bool? flipHorizontal,
     String? thumbnailPath,
     String? originalFileName,
     int? cropZoom,
@@ -196,7 +284,14 @@ class VideoClip {
       trimEndMs: trimEndMs ?? this.trimEndMs,
       timelineStartMs: timelineStartMs ?? this.timelineStartMs,
       speed: speed ?? this.speed,
+      speedCurve: speedCurve ?? this.speedCurve,
+      speedCurveMid: speedCurveMid ?? this.speedCurveMid,
+      reversed: reversed ?? this.reversed,
+      reversedCachePath: clearReversedCachePath
+          ? null
+          : (reversedCachePath ?? this.reversedCachePath),
       rotation: rotation ?? this.rotation,
+      flipHorizontal: flipHorizontal ?? this.flipHorizontal,
       thumbnailPath: thumbnailPath ?? this.thumbnailPath,
       originalFileName: originalFileName ?? this.originalFileName,
       cropZoom: cropZoom ?? this.cropZoom,

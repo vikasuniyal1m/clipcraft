@@ -10,9 +10,9 @@ import '../../projects/models/editor_project.dart';
 import '../../projects/models/pip_layer.dart';
 import '../../projects/models/video_clip.dart';
 
-/// Whether the project needs a multi-layer composition (PIP present).
+/// Whether the project needs a multi-layer video composition (video PIP present).
 bool projectUsesPipComposition(EditorProject project) =>
-    project.pipLayers.isNotEmpty;
+    project.pipLayers.any((l) => !l.isImage);
 
 /// Pixel layout for one PIP window on the export / preview canvas.
 class PipExportLayout {
@@ -50,9 +50,10 @@ PipExportLayout pipExportLayout({
   );
 }
 
-/// Builds a [pve.VideoComposition]: main track + one PIP layer per [PipLayer].
+/// Builds a [pve.VideoComposition]: main track + one PIP layer per video [PipLayer].
 ///
 /// Composition clips cannot use transitions or playbackSpeed (PVE assert).
+/// Image PIPs are mapped separately as [pve.ImageLayer]s.
 pve.VideoComposition buildPipVideoComposition({
   required EditorProject project,
   required int outputWidth,
@@ -69,6 +70,7 @@ pve.VideoComposition buildPipVideoComposition({
   ];
 
   for (final pip in project.pipLayers) {
+    if (pip.isImage) continue;
     final mapped = mapPipLayerToVideoLayer(
       layer: pip,
       outputWidth: outputWidth,
@@ -83,12 +85,13 @@ pve.VideoComposition buildPipVideoComposition({
   );
 }
 
-/// Maps one [PipLayer] to a floating [pve.VideoLayer], or null if invalid.
+/// Maps one video [PipLayer] to a floating [pve.VideoLayer], or null if invalid.
 pve.VideoLayer? mapPipLayerToVideoLayer({
   required PipLayer layer,
   required int outputWidth,
   required int outputHeight,
 }) {
+  if (layer.isImage) return null;
   final visible = layer.visibleDurationMs;
   if (visible <= 0) return null;
   final path = layer.sourcePath.trim();
@@ -116,11 +119,41 @@ pve.VideoLayer? mapPipLayerToVideoLayer({
         volume: layer.muted ? 0.0 : 1.0,
       ),
     ],
+    opacity: layer.opacity.clamp(0.0, 1.0),
     transform: pve.SegmentTransform(
       offset: layout.offset,
       size: layout.size,
       fit: pve.SegmentFit.cover,
     ),
+  );
+}
+
+/// Maps one image [PipLayer] to a [pve.ImageLayer], or null if invalid.
+pve.ImageLayer? mapPipLayerToImageLayer({
+  required PipLayer layer,
+  required int outputWidth,
+  required int outputHeight,
+}) {
+  if (!layer.isImage) return null;
+  final visible = layer.visibleDurationMs;
+  if (visible <= 0) return null;
+  final path = layer.sourcePath.trim();
+  if (path.isEmpty || !File(path).existsSync()) return null;
+
+  final layout = pipExportLayout(
+    layer: layer,
+    outputWidth: outputWidth,
+    outputHeight: outputHeight,
+  );
+
+  return pve.ImageLayer(
+    image: pve.EditorLayerImage.file(path),
+    startTime: Duration(milliseconds: layer.timelineStartMs),
+    endTime: Duration(milliseconds: layer.timelineEndMs),
+    offset: layout.offset,
+    size: layout.size,
+    rotation: layer.rotation * math.pi / 180,
+    loop: false,
   );
 }
 

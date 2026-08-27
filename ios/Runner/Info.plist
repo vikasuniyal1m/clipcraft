@@ -71,7 +71,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Camera access lets you take a profile photo for your account.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Photo library access lets you import videos and choose profile pictures from your gallery.</string>
+	<string>Photo library access lets you browse and import videos, photos, and stickers. You can also pick media with the system picker if full access is off.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Photo library access lets the app save exported videos to your gallery.</string>
 	<key>NSUserTrackingUsageDescription</key>

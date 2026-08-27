@@ -62,7 +62,8 @@ class _ExportSheetBodyState extends ConsumerState<_ExportSheetBody> {
     final theme = Theme.of(context);
     final exportState = ref.watch(exportActionProvider);
     final (outW, outH) = _resolution.outputSize(widget.project.canvas);
-    final hasGifStickers = widget.project.stickerLayers.any((l) => l.isGif);
+    final gifCount =
+        widget.project.stickerLayers.where((l) => l.isGif).length;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -70,32 +71,31 @@ class _ExportSheetBodyState extends ConsumerState<_ExportSheetBody> {
       children: [
         Text('Export video', style: theme.textTheme.titleLarge),
         const SizedBox(height: AppConstants.compactPadding),
-        if (hasGifStickers)
+        if (gifCount > 0)
           Container(
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
-              color: theme.colorScheme.errorContainer.withValues(alpha: 0.3),
+              color: theme.colorScheme.primaryContainer.withValues(alpha: 0.35),
               borderRadius: BorderRadius.circular(8),
               border: Border.all(
-                color: theme.colorScheme.error.withValues(alpha: 0.4),
+                color: theme.colorScheme.primary.withValues(alpha: 0.35),
                 width: 1,
               ),
             ),
             child: Row(
               children: [
                 Icon(
-                  Icons.warning_amber_rounded,
-                  color: theme.colorScheme.error,
+                  Icons.gif_box_rounded,
+                  color: theme.colorScheme.primary,
                   size: 20,
                 ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    'Animated GIF stickers cannot be exported. '
-                    'Remove GIF stickers or export as static images before exporting.',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.error,
-                    ),
+                    gifCount == 1
+                        ? '1 animated GIF sticker will be included in the export.'
+                        : '$gifCount animated GIF stickers will be included in the export.',
+                    style: theme.textTheme.bodySmall,
                   ),
                 ),
               ],
@@ -192,46 +192,15 @@ class _ExportSheetBodyState extends ConsumerState<_ExportSheetBody> {
                 ),
               ],
             ),
-          ExportUiError(:final message, :final code) => Column(
+          ExportUiError(:final message) => Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (code == 'GIF_EXPORT_NOT_SUPPORTED')
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: theme.colorScheme.errorContainer.withValues(alpha: 0.3),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(
-                        color: theme.colorScheme.error.withValues(alpha: 0.4),
-                        width: 1,
-                      ),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          Icons.gif_box_rounded,
-                          color: theme.colorScheme.error,
-                          size: 24,
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            message,
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              color: theme.colorScheme.error,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  )
-                else
-                  Text(
-                    message,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: theme.colorScheme.error,
-                    ),
+                Text(
+                  message,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: theme.colorScheme.error,
                   ),
+                ),
                 const SizedBox(height: AppConstants.compactPadding),
                 CustomButton(
                   label: 'Try again',

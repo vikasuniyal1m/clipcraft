@@ -71,6 +71,8 @@ class EditorPlaybackNotifier extends StateNotifier<EditorPlaybackState> {
   bool _resumeAfterScrub = false;
   bool _sequencePlaying = false;
   double _volumeBeforeScrub = 1;
+  /// True while video is muted only for scrub (not user mix mute).
+  bool _mutedForScrub = false;
   String? _targetClipId;
   int? _targetScrubMs;
   int? _appliedScrubMs;
@@ -136,7 +138,19 @@ class EditorPlaybackNotifier extends StateNotifier<EditorPlaybackState> {
       );
     };
     controller.addListener(_listener!);
-    _listener!();
+    // Always mark ready as soon as a live controller is attached so play
+    // cannot stay stuck disabled across clip re-inits / scrub races.
+    if (controller.value.isInitialized) {
+      state = state.copyWith(
+        isReady: true,
+        isScrubbing: _scrubbing,
+        trimStart: Duration(milliseconds: trimStartMs),
+        trimEnd: Duration(milliseconds: trimEndMs),
+      );
+    }
+    if (!_scrubbing) {
+      _listener!();
+    }
     if (_scrubbing && _targetScrubMs != null) {
       _scheduleLatestSeek();
     } else if (_sequencePlaying && !controller.value.isPlaying) {
@@ -176,7 +190,7 @@ class EditorPlaybackNotifier extends StateNotifier<EditorPlaybackState> {
     );
   }
 
-  /// Clears binding when the preview disposes.
+  /// Clears binding when the preview disposes or swaps controllers.
   void unbind(VideoPlayerController? controller) {
     if (controller != null && !identical(controller, _controller)) return;
     _bindGeneration++;
@@ -185,6 +199,7 @@ class EditorPlaybackNotifier extends StateNotifier<EditorPlaybackState> {
     _boundClipId = null;
     _appliedScrubMs = null;
     state = EditorPlaybackState(
+      isReady: false,
       isScrubbing: _scrubbing,
       isPlaying: _sequencePlaying && !_scrubbing,
       scrubRevision: state.scrubRevision,
@@ -199,6 +214,14 @@ class EditorPlaybackNotifier extends StateNotifier<EditorPlaybackState> {
     _listener = null;
   }
 
+  /// Keeps scrub restore volume aligned with the project mix (not play defaults).
+  void syncVolumeBaseline(double volume) {
+    if (_scrubbing || _mutedForScrub) return;
+    final next = volume.clamp(0.0, 1.0);
+    if (next.isNaN || next.isInfinite) return;
+    _volumeBeforeScrub = next;
+  }
+
   /// Finger went down on the timeline — mute, pause, and take over seeking.
   void beginScrub() {
     if (_scrubbing) return;
@@ -208,12 +231,21 @@ class EditorPlaybackNotifier extends StateNotifier<EditorPlaybackState> {
     _sequencePlaying = false;
     if (c != null && c.value.isInitialized) {
       _volumeBeforeScrub = c.value.volume;
+      _mutedForScrub = true;
       unawaited(c.setVolume(0));
       if (c.value.isPlaying) {
         unawaited(c.pause());
       }
     }
     state = state.copyWith(isScrubbing: true, isPlaying: false);
+  }
+
+  Future<void> _restoreVolumeAfterScrub(VideoPlayerController c) async {
+    if (!_mutedForScrub) return;
+    try {
+      await c.setVolume(_volumeBeforeScrub.clamp(0.0, 1.0));
+    } catch (_) {}
+    _mutedForScrub = false;
   }
 
   /// Stores [sourceMs] for the next bound controller (clip switch while scrubbing).
@@ -250,7 +282,11 @@ class EditorPlaybackNotifier extends StateNotifier<EditorPlaybackState> {
     _scheduleLatestSeek();
     final pending = _seekLoop;
     if (pending != null) {
-      await pending;
+      try {
+        await pending.timeout(const Duration(milliseconds: 700));
+      } on TimeoutException {
+        // Fall through and clear scrub anyway.
+      }
     }
     final c = _controller;
     final target = _targetScrubMs;
@@ -259,31 +295,40 @@ class EditorPlaybackNotifier extends StateNotifier<EditorPlaybackState> {
         c.value.isInitialized &&
         target != null &&
         _clipMatchesTarget()) {
-      await _seekOnController(c, gen, _clampedSourceMs(c, target));
+      try {
+        await _seekOnController(c, gen, _clampedSourceMs(c, target))
+            .timeout(const Duration(milliseconds: 700));
+      } on TimeoutException {
+        // Ignore — still clear scrub below.
+      }
     }
     _scrubbing = false;
-    if (!identical(_controller, c) || c == null || !c.value.isInitialized) {
-      state = state.copyWith(isScrubbing: false, isPlaying: false);
+    final live = _controller;
+    if (live == null || !live.value.isInitialized) {
+      state = state.copyWith(
+        isReady: false,
+        isScrubbing: false,
+        isPlaying: false,
+      );
       return;
     }
     try {
+      await _restoreVolumeAfterScrub(live);
       if (shouldResume) {
         _sequencePlaying = true;
-        await c.setVolume(_volumeBeforeScrub);
-        await c.play();
+        await live.play();
       } else {
         _sequencePlaying = false;
-        await c.pause();
-        await c.setVolume(_volumeBeforeScrub);
+        await live.pause();
       }
     } catch (_) {}
-    if (!identical(_controller, c)) return;
+    if (!identical(_controller, live)) return;
     state = state.copyWith(
       isReady: true,
       isPlaying: shouldResume,
       isScrubbing: false,
-      position: c.value.position,
-      playheadTimelineMs: _timelineFromSource(c.value.position.inMilliseconds),
+      position: live.value.position,
+      playheadTimelineMs: _timelineFromSource(live.value.position.inMilliseconds),
       scrubRevision: state.scrubRevision + 1,
     );
   }
@@ -380,6 +425,7 @@ class EditorPlaybackNotifier extends StateNotifier<EditorPlaybackState> {
   ///
   /// [VideoPlayerController.seekTo] returns when the platform method returns,
   /// which is before the decoded frame is on the texture.
+  /// Caps wait so a stuck buffer cannot freeze play forever.
   Future<void> _waitUntilSeekPresented(
     VideoPlayerController c,
     int gen,
@@ -403,7 +449,14 @@ class EditorPlaybackNotifier extends StateNotifier<EditorPlaybackState> {
       c.removeListener(listener);
       done.complete();
     }
-    await done.future;
+    try {
+      await done.future.timeout(const Duration(milliseconds: 400));
+    } on TimeoutException {
+      if (!done.isCompleted) {
+        c.removeListener(listener);
+        done.complete();
+      }
+    }
   }
 
   int _clampedSourceMs(VideoPlayerController c, int sourceMs) {
@@ -415,42 +468,155 @@ class EditorPlaybackNotifier extends StateNotifier<EditorPlaybackState> {
     );
   }
 
-  /// Toggles play/pause within trim bounds.
-  Future<void> togglePlayPause() async {
-    if (_scrubbing) {
-      await endScrub();
-    }
+  /// Clears a stuck scrub lock without awaiting platform seeks.
+  void forceClearScrub() {
+    if (!_scrubbing && !state.isScrubbing && !_mutedForScrub) return;
+    _scrubbing = false;
+    _resumeAfterScrub = false;
     final c = _controller;
-    if (c == null || !c.value.isInitialized) return;
-    if (c.value.isPlaying) {
-      _sequencePlaying = false;
-      await c.pause();
-      return;
+    if (c != null && c.value.isInitialized && _mutedForScrub) {
+      try {
+        unawaited(c.setVolume(_volumeBeforeScrub.clamp(0.0, 1.0)));
+      } catch (_) {}
+      _mutedForScrub = false;
     }
-    _sequencePlaying = true;
-    final start = state.trimStart;
-    final end = state.trimEnd;
-    final pos = c.value.position;
-    if (pos < start || pos >= end) {
-      await c.seekTo(start);
-    }
-    await c.play();
+    state = state.copyWith(
+      isReady: c != null && c.value.isInitialized,
+      isScrubbing: false,
+      isPlaying: false,
+    );
   }
 
-  /// Moves the playhead to [timelineMs] without requiring a finger on the dock.
-  void seekPlayheadToTimelineMs({
-    required List<VideoClip> clips,
-    required int timelineMs,
-  }) {
-    if (clips.isEmpty) {
-      state = state.copyWith(playheadTimelineMs: timelineMs < 0 ? 0 : timelineMs);
+  /// Toggles play/pause within trim bounds.
+  Future<void> togglePlayPause() async {
+    if (_scrubbing || state.isScrubbing) {
+      try {
+        await endScrub().timeout(const Duration(milliseconds: 900));
+      } on TimeoutException {
+        forceClearScrub();
+      } catch (_) {
+        forceClearScrub();
+      }
+    }
+    // Recover from any leftover scrub lock (e.g. record playhead seek).
+    if (_scrubbing || state.isScrubbing) {
+      forceClearScrub();
+    }
+
+    final c = _controller;
+    if (c == null || !c.value.isInitialized) {
+      state = state.copyWith(isReady: false, isPlaying: false, isScrubbing: false);
       return;
     }
-    final mapped = clipSourceAtTimelineMs(clips, timelineMs);
-    scrubToSourceMs(
-      mapped.sourceMs,
-      clipId: clips[mapped.clipIndex].id,
-      playheadTimelineMs: timelineMs < 0 ? 0 : timelineMs,
+    state = state.copyWith(isReady: true, isScrubbing: false);
+
+    try {
+      if (c.value.isPlaying) {
+        _sequencePlaying = false;
+        await c.pause();
+        if (!identical(_controller, c)) return;
+        state = state.copyWith(isReady: true, isPlaying: false);
+        return;
+      }
+      _sequencePlaying = true;
+      final start = state.trimStart;
+      final end = state.trimEnd;
+      final pos = c.value.position;
+      if (pos < start || pos >= end) {
+        await c.seekTo(start);
+      }
+      // Never rewrite mix volume here — scrub mute is restored above / in
+      // forceClearScrub, and the preview owns originalPlaybackVolume.
+      await _restoreVolumeAfterScrub(c);
+      await c.play();
+      if (!identical(_controller, c)) return;
+      state = state.copyWith(isReady: true, isPlaying: true);
+    } catch (_) {
+      _sequencePlaying = false;
+      if (identical(_controller, c)) {
+        state = state.copyWith(isReady: true, isPlaying: false);
+      }
+    }
+  }
+
+  /// Moves the playhead to [timelineMs] without locking scrub mode.
+  ///
+  /// Used by record elapsed ticks and other programmatic seeks. Finger-drag
+  /// scrubbing on the timeline still uses [beginScrub] / [endScrub].
+  Future<void> seekPlayheadToTimelineMs({
+    required List<VideoClip> clips,
+    required int timelineMs,
+  }) async {
+    final ms = timelineMs < 0 ? 0 : timelineMs;
+    if (clips.isEmpty) {
+      state = state.copyWith(playheadTimelineMs: ms);
+      return;
+    }
+
+    // Never leave a permanent scrub lock from programmatic seeks.
+    if (_scrubbing) {
+      forceClearScrub();
+    }
+
+    final mapped = clipSourceAtTimelineMs(clips, ms);
+    final clip = clips[mapped.clipIndex];
+    _targetClipId = clip.id;
+    _targetScrubMs = mapped.sourceMs;
+    state = state.copyWith(playheadTimelineMs: ms);
+
+    final c = _controller;
+    if (c == null || !c.value.isInitialized) return;
+    // Only seek when the bound controller is the mapped clip.
+    if (_boundClipId != null && _boundClipId != clip.id) return;
+
+    final gen = _bindGeneration;
+    final clamped = _clampedSourceMs(c, mapped.sourceMs);
+    try {
+      await c.seekTo(Duration(milliseconds: clamped));
+    } catch (_) {
+      return;
+    }
+    if (!_stillBound(c, gen)) return;
+    _appliedScrubMs = clamped;
+    state = state.copyWith(
+      isReady: true,
+      position: Duration(milliseconds: clamped),
+      playheadTimelineMs: ms,
+      scrubRevision: state.scrubRevision + 1,
+    );
+  }
+
+  /// Whether the play control should accept taps (bound decoder ready).
+  bool get canTogglePlay {
+    final c = _controller;
+    return c != null && c.value.isInitialized;
+  }
+
+  /// Re-enables play after reverse / tool flows that may leave scrub or ready stuck.
+  void recoverPlayback() {
+    _scrubbing = false;
+    _resumeAfterScrub = false;
+    final c = _controller;
+    if (c == null || !c.value.isInitialized) {
+      state = state.copyWith(
+        isReady: false,
+        isScrubbing: false,
+        isPlaying: false,
+      );
+      return;
+    }
+    if (_mutedForScrub) {
+      try {
+        unawaited(c.setVolume(_volumeBeforeScrub.clamp(0.0, 1.0)));
+      } catch (_) {}
+      _mutedForScrub = false;
+    }
+    state = state.copyWith(
+      isReady: true,
+      isScrubbing: false,
+      isPlaying: c.value.isPlaying || _sequencePlaying,
+      position: c.value.position,
+      playheadTimelineMs: _timelineFromSource(c.value.position.inMilliseconds),
     );
   }
 

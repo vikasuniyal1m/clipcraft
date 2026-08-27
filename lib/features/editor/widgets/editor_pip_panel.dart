@@ -111,6 +111,19 @@ class _EditorPipPanelState extends State<EditorPipPanel> {
                 ),
               ),
               if (layer != null) ...[
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: widget.onDelete,
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: const Color(0xFFEF4444),
+                      side: const BorderSide(color: Color(0xFFEF4444)),
+                    ),
+                    icon: const Icon(Icons.delete_outline, size: 18),
+                    label: const Text('Delete PIP'),
+                  ),
+                ),
                 const SizedBox(height: 10),
                 _sliderRow(
                   home,
@@ -218,14 +231,6 @@ class _EditorPipPanelState extends State<EditorPipPanel> {
                       onTap: widget.onSendToBack,
                     ),
                   ],
-                ),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: TextButton.icon(
-                    onPressed: widget.onDelete,
-                    icon: const Icon(Icons.delete_outline, size: 18),
-                    label: const Text('Delete PIP'),
-                  ),
                 ),
               ],
             ],

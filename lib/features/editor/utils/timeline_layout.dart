@@ -142,9 +142,15 @@ int timelineMsForPixelDelta(double dx) {
   return (dx / kTimelinePixelsPerSecond * 1000).round();
 }
 
-/// Playback speed factor for [clip] (1.0 = normal).
-double videoClipSpeedFactor(VideoClip clip) =>
-    clip.speed <= 0 ? 1.0 : clip.speed;
+/// Playback speed factor for [clip] (1.0 = normal), including curve average.
+double videoClipSpeedFactor(VideoClip clip) {
+  // Lazy import path: use clip.visibleDurationMs inverse when possible.
+  final span = clip.trimmedSourceDurationMs;
+  if (span <= 0) return 1.0;
+  final visible = clip.visibleDurationMs;
+  if (visible <= 0) return 1.0;
+  return (span / visible).clamp(0.25, 4.0);
+}
 
 /// Maps a video clip's source-file position to global timeline time.
 int videoSourceToTimelineMs({
@@ -152,6 +158,9 @@ int videoSourceToTimelineMs({
   required int sourceMs,
 }) {
   final speed = videoClipSpeedFactor(clip);
+  if (clip.playsReversedBake) {
+    return clip.timelineStartMs + (sourceMs / speed).round();
+  }
   final localSource = sourceMs - clip.trimStartMs;
   return clip.timelineStartMs + (localSource / speed).round();
 }
@@ -163,6 +172,9 @@ int videoSourceMsAtTimeline({
 }) {
   final speed = videoClipSpeedFactor(clip);
   final localVisible = timelineMs - clip.timelineStartMs;
+  if (clip.playsReversedBake) {
+    return (localVisible * speed).round().clamp(0, clip.trimmedSourceDurationMs);
+  }
   return clip.trimStartMs + (localVisible * speed).round();
 }
 
@@ -172,6 +184,9 @@ int clipTransitionSourceStartMs({
   required int windowMs,
 }) {
   final speed = videoClipSpeedFactor(clip);
+  if (clip.playsReversedBake) {
+    return clip.trimmedSourceDurationMs - (windowMs * speed).round();
+  }
   return clip.effectiveTrimEndMs - (windowMs * speed).round();
 }
 
@@ -310,19 +325,31 @@ AudioTrack? audioTrackAtTimeline({
   if (playheadTimelineMs <= start || playheadTimelineMs >= end) {
     return null;
   }
-  final sourceCut = videoSourceMsAtTimeline(
+  final rawCut = videoSourceMsAtTimeline(
     clip: clip,
     timelineMs: playheadTimelineMs,
-  ).clamp(clip.trimStartMs + 1, clip.effectiveTrimEndMs - 1);
+  );
+  // Reverse bake positions are 0…span; map back onto the original trim window.
+  final mappedCut = clip.playsReversedBake
+      ? clip.effectiveTrimEndMs - rawCut
+      : rawCut;
+  final sourceCut = mappedCut.clamp(
+    clip.trimStartMs + 1,
+    clip.effectiveTrimEndMs - 1,
+  );
   if (sourceCut - clip.trimStartMs < kMinTrimDurationMs ||
       clip.effectiveTrimEndMs - sourceCut < kMinTrimDurationMs) {
     return null;
   }
-  final left = clip.copyWith(trimEndMs: sourceCut);
+  final left = clip.copyWith(
+    trimEndMs: sourceCut,
+    clearReversedCachePath: true,
+  );
   final right = clip.copyWith(
     id: VideoClip.newId(),
     trimStartMs: sourceCut,
     timelineStartMs: playheadTimelineMs,
+    clearReversedCachePath: true,
   );
   return (left: left, right: right);
 }
@@ -338,8 +365,7 @@ int? nextVideoClipIndex({
   return currentIndex + 1;
 }
 
-/// Source-file time for an audio clip at a global timeline position.
-/// Source millisecond at [timelineMs], wrapping when [AudioTrack.loop] is on.
+  /// Source millisecond at [timelineMs], wrapping when [AudioTrack.loop] is on.
 int audioSourceMsAtTimeline({
   required AudioTrack track,
   required int timelineMs,

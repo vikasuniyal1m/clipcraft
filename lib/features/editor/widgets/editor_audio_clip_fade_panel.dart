@@ -14,15 +14,19 @@ class EditorAudioClipFadePanel extends StatelessWidget {
     required this.track,
     required this.onConfirm,
     required this.onBack,
-    required this.onFadeIn,
-    required this.onFadeOut,
+    required this.onFadeInPreview,
+    required this.onFadeInCommit,
+    required this.onFadeOutPreview,
+    required this.onFadeOutCommit,
   });
 
   final AudioTrack track;
   final VoidCallback onConfirm;
   final VoidCallback onBack;
-  final ValueChanged<int> onFadeIn;
-  final ValueChanged<int> onFadeOut;
+  final ValueChanged<int> onFadeInPreview;
+  final ValueChanged<int> onFadeInCommit;
+  final ValueChanged<int> onFadeOutPreview;
+  final ValueChanged<int> onFadeOutCommit;
 
   @override
   Widget build(BuildContext context) {
@@ -39,18 +43,20 @@ class EditorAudioClipFadePanel extends StatelessWidget {
         child: Column(
           children: [
             _FadeRow(
-              label: 'Fade in  ${formatPreciseDurationMs(track.fadeInMs)}',
-              value: track.fadeInMs.clamp(0, maxMs).toDouble(),
-              max: maxMs.toDouble(),
+              title: 'Fade in',
+              valueMs: track.fadeInMs,
+              maxMs: maxMs,
               color: home.actionVideoColor,
-              onChanged: (v) => onFadeIn(v.round()),
+              onPreview: onFadeInPreview,
+              onCommit: onFadeInCommit,
             ),
             _FadeRow(
-              label: 'Fade out  ${formatPreciseDurationMs(track.fadeOutMs)}',
-              value: track.fadeOutMs.clamp(0, maxMs).toDouble(),
-              max: maxMs.toDouble(),
+              title: 'Fade out',
+              valueMs: track.fadeOutMs,
+              maxMs: maxMs,
               color: home.actionPhotoColor,
-              onChanged: (v) => onFadeOut(v.round()),
+              onPreview: onFadeOutPreview,
+              onCommit: onFadeOutCommit,
             ),
           ],
         ),
@@ -59,30 +65,71 @@ class EditorAudioClipFadePanel extends StatelessWidget {
   }
 }
 
-class _FadeRow extends StatelessWidget {
+class _FadeRow extends StatefulWidget {
   const _FadeRow({
-    required this.label,
-    required this.value,
-    required this.max,
+    required this.title,
+    required this.valueMs,
+    required this.maxMs,
     required this.color,
-    required this.onChanged,
+    required this.onPreview,
+    required this.onCommit,
   });
 
-  final String label;
-  final double value;
-  final double max;
+  final String title;
+  final int valueMs;
+  final int maxMs;
   final Color color;
-  final ValueChanged<double> onChanged;
+  final ValueChanged<int> onPreview;
+  final ValueChanged<int> onCommit;
+
+  @override
+  State<_FadeRow> createState() => _FadeRowState();
+}
+
+class _FadeRowState extends State<_FadeRow> {
+  int? _localMs;
+  bool _dragging = false;
+
+  int get _displayMs => _localMs ?? widget.valueMs;
+
+  @override
+  void didUpdateWidget(covariant _FadeRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_dragging && oldWidget.valueMs != widget.valueMs) {
+      _localMs = null;
+    }
+  }
+
+  void _onChanged(double value) {
+    final ms = value.round();
+    setState(() {
+      _dragging = true;
+      _localMs = ms;
+    });
+    widget.onPreview(ms);
+  }
+
+  void _onEnd(double value) {
+    final ms = value.round();
+    setState(() {
+      _dragging = false;
+      _localMs = ms;
+    });
+    widget.onCommit(ms);
+  }
 
   @override
   Widget build(BuildContext context) {
     final home = context.editorHomeTheme;
-    final enabled = max > 0;
+    final maxMs = widget.maxMs;
+    final enabled = maxMs > 0;
+    final display = _displayMs.clamp(0, maxMs);
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(
-          label,
+          '${widget.title}  ${formatPreciseDurationMs(display)}',
           style: TextStyle(
             color: home.brandTextColor,
             fontWeight: FontWeight.w700,
@@ -91,19 +138,20 @@ class _FadeRow extends StatelessWidget {
         ),
         SliderTheme(
           data: SliderTheme.of(context).copyWith(
-            activeTrackColor: color,
-            inactiveTrackColor: color.withValues(alpha: 0.22),
-            thumbColor: color,
+            activeTrackColor: widget.color,
+            inactiveTrackColor: widget.color.withValues(alpha: 0.22),
+            thumbColor: widget.color,
             trackHeight: 3,
-            overlayShape: SliderComponentShape.noOverlay,
+            overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
             thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
           ),
           child: SizedBox(
-            height: 28,
+            height: 32,
             child: Slider(
-              value: enabled ? value.clamp(0, max) : 0,
-              max: enabled ? max : 1,
-              onChanged: enabled ? onChanged : null,
+              value: enabled ? display.toDouble() : 0,
+              max: enabled ? maxMs.toDouble() : 1,
+              onChanged: enabled ? _onChanged : null,
+              onChangeEnd: enabled ? _onEnd : null,
             ),
           ),
         ),

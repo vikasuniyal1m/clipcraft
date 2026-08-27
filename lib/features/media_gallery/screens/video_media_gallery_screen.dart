@@ -111,6 +111,45 @@ class _VideoMediaGalleryScreenState
     });
   }
 
+  Future<void> _onSystemVideoPicked(String path, String displayName) async {
+    await _createProjectAndOpen(prepare: (project) async {
+      final importResult = await ref
+          .read(mediaImportRepositoryProvider)
+          .importVideoFromPath(
+            projectId: project.id,
+            sourcePath: path,
+            displayName: displayName,
+            existingClips: const [],
+          );
+
+      switch (importResult) {
+        case Failure(:final message):
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(message)),
+            );
+          }
+          await ref.read(projectActionProvider.notifier).deleteProject(project.id);
+          return null;
+        case Success(:final data):
+          final updated = project.copyWith(videoClips: [data]);
+          final save = await ref
+              .read(projectRepositoryProvider)
+              .saveProject(updated);
+          switch (save) {
+            case Success(:final data):
+              ref.invalidate(projectsListProvider);
+              return data;
+            case Failure():
+              await ref
+                  .read(projectActionProvider.notifier)
+                  .deleteProject(project.id);
+              return null;
+          }
+      }
+    });
+  }
+
   void _onAlbumPhoto(AssetEntity asset) {
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
@@ -160,6 +199,7 @@ class _VideoMediaGalleryScreenState
                               filter: _albumFilter,
                               onVideoSelected: _onAlbumVideo,
                               onPhotoSelected: _onAlbumPhoto,
+                              onSystemVideoPicked: _onSystemVideoPicked,
                             )
                           : MaterialGalleryPanel(
                               onClipSelected: _onMaterialClip,

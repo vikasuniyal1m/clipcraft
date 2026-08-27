@@ -1,6 +1,7 @@
 // Editor screen — InShot-style chrome: preview, tools, timeline, export.
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -11,6 +12,7 @@ import '../../../core/constants/app_constants.dart';
 import '../../../core/providers/core_providers.dart';
 import '../../../core/theme/editor_home_theme.dart';
 import '../../../core/widgets/custom_button.dart';
+import '../../../core/widgets/custom_dialog.dart';
 import '../../../core/widgets/error_state_widget.dart';
 import '../../../core/widgets/loading_indicator.dart';
 import '../../export/widgets/export_sheet.dart';
@@ -19,7 +21,6 @@ import '../../projects/models/clip_filter_state.dart';
 import '../../projects/models/clip_transition.dart';
 import '../../projects/models/editor_project.dart';
 import '../../projects/models/overlay_stack.dart';
-import '../../projects/models/pip_layer.dart';
 import '../../projects/models/sticker.dart' as sticker_model;
 import '../../projects/models/sticker_layer.dart';
 import '../../projects/models/text_layer.dart';
@@ -33,6 +34,9 @@ import '../utils/timeline_layout.dart';
 import '../widgets/editor_audio_clip_fade_panel.dart';
 import '../widgets/editor_audio_clip_panel.dart';
 import '../widgets/editor_audio_clip_speed_panel.dart';
+import '../widgets/editor_video_clip_panel.dart';
+import '../widgets/editor_video_clip_rotate_panel.dart';
+import '../widgets/editor_video_speed_panel.dart';
 import '../widgets/editor_audio_clip_tone_panel.dart';
 import '../widgets/editor_audio_clip_trim_panel.dart';
 import '../widgets/editor_audio_clip_volume_panel.dart';
@@ -111,6 +115,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   bool _transitionOpen = false;
   bool _videoSpeedOpen = false;
   bool _pipOpen = false;
+  bool _videoClipActionsOpen = false;
+  EditorVideoClipAction? _videoClipSubpanel;
+  bool _reverseBusy = false;
   double _pinchBaseScale = 0;
   Timer? _mixDebounce;
   Timer? _filterDebounce;
@@ -180,7 +187,12 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       _transitionOpen = false;
       _videoSpeedOpen = false;
       _pipOpen = false;
+      _videoClipActionsOpen = false;
+      _videoClipSubpanel = null;
     });
+    try {
+      ref.read(editorPlaybackProvider.notifier).forceClearScrub();
+    } catch (_) {}
     ref.read(selectedOriginalAudioProvider(widget.projectId).notifier).state =
         false;
     ref.read(selectedAudioTrackIdProvider(widget.projectId).notifier).state =
@@ -195,6 +207,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     ref.read(textAnimationDemoProvider.notifier).state = null;
     ref.read(stickerAnimationDemoProvider.notifier).state = null;
     ref.read(liveStickerTimelineLayerProvider.notifier).state = null;
+    ref.read(liveMixDraftProvider.notifier).state = null;
   }
 
   void _openCanvas(EditorProject project) {
@@ -697,6 +710,198 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     setState(() => _audioClipSubpanel = null);
   }
 
+  void _onVideoClipTap(int index) {
+    _clearToolDrafts();
+    if (!mounted) return;
+    ref.read(selectedClipIndexProvider(widget.projectId).notifier).state =
+        index;
+    setState(() => _videoClipActionsOpen = true);
+  }
+
+  void _deselectVideoClip() {
+    setState(() {
+      _videoClipActionsOpen = false;
+      _videoClipSubpanel = null;
+    });
+  }
+
+  Future<void> _onVideoClipRotateAction({
+    required EditorVideoClipRotateAction action,
+    required EditorProject project,
+  }) async {
+    final clips = project.videoClips;
+    if (clips.isEmpty) return;
+    final index = ref
+        .read(selectedClipIndexProvider(project.id))
+        .clamp(0, clips.length - 1);
+    final clip = clips[index];
+    final actions = ref.read(editorActionProvider.notifier);
+    switch (action) {
+      case EditorVideoClipRotateAction.flip:
+        await actions.updateVideoClipOrientation(
+          projectId: widget.projectId,
+          clipId: clip.id,
+          flipHorizontal: !clip.flipHorizontal,
+        );
+      case EditorVideoClipRotateAction.rotate:
+        await actions.updateVideoClipOrientation(
+          projectId: widget.projectId,
+          clipId: clip.id,
+          rotation: clip.rotation + 90,
+        );
+    }
+  }
+
+  Future<void> _onVideoClipAction({
+    required EditorVideoClipAction action,
+    required EditorProject project,
+  }) async {
+    final clips = project.videoClips;
+    if (clips.isEmpty) return;
+    final index = ref
+        .read(selectedClipIndexProvider(project.id))
+        .clamp(0, clips.length - 1);
+    final clip = clips[index];
+    final actions = ref.read(editorActionProvider.notifier);
+
+    switch (action) {
+      case EditorVideoClipAction.rotate:
+        setState(() => _videoClipSubpanel = EditorVideoClipAction.rotate);
+      case EditorVideoClipAction.reverse:
+        setState(() => _reverseBusy = true);
+        final messenger = ScaffoldMessenger.of(context);
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              clip.reversed ? 'Turning reverse off…' : 'Reversing clip…',
+            ),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+        var ok = false;
+        try {
+          ok = await actions.toggleVideoClipReverse(
+            projectId: widget.projectId,
+            clipId: clip.id,
+          );
+        } catch (_) {
+          ok = false;
+        } finally {
+          if (mounted) {
+            setState(() => _reverseBusy = false);
+            try {
+              ref.read(editorPlaybackProvider.notifier).recoverPlayback();
+            } catch (_) {}
+          }
+        }
+        if (!mounted) return;
+        if (!ok) {
+          messenger.showSnackBar(
+            const SnackBar(content: Text('Could not reverse this clip.')),
+          );
+        }
+      case EditorVideoClipAction.split:
+        final ok = await actions.splitVideoClip(
+          projectId: widget.projectId,
+          clipId: clip.id,
+          playheadTimelineMs: _playheadTimelineMs(project),
+        );
+        if (!mounted) return;
+        if (!ok) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Move the playhead over the clip to split'),
+            ),
+          );
+        }
+      case EditorVideoClipAction.duplicate:
+        final ok = await actions.duplicateClip(
+          projectId: widget.projectId,
+          clipId: clip.id,
+        );
+        if (!mounted) return;
+        if (ok) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Clip duplicated')),
+          );
+        }
+      case EditorVideoClipAction.delete:
+        final confirmed = await showCustomDialog(
+          context: context,
+          title: 'Delete clip?',
+          message: 'This clip will be removed from the timeline.',
+          confirmLabel: 'Delete',
+          cancelLabel: 'Cancel',
+          isDestructive: true,
+        );
+        if (confirmed != true || !mounted) return;
+        final ok = await actions.deleteClip(
+          projectId: widget.projectId,
+          clipId: clip.id,
+        );
+        if (!mounted) return;
+        if (ok) {
+          setState(() {
+            _videoClipActionsOpen = false;
+            _videoClipSubpanel = null;
+          });
+        }
+    }
+  }
+
+  Widget _videoClipDock({
+    required EditorProject project,
+    required bool isImporting,
+  }) {
+    final clips = project.videoClips;
+    final index = ref
+        .watch(selectedClipIndexProvider(project.id))
+        .clamp(0, math.max(0, clips.length - 1))
+        .toInt();
+    final selected = clips.isEmpty ? null : clips[index];
+    final rotateOpen = _videoClipSubpanel == EditorVideoClipAction.rotate;
+    return Column(
+      key: const ValueKey('video-clip-dock'),
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (rotateOpen && selected != null)
+          EditorVideoClipRotatePanel(
+            flipHorizontal: selected.flipHorizontal,
+            rotationDegrees: selected.rotation,
+            onConfirm: _deselectVideoClip,
+            onBack: () => setState(() => _videoClipSubpanel = null),
+            onAction: (action) => unawaited(
+              _onVideoClipRotateAction(action: action, project: project),
+            ),
+          )
+        else
+          EditorVideoClipPanel(
+            onConfirm: _deselectVideoClip,
+            canDelete: clips.isNotEmpty,
+            reversed: selected?.reversed ?? false,
+            reverseBusy: _reverseBusy,
+            rotateSelected: rotateOpen,
+            onAction: (action) => unawaited(
+              _onVideoClipAction(action: action, project: project),
+            ),
+          ),
+        EditorTimelineDock(
+          projectId: project.id,
+          clips: clips,
+          audioTracks: project.audioTracks,
+          textLayers: project.textLayers,
+          stickerLayers: project.stickerLayers,
+          isAdding: isImporting,
+          onAddMedia: _importVideos,
+          onSelectOriginalAudio: _onSelectOriginalAudio,
+          onVideoClipTap: _onVideoClipTap,
+          showAudioLanes: true,
+          textTrimMode: false,
+        ),
+      ],
+    );
+  }
+
   int _playheadTimelineMs(EditorProject project) {
     final playback = ref.read(editorPlaybackProvider);
     if (playback.playheadTimelineMs > 0 || playback.isScrubbing) {
@@ -756,7 +961,69 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
 
   void _scheduleMixUpdate(VoidCallback save) {
     _mixDebounce?.cancel();
-    _mixDebounce = Timer(const Duration(milliseconds: 40), save);
+    _mixDebounce = Timer(const Duration(milliseconds: 150), save);
+  }
+
+  void _previewOriginalVolume(double volume) {
+    ref.read(liveMixDraftProvider.notifier).state =
+        (ref.read(liveMixDraftProvider) ?? const LiveMixDraft()).copyWith(
+      originalVolume: volume.clamp(0.0, 1.0),
+      originalMuted: false,
+    );
+  }
+
+  void _commitOriginalVolume(double volume) {
+    _mixDebounce?.cancel();
+    unawaited(
+      ref.read(editorActionProvider.notifier).updateOriginalAudio(
+            projectId: widget.projectId,
+            volume: volume.clamp(0.0, 1.0),
+            muted: false,
+          ),
+    );
+  }
+
+  void _scheduleOriginalVolumeSave(double volume) {
+    _scheduleMixUpdate(() {
+      unawaited(
+        ref.read(editorActionProvider.notifier).updateOriginalAudio(
+              projectId: widget.projectId,
+              volume: volume.clamp(0.0, 1.0),
+              muted: false,
+            ),
+      );
+    });
+  }
+
+  void _previewTrackVolume(String trackId, double volume) {
+    ref.read(liveMixDraftProvider.notifier).state =
+        (ref.read(liveMixDraftProvider) ?? const LiveMixDraft())
+            .withTrackVolume(trackId, volume.clamp(0.0, 1.0));
+  }
+
+  void _commitTrackVolume(String trackId, double volume) {
+    _mixDebounce?.cancel();
+    unawaited(
+      ref.read(editorActionProvider.notifier).updateAudioTrack(
+            projectId: widget.projectId,
+            trackId: trackId,
+            volume: volume.clamp(0.0, 1.0),
+            muted: false,
+          ),
+    );
+  }
+
+  void _scheduleTrackVolumeSave(String trackId, double volume) {
+    _scheduleMixUpdate(() {
+      unawaited(
+        ref.read(editorActionProvider.notifier).updateAudioTrack(
+              projectId: widget.projectId,
+              trackId: trackId,
+              volume: volume.clamp(0.0, 1.0),
+              muted: false,
+            ),
+      );
+    });
   }
 
   void _scheduleClipFilterSave({
@@ -1113,6 +1380,16 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
 
   Future<void> _reorderSelectedSticker(OverlayOrderOp op) async {
     final selectedId = ref.read(selectedStickerLayerIdProvider(widget.projectId));
+    if (selectedId == null) return;
+    await ref.read(editorActionProvider.notifier).reorderOverlay(
+          projectId: widget.projectId,
+          overlayId: selectedId,
+          op: op,
+        );
+  }
+
+  Future<void> _reorderSelectedPip(OverlayOrderOp op) async {
+    final selectedId = ref.read(selectedPipLayerIdProvider(widget.projectId));
     if (selectedId == null) return;
     await ref.read(editorActionProvider.notifier).reorderOverlay(
           projectId: widget.projectId,
@@ -1923,18 +2200,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           track: track,
           onConfirm: _deselectAudioClip,
           onBack: onBack,
-          onVolume: (v) {
-            _scheduleMixUpdate(() {
-              unawaited(
-                actions.updateAudioTrack(
-                  projectId: widget.projectId,
-                  trackId: track.id,
-                  volume: v.clamp(0.0, 1.0),
-                  muted: false,
-                ),
-              );
-            });
+          onVolumePreview: (v) {
+            _previewTrackVolume(track.id, v);
+            _scheduleTrackVolumeSave(track.id, v);
           },
+          onVolumeCommit: (v) => _commitTrackVolume(track.id, v),
           onToggleMute: () {
             unawaited(
               actions.updateAudioTrack(
@@ -1972,7 +2242,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           track: track,
           onConfirm: _deselectAudioClip,
           onBack: onBack,
-          onFadeIn: (v) {
+          onFadeInPreview: (v) {
             _scheduleMixUpdate(() {
               unawaited(
                 actions.updateAudioTrack(
@@ -1983,7 +2253,17 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
               );
             });
           },
-          onFadeOut: (v) {
+          onFadeInCommit: (v) {
+            _mixDebounce?.cancel();
+            unawaited(
+              actions.updateAudioTrack(
+                projectId: widget.projectId,
+                trackId: track.id,
+                fadeInMs: v,
+              ),
+            );
+          },
+          onFadeOutPreview: (v) {
             _scheduleMixUpdate(() {
               unawaited(
                 actions.updateAudioTrack(
@@ -1993,6 +2273,16 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                 ),
               );
             });
+          },
+          onFadeOutCommit: (v) {
+            _mixDebounce?.cancel();
+            unawaited(
+              actions.updateAudioTrack(
+                projectId: widget.projectId,
+                trackId: track.id,
+                fadeOutMs: v,
+              ),
+            );
           },
         ),
       EditorAudioClipAction.speed => EditorAudioClipSpeedPanel(
@@ -2013,7 +2303,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           track: track,
           onConfirm: _deselectAudioClip,
           onBack: onBack,
-          onPitch: (v) {
+          onPitchPreview: (v) {
             _scheduleMixUpdate(() {
               unawaited(
                 actions.updateAudioTrack(
@@ -2024,7 +2314,17 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
               );
             });
           },
-          onBass: (v) {
+          onPitchCommit: (v) {
+            _mixDebounce?.cancel();
+            unawaited(
+              actions.updateAudioTrack(
+                projectId: widget.projectId,
+                trackId: track.id,
+                pitchSemitones: v,
+              ),
+            );
+          },
+          onBassPreview: (v) {
             _scheduleMixUpdate(() {
               unawaited(
                 actions.updateAudioTrack(
@@ -2034,6 +2334,16 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                 ),
               );
             });
+          },
+          onBassCommit: (v) {
+            _mixDebounce?.cancel();
+            unawaited(
+              actions.updateAudioTrack(
+                projectId: widget.projectId,
+                trackId: track.id,
+                bassBoost: v,
+              ),
+            );
           },
         ),
       _ => EditorAudioClipPanel(
@@ -2061,6 +2371,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           isAdding: isImporting,
           onAddMedia: _importVideos,
           onSelectOriginalAudio: _onSelectOriginalAudio,
+          onVideoClipTap: _onVideoClipTap,
           showAudioLanes: true,
           audioTrimMode: _audioClipSubpanel == EditorAudioClipAction.trim,
           textTrimMode: false,
@@ -2199,12 +2510,47 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           _textTransformOpen = false;
           _textAnimationOpen = false;
           _stickerOpen = false;
+          _pipOpen = false;
           _audioOpen = false;
           _volumeOpen = false;
           _audioClipSubpanel = null;
           _canvasDraft = null;
         });
         ref.read(selectedEditorToolProvider.notifier).state = EditorTool.text;
+      });
+    });
+
+    ref.listen<String?>(selectedPipLayerIdProvider(widget.projectId),
+        (prev, next) {
+      if (next == null || next == prev) return;
+      _afterBuild(() {
+        if (!mounted) return;
+        setState(() {
+          _pipOpen = true;
+          _canvasDraft = null;
+          _cropDraft = null;
+          _audioOpen = false;
+          _volumeOpen = false;
+          _recordOpen = false;
+          _extractOpen = false;
+          _textOpen = false;
+          _stickerOpen = false;
+          _filterOpen = false;
+          _effectOpen = false;
+          _transitionOpen = false;
+          _videoSpeedOpen = false;
+          _videoClipActionsOpen = false;
+          _videoClipSubpanel = null;
+          _audioClipSubpanel = null;
+        });
+        ref.read(selectedEditorToolProvider.notifier).state = EditorTool.pip;
+        ref.read(selectedTextLayerIdProvider(widget.projectId).notifier).state =
+            null;
+        ref
+            .read(selectedStickerLayerIdProvider(widget.projectId).notifier)
+            .state = null;
+        ref.read(selectedAudioTrackIdProvider(widget.projectId).notifier).state =
+            null;
       });
     });
 
@@ -2368,6 +2714,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                           track: selectedAudio,
                           isImporting: isImporting,
                         )
+                      : _videoClipActionsOpen && clips.isNotEmpty
+                      ? _videoClipDock(
+                          project: project,
+                          isImporting: isImporting,
+                        )
                       : canvasMode && _canvasDraft != null
                       ? EditorCanvasPanel(
                           key: const ValueKey('canvas-panel'),
@@ -2418,22 +2769,12 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                                             ),
                                       );
                                     },
-                                    onOriginalVolume: (v) {
-                                      _scheduleMixUpdate(() {
-                                        unawaited(
-                                          ref
-                                              .read(
-                                                editorActionProvider.notifier,
-                                              )
-                                              .updateOriginalAudio(
-                                                projectId: widget.projectId,
-                                                volume: v.clamp(0.0, 1.0),
-                                                muted: false,
-                                              ),
-                                        );
-                                      });
+                                    onOriginalVolumePreview: (v) {
+                                      _previewOriginalVolume(v);
+                                      _scheduleOriginalVolumeSave(v);
                                     },
-                                    onMusicVolume: (v) {
+                                    onOriginalVolumeCommit: _commitOriginalVolume,
+                                    onMusicVolumePreview: (v) {
                                       final selectedId = ref.read(
                                         selectedAudioTrackIdProvider(
                                           project.id,
@@ -2444,19 +2785,21 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                                               .firstOrNull ??
                                           project.audioTracks.firstOrNull;
                                       if (track == null) return;
-                                      _scheduleMixUpdate(() {
-                                        unawaited(
-                                          ref
-                                              .read(
-                                                editorActionProvider.notifier,
-                                              )
-                                              .updateAudioTrack(
-                                                projectId: widget.projectId,
-                                                trackId: track.id,
-                                                volume: v.clamp(0.0, 1.0),
-                                              ),
-                                        );
-                                      });
+                                      _previewTrackVolume(track.id, v);
+                                      _scheduleTrackVolumeSave(track.id, v);
+                                    },
+                                    onMusicVolumeCommit: (v) {
+                                      final selectedId = ref.read(
+                                        selectedAudioTrackIdProvider(
+                                          project.id,
+                                        ),
+                                      );
+                                      final track = project.audioTracks
+                                              .where((t) => t.id == selectedId)
+                                              .firstOrNull ??
+                                          project.audioTracks.firstOrNull;
+                                      if (track == null) return;
+                                      _commitTrackVolume(track.id, v);
                                     },
                                     onDenoise: (enabled) {
                                       unawaited(
@@ -2514,19 +2857,30 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                                   )
                                 else if (recordMode)
                                   EditorAudioRecordPanel(
-                                    onConfirm: () =>
-                                        setState(() => _recordOpen = false),
-                                    onBack: () =>
-                                        setState(() => _recordOpen = false),
-                                    onElapsed: (elapsed) {
+                                    onConfirm: () {
                                       ref
                                           .read(editorPlaybackProvider.notifier)
-                                          .seekPlayheadToTimelineMs(
-                                            clips: project.videoClips,
-                                            timelineMs:
-                                                _recordOriginTimelineMs +
-                                                    elapsed,
-                                          );
+                                          .forceClearScrub();
+                                      setState(() => _recordOpen = false);
+                                    },
+                                    onBack: () {
+                                      ref
+                                          .read(editorPlaybackProvider.notifier)
+                                          .forceClearScrub();
+                                      setState(() => _recordOpen = false);
+                                    },
+                                    onElapsed: (elapsed) {
+                                      unawaited(
+                                        ref
+                                            .read(
+                                                editorPlaybackProvider.notifier)
+                                            .seekPlayheadToTimelineMs(
+                                              clips: project.videoClips,
+                                              timelineMs:
+                                                  _recordOriginTimelineMs +
+                                                      elapsed,
+                                            ),
+                                      );
                                     },
                                     onSave: (path, durationMs) async {
                                       return ref
@@ -2556,6 +2910,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                                   isAdding: isImporting,
                                   onAddMedia: _importVideos,
                                   onSelectOriginalAudio: _onSelectOriginalAudio,
+                                  onVideoClipTap: _onVideoClipTap,
                                   showAudioLanes: true,
                                   textTrimMode: false,
                                 ),
@@ -2775,6 +3130,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                                       onAddMedia: _importVideos,
                                       onSelectOriginalAudio:
                                           _onSelectOriginalAudio,
+                                      onVideoClipTap: _onVideoClipTap,
                                       showAudioLanes: true,
                                       textTrimMode: false,
                                       stickerTrimMode: _stickerTimelineTrimMode,
@@ -2802,7 +3158,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                                         return null;
                                       }(),
                                       onConfirm: _clearToolDrafts,
-                                      onAddPip: () async {
+                                      onAddPipVideo: () async {
                                         final playback =
                                             ref.read(editorPlaybackProvider);
                                         final timelineMs = playback.isReady
@@ -2818,22 +3174,23 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                                               context: context,
                                             );
                                       },
-                                      onScaleChangeEnd: (value) {
-                                        final id = ref.read(
-                                          selectedPipLayerIdProvider(
-                                            project.id,
-                                          ),
-                                        );
-                                        if (id == null) return;
-                                        PipLayer? layer;
-                                        for (final item
-                                            in project.pipLayers) {
-                                          if (item.id == id) {
-                                            layer = item;
-                                            break;
-                                          }
-                                        }
-                                        if (layer == null) return;
+                                      onAddPipImage: () async {
+                                        final playback =
+                                            ref.read(editorPlaybackProvider);
+                                        final timelineMs = playback.isReady
+                                            ? playback.position.inMilliseconds
+                                            : 0;
+                                        await ref
+                                            .read(
+                                              editorActionProvider.notifier,
+                                            )
+                                            .addPipImageLayer(
+                                              projectId: widget.projectId,
+                                              timelineStartMs: timelineMs,
+                                              context: context,
+                                            );
+                                      },
+                                      onChanged: (layer) {
                                         unawaited(
                                           ref
                                               .read(
@@ -2841,12 +3198,30 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                                               )
                                               .updatePipLayer(
                                                 projectId: widget.projectId,
-                                                layer: layer.copyWith(
-                                                  scale: value,
-                                                ),
+                                                layer: layer,
                                               ),
                                         );
                                       },
+                                      onBringToFront: () => unawaited(
+                                        _reorderSelectedPip(
+                                          OverlayOrderOp.bringToFront,
+                                        ),
+                                      ),
+                                      onBringForward: () => unawaited(
+                                        _reorderSelectedPip(
+                                          OverlayOrderOp.bringForward,
+                                        ),
+                                      ),
+                                      onSendBackward: () => unawaited(
+                                        _reorderSelectedPip(
+                                          OverlayOrderOp.sendBackward,
+                                        ),
+                                      ),
+                                      onSendToBack: () => unawaited(
+                                        _reorderSelectedPip(
+                                          OverlayOrderOp.sendToBack,
+                                        ),
+                                      ),
                                       onDelete: () async {
                                         final id = ref.read(
                                           selectedPipLayerIdProvider(
@@ -2854,7 +3229,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                                           ),
                                         );
                                         if (id == null) return;
-                                        await ref
+                                        final ok = await ref
                                             .read(
                                               editorActionProvider.notifier,
                                             )
@@ -2862,6 +3237,31 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                                               projectId: widget.projectId,
                                               layerId: id,
                                             );
+                                        if (!mounted) return;
+                                        if (ok) {
+                                          ref
+                                              .read(
+                                                selectedPipLayerIdProvider(
+                                                  project.id,
+                                                ).notifier,
+                                              )
+                                              .state = null;
+                                          ScaffoldMessenger.of(context)
+                                              .showSnackBar(
+                                            const SnackBar(
+                                              content: Text('PIP deleted'),
+                                            ),
+                                          );
+                                        } else {
+                                          ScaffoldMessenger.of(context)
+                                              .showSnackBar(
+                                            const SnackBar(
+                                              content: Text(
+                                                'Could not delete PIP',
+                                              ),
+                                            ),
+                                          );
+                                        }
                                       },
                                     ),
                                     EditorTimelineDock(
@@ -2874,6 +3274,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                                       onAddMedia: _importVideos,
                                       onSelectOriginalAudio:
                                           _onSelectOriginalAudio,
+                                      onVideoClipTap: _onVideoClipTap,
                                       showAudioLanes: true,
                                       textTrimMode: false,
                                     ),
@@ -2936,6 +3337,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                                       isAdding: isImporting,
                                       onAddMedia: _importVideos,
                                       onSelectOriginalAudio: _onSelectOriginalAudio,
+                                      onVideoClipTap: _onVideoClipTap,
                                       showAudioLanes: true,
                                       textTrimMode: _textTimelineTrimMode,
                                     ),
@@ -3088,19 +3490,25 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                                   },
                                 )
                           : speedMode && clips.isNotEmpty
-                              ? EditorAudioClipSpeedPanel(
+                              ? EditorVideoSpeedPanel(
                                   key: const ValueKey('video-speed-panel'),
-                                  speed: clips[safeIndex].speed,
+                                  clip: clips[safeIndex],
                                   onConfirm: _clearToolDrafts,
                                   onBack: _clearToolDrafts,
-                                  onSpeed: (value) {
+                                  onChanged: ({
+                                    speed,
+                                    speedCurve,
+                                    speedCurveMid,
+                                  }) {
                                     unawaited(
                                       ref
                                           .read(editorActionProvider.notifier)
                                           .updateVideoClipSpeed(
                                             projectId: widget.projectId,
                                             clipId: clips[safeIndex].id,
-                                            speed: value,
+                                            speed: speed,
+                                            speedCurve: speedCurve,
+                                            speedCurveMid: speedCurveMid,
                                           ),
                                     );
                                   },
@@ -3144,6 +3552,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                                       isAdding: isImporting,
                                       onAddMedia: _importVideos,
                                       onSelectOriginalAudio: _onSelectOriginalAudio,
+                                      onVideoClipTap: _onVideoClipTap,
                                       showAudioLanes: true,
                                       textTrimMode: _textTimelineTrimMode,
                                     ),
