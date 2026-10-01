@@ -26,6 +26,9 @@ class EditorAudioRecordPanel extends StatefulWidget {
     required this.onBack,
     required this.onSave,
     this.onElapsed,
+    this.onStarted,
+    this.onStopped,
+    this.onDiscard,
     this.recorder,
     this.permissionService,
     this.recordingPathFactory,
@@ -35,6 +38,15 @@ class EditorAudioRecordPanel extends StatefulWidget {
   final VoidCallback onBack;
   final Future<bool> Function(String path, int durationMs) onSave;
   final ValueChanged<int>? onElapsed;
+
+  /// Recording actually began — anchor the live take at the playhead.
+  final VoidCallback? onStarted;
+
+  /// Recording stopped with the final length (take not saved yet).
+  final ValueChanged<int>? onStopped;
+
+  /// Take was cancelled or the panel closed — drop the live preview.
+  final VoidCallback? onDiscard;
   final IMicRecorder? recorder;
   final PermissionService? permissionService;
 
@@ -129,6 +141,7 @@ class _EditorAudioRecordPanelState extends State<EditorAudioRecordPanel> {
           );
       await _recorder.start(filePath: path);
       if (!mounted) return;
+      widget.onStarted?.call();
       setState(() {
         _phase = _RecordPhase.recording;
         _filePath = path;
@@ -158,6 +171,7 @@ class _EditorAudioRecordPanelState extends State<EditorAudioRecordPanel> {
         _elapsedMs = elapsed;
         _startedAt = null;
       });
+      widget.onStopped?.call(elapsed);
     } catch (_) {
       if (!mounted) return;
       setState(() {
@@ -169,6 +183,7 @@ class _EditorAudioRecordPanelState extends State<EditorAudioRecordPanel> {
 
   Future<void> _discardFile() async {
     _ticker?.cancel();
+    widget.onDiscard?.call();
     final path = _filePath;
     _filePath = null;
     try {
@@ -231,7 +246,13 @@ class _EditorAudioRecordPanelState extends State<EditorAudioRecordPanel> {
     return EditorToolPanelShell(
       title: 'Record',
       onBack: () => unawaited(_close()),
-      onConfirm: () => unawaited(_close()),
+      onConfirm: () {
+        if (_phase == _RecordPhase.stopped && !_saving) {
+          unawaited(_onSave());
+        } else {
+          unawaited(_close());
+        }
+      },
       height: 188,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),

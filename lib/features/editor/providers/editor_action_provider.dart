@@ -1,14 +1,15 @@
 // Import and save actions for the video editor.
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-
 import '../../../core/api/api_result.dart';
 import '../../../core/services/permission_service.dart';
 import '../../../core/widgets/custom_dialog.dart';
 import '../../projects/models/audio_track.dart';
+import '../../projects/models/chroma_key_state.dart';
 import '../../projects/models/clip_filter_state.dart';
 import '../../projects/models/clip_transition.dart';
 import '../../projects/models/editor_project.dart';
@@ -19,9 +20,13 @@ import '../../projects/models/pip_layer.dart';
 import '../../projects/models/text_layer.dart';
 import '../../projects/models/video_clip.dart';
 import '../../projects/providers/projects_provider.dart';
+import '../models/caption_cue.dart';
+import '../utils/caption_audio_bake.dart';
 import '../utils/featured_music_audio_factory.dart';
 import '../utils/reverse_clip_bake.dart';
+import '../utils/silence_detect.dart';
 import '../utils/timeline_layout.dart';
+import 'editor_history_provider.dart';
 import 'editor_provider.dart';
 
 /// Editor mutations (import videos, future trim/export).
@@ -32,6 +37,14 @@ final editorActionProvider =
 
 /// Handles editor write operations.
 class EditorActionNotifier extends AsyncNotifier<void> {
+  /// Serializes text-layer persists so rapid multi-text drags don't overwrite
+  /// each other (read-modify-write races on disk).
+  Future<void> _textPersistChain = Future<void>.value();
+
+  /// Latest text layers after optimistic writes (avoids disk round-trips /
+  /// provider reload lag while dragging).
+  final Map<String, List<TextLayer>> _textLayersMemory = {};
+
   @override
   Future<void> build() async {}
 
@@ -102,7 +115,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
           videoClips: [...project.videoClips, ...data],
         );
         final saveResult =
-            await ref.read(projectRepositoryProvider).saveProject(updated);
+            await _persist(projectId, updated);
         switch (saveResult) {
           case Success():
             state = const AsyncData(null);
@@ -175,7 +188,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
         final updatedClips = List<VideoClip>.from(data.videoClips);
         updatedClips[index] = next;
 
-        final saveResult = await ref.read(projectRepositoryProvider).saveProject(
+        final saveResult = await _persist(projectId, 
               data.copyWith(
                 videoClips: recalculateTimelinePositions(updatedClips),
               ),
@@ -235,7 +248,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
         final updatedClips = List<VideoClip>.from(data.videoClips);
         updatedClips.insert(index + 1, duplicatedClip);
 
-        final saveResult = await ref.read(projectRepositoryProvider).saveProject(
+        final saveResult = await _persist(projectId, 
               data.copyWith(
                 videoClips: recalculateTimelinePositions(updatedClips),
               ),
@@ -295,7 +308,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
         );
 
         final saveResult =
-            await ref.read(projectRepositoryProvider).saveProject(
+            await _persist(projectId, 
                   data.copyWith(videoClips: updatedClips),
                 );
 
@@ -339,7 +352,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
           return false;
         }
 
-        final saveResult = await ref.read(projectRepositoryProvider).saveProject(
+        final saveResult = await _persist(projectId, 
               data.copyWith(
                 videoClips: recalculateTimelinePositions(remaining),
               ),
@@ -393,7 +406,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
           autoDuckMusic: autoDuckMusic ?? data.autoDuckMusic,
         );
         final saveResult =
-            await ref.read(projectRepositoryProvider).saveProject(updated);
+            await _persist(projectId, updated);
         switch (saveResult) {
           case Success():
             ref.invalidate(editorProjectProvider(projectId));
@@ -458,7 +471,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
         );
         final updated = project.copyWith(audioTracks: tracks);
         final saveResult =
-            await ref.read(projectRepositoryProvider).saveProject(updated);
+            await _persist(projectId, updated);
         switch (saveResult) {
           case Success():
             state = const AsyncData(null);
@@ -518,7 +531,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
       );
       final updated = project.copyWith(audioTracks: tracks);
       final saveResult =
-          await ref.read(projectRepositoryProvider).saveProject(updated);
+          await _persist(projectId, updated);
       switch (saveResult) {
         case Success():
           state = const AsyncData(null);
@@ -585,9 +598,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
         return false;
       case Success(:final data):
         final tracks = [...project.audioTracks, data.copyWith(lane: 1)];
-        final saveResult = await ref
-            .read(projectRepositoryProvider)
-            .saveProject(project.copyWith(audioTracks: tracks));
+        final saveResult = await _persist(projectId, project.copyWith(audioTracks: tracks));
         switch (saveResult) {
           case Success():
             state = const AsyncData(null);
@@ -642,9 +653,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
         originalFileName: title,
       );
       final tracks = [...project.audioTracks, track];
-      final saveResult = await ref
-          .read(projectRepositoryProvider)
-          .saveProject(project.copyWith(audioTracks: tracks));
+      final saveResult = await _persist(projectId, project.copyWith(audioTracks: tracks));
       switch (saveResult) {
         case Success():
           state = const AsyncData(null);
@@ -726,9 +735,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
       case Success(:final data):
         final placed = data.copyWith(lane: 0);
         final tracks = [placed, ...project.audioTracks];
-        final saveResult = await ref
-            .read(projectRepositoryProvider)
-            .saveProject(project.copyWith(
+        final saveResult = await _persist(projectId, project.copyWith(
               audioTracks: tracks,
               originalAudioMuted: true,
             ));
@@ -769,9 +776,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
         tracks[index] = tracks[index].copyWith(
           timelineStartMs: clampAudioTimelineStartMs(timelineStartMs),
         );
-        final saveResult = await ref
-            .read(projectRepositoryProvider)
-            .saveProject(data.copyWith(audioTracks: tracks));
+        final saveResult = await _persist(projectId, data.copyWith(audioTracks: tracks));
         switch (saveResult) {
           case Success():
             ref.invalidate(editorProjectProvider(projectId));
@@ -829,9 +834,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
           bassBoost: bassBoost?.clamp(0.0, 1.0).toDouble(),
           loop: loop,
         );
-        final saveResult = await ref
-            .read(projectRepositoryProvider)
-            .saveProject(data.copyWith(audioTracks: tracks));
+        final saveResult = await _persist(projectId, data.copyWith(audioTracks: tracks));
         switch (saveResult) {
           case Success():
             ref.invalidate(editorProjectProvider(projectId));
@@ -871,9 +874,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
           );
           return false;
         }
-        final saveResult = await ref
-            .read(projectRepositoryProvider)
-            .saveProject(data.copyWith(audioTracks: remaining));
+        final saveResult = await _persist(projectId, data.copyWith(audioTracks: remaining));
         switch (saveResult) {
           case Success():
             state = const AsyncData(null);
@@ -924,9 +925,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
           trimEndMs: trimmed.endMs,
           timelineStartMs: clampAudioTimelineStartMs(timelineStartMs),
         );
-        final saveResult = await ref
-            .read(projectRepositoryProvider)
-            .saveProject(data.copyWith(audioTracks: tracks));
+        final saveResult = await _persist(projectId, data.copyWith(audioTracks: tracks));
         switch (saveResult) {
           case Success():
             ref.invalidate(editorProjectProvider(projectId));
@@ -970,9 +969,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
         final tracks = [...data.audioTracks];
         tracks[index] = split.left;
         tracks.insert(index + 1, split.right);
-        final saveResult = await ref
-            .read(projectRepositoryProvider)
-            .saveProject(data.copyWith(audioTracks: tracks));
+        final saveResult = await _persist(projectId, data.copyWith(audioTracks: tracks));
         switch (saveResult) {
           case Success():
             state = const AsyncData(null);
@@ -1038,7 +1035,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
         final clips = [...data.videoClips];
         clips[index] = left;
         clips.insert(index + 1, right);
-        final saveResult = await ref.read(projectRepositoryProvider).saveProject(
+        final saveResult = await _persist(projectId, 
               data.copyWith(videoClips: recalculateTimelinePositions(clips)),
             );
         switch (saveResult) {
@@ -1091,7 +1088,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
           );
 
           final saveResult =
-              await ref.read(projectRepositoryProvider).saveProject(
+              await _persist(projectId, 
                     data.copyWith(videoClips: clips),
                   );
           switch (saveResult) {
@@ -1135,7 +1132,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
           rotation: nextRotation,
           flipHorizontal: flipHorizontal,
         );
-        final saveResult = await ref.read(projectRepositoryProvider).saveProject(
+        final saveResult = await _persist(projectId, 
               data.copyWith(videoClips: clips),
             );
         switch (saveResult) {
@@ -1176,7 +1173,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
           speedCurve: speedCurve,
           speedCurveMid: speedCurveMid,
         );
-        final saveResult = await ref.read(projectRepositoryProvider).saveProject(
+        final saveResult = await _persist(projectId, 
               data.copyWith(videoClips: recalculateTimelinePositions(clips)),
             );
         switch (saveResult) {
@@ -1200,9 +1197,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
       case Failure():
         return false;
       case Success(:final data):
-        final saveResult = await ref
-            .read(projectRepositoryProvider)
-            .saveProject(data.copyWith(look: look));
+        final saveResult = await _persist(projectId, data.copyWith(look: look));
         switch (saveResult) {
           case Success():
             ref.invalidate(editorProjectProvider(projectId));
@@ -1229,9 +1224,39 @@ class EditorActionNotifier extends AsyncNotifier<void> {
         if (index < 0) return false;
         final clips = [...data.videoClips];
         clips[index] = clips[index].copyWith(filter: filter);
-        final saveResult = await ref.read(projectRepositoryProvider).saveProject(
+        final saveResult = await _persist(projectId, 
               data.copyWith(videoClips: clips),
             );
+        switch (saveResult) {
+          case Success():
+            ref.invalidate(editorProjectProvider(projectId));
+            return true;
+          case Failure():
+            return false;
+        }
+    }
+  }
+
+  /// Persists a clip's chroma key (background removal) settings.
+  Future<bool> updateClipChromaKey({
+    required String projectId,
+    required String clipId,
+    required ChromaKeyState chromaKey,
+  }) async {
+    final projectResult =
+        await ref.read(projectRepositoryProvider).getProject(projectId);
+    switch (projectResult) {
+      case Failure():
+        return false;
+      case Success(:final data):
+        final index = data.videoClips.indexWhere((clip) => clip.id == clipId);
+        if (index < 0) return false;
+        final clips = [...data.videoClips];
+        clips[index] = clips[index].copyWith(chromaKey: chromaKey);
+        final saveResult = await _persist(
+          projectId,
+          data.copyWith(videoClips: clips),
+        );
         switch (saveResult) {
           case Success():
             ref.invalidate(editorProjectProvider(projectId));
@@ -1261,7 +1286,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
         clips[index] = current.copyWith(
           filter: current.filter.copyWith(tint: tint.clamp(-1.0, 1.0)),
         );
-        final saveResult = await ref.read(projectRepositoryProvider).saveProject(
+        final saveResult = await _persist(projectId, 
               data.copyWith(videoClips: clips),
             );
         switch (saveResult) {
@@ -1301,9 +1326,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
           timelineStartMs: track.timelineStartMs + track.visibleDurationMs,
         );
         final tracks = [...data.audioTracks]..insert(index + 1, copy);
-        final saveResult = await ref
-            .read(projectRepositoryProvider)
-            .saveProject(data.copyWith(audioTracks: tracks));
+        final saveResult = await _persist(projectId, data.copyWith(audioTracks: tracks));
         switch (saveResult) {
           case Success():
             state = const AsyncData(null);
@@ -1387,13 +1410,16 @@ class EditorActionNotifier extends AsyncNotifier<void> {
           text: text,
           timelineStartMs: timelineStartMs,
           durationMs: durationMs,
+          x: 0.0,
+          y: -0.22,
+          alignment: 'center',
         );
         final updated = data.copyWith(
           textLayers: [...data.textLayers, layer],
           overlayStack: pushOverlayToFront(data.resolvedOverlayStack, layer.id),
         );
         final saveResult =
-            await ref.read(projectRepositoryProvider).saveProject(updated);
+            await _persist(projectId, updated);
         switch (saveResult) {
           case Success():
             state = const AsyncData(null);
@@ -1436,7 +1462,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
         layers[index] = layers[index].copyWith(text: text);
         final updated = data.copyWith(textLayers: layers);
         final saveResult =
-            await ref.read(projectRepositoryProvider).saveProject(updated);
+            await _persist(projectId, updated);
         switch (saveResult) {
           case Success():
             state = const AsyncData(null);
@@ -1502,9 +1528,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
           animationType: animationType,
           animationDurationMs: animationDurationMs,
         );
-        final saveResult = await ref
-            .read(projectRepositoryProvider)
-            .saveProject(data.copyWith(textLayers: layers));
+        final saveResult = await _persist(projectId, data.copyWith(textLayers: layers));
         switch (saveResult) {
           case Success():
             ref.invalidate(editorProjectProvider(projectId));
@@ -1543,9 +1567,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
           loopAnimation: loopAnimation,
           loopAnimationDurationMs: loopAnimationDurationMs,
         );
-        final saveResult = await ref
-            .read(projectRepositoryProvider)
-            .saveProject(data.copyWith(textLayers: layers));
+        final saveResult = await _persist(projectId, data.copyWith(textLayers: layers));
         switch (saveResult) {
           case Success():
             ref.invalidate(editorProjectProvider(projectId));
@@ -1580,9 +1602,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
           scale: scale,
           rotation: rotation,
         );
-        final saveResult = await ref
-            .read(projectRepositoryProvider)
-            .saveProject(data.copyWith(textLayers: layers));
+        final saveResult = await _persist(projectId, data.copyWith(textLayers: layers));
         switch (saveResult) {
           case Success():
             ref.invalidate(editorProjectProvider(projectId));
@@ -1594,30 +1614,62 @@ class EditorActionNotifier extends AsyncNotifier<void> {
   }
 
   /// Updates a text layer with a complete updated layer object.
+  ///
+  /// Writes are queued so dragging text A then text B cannot lose A's position.
   Future<bool> updateTextLayerComplete({
     required String projectId,
     required TextLayer layer,
   }) async {
-    final projectResult =
-        await ref.read(projectRepositoryProvider).getProject(projectId);
-    switch (projectResult) {
+    EditorProject? data =
+        ref.read(editorProjectProvider(projectId)).asData?.value;
+    final mem = _textLayersMemory[projectId];
+    if (data != null && mem != null) {
+      data = data.copyWith(textLayers: mem);
+    }
+    if (data == null) {
+      final projectResult =
+          await ref.read(projectRepositoryProvider).getProject(projectId);
+      switch (projectResult) {
+        case Failure():
+          return false;
+        case Success(:final data):
+          final base = mem != null
+              ? data.copyWith(textLayers: mem)
+              : data;
+          return _persistTextLayer(
+            projectId: projectId,
+            project: base,
+            layer: layer,
+          );
+      }
+    }
+    return _persistTextLayer(
+      projectId: projectId,
+      project: data,
+      layer: layer,
+    );
+  }
+
+  Future<bool> _persistTextLayer({
+    required String projectId,
+    required EditorProject project,
+    required TextLayer layer,
+  }) async {
+    final index = project.textLayers.indexWhere((l) => l.id == layer.id);
+    if (index < 0) return false;
+    final layers = [...project.textLayers];
+    layers[index] = layer;
+    // Optimistic memory first — next drag sees this immediately, no lag.
+    _textLayersMemory[projectId] = layers;
+    final saveResult =
+        await _persist(projectId, project.copyWith(textLayers: layers));
+    switch (saveResult) {
+      case Success():
+        // Soft refresh — do NOT await; keeps drag/switch buttery.
+        ref.invalidate(editorProjectProvider(projectId));
+        return true;
       case Failure():
         return false;
-      case Success(:final data):
-        final index = data.textLayers.indexWhere((l) => l.id == layer.id);
-        if (index < 0) return false;
-        final layers = [...data.textLayers];
-        layers[index] = layer;
-        final saveResult = await ref
-            .read(projectRepositoryProvider)
-            .saveProject(data.copyWith(textLayers: layers));
-        switch (saveResult) {
-          case Success():
-            ref.invalidate(editorProjectProvider(projectId));
-            return true;
-          case Failure():
-            return false;
-        }
     }
   }
 
@@ -1650,9 +1702,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
           );
           return false;
         }
-        final saveResult = await ref
-            .read(projectRepositoryProvider)
-            .saveProject(data.copyWith(
+        final saveResult = await _persist(projectId, data.copyWith(
           textLayers: remaining,
           overlayStack: removeOverlayId(data.resolvedOverlayStack, layerId),
         ));
@@ -1710,9 +1760,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
         );
         final layers = [...data.textLayers];
         layers.insert(index + 1, copy);
-        final saveResult = await ref
-            .read(projectRepositoryProvider)
-            .saveProject(data.copyWith(
+        final saveResult = await _persist(projectId, data.copyWith(
           textLayers: layers,
           overlayStack: pushOverlayToFront(data.resolvedOverlayStack, copy.id),
         ));
@@ -1759,9 +1807,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
           trimStartMs: clampedStart,
           trimEndMs: clampedEnd,
         );
-        final saveResult = await ref
-            .read(projectRepositoryProvider)
-            .saveProject(data.copyWith(textLayers: layers));
+        final saveResult = await _persist(projectId, data.copyWith(textLayers: layers));
         switch (saveResult) {
           case Success():
             ref.invalidate(editorProjectProvider(projectId));
@@ -1790,9 +1836,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
         layers[index] = layers[index].copyWith(
           timelineStartMs: timelineStartMs.clamp(0, data.timelineDurationMs),
         );
-        final saveResult = await ref
-            .read(projectRepositoryProvider)
-            .saveProject(data.copyWith(textLayers: layers));
+        final saveResult = await _persist(projectId, data.copyWith(textLayers: layers));
         switch (saveResult) {
           case Success():
             ref.invalidate(editorProjectProvider(projectId));
@@ -1980,7 +2024,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
           pushOverlayToFront(project.resolvedOverlayStack, layer.id),
     );
     final saveResult =
-        await ref.read(projectRepositoryProvider).saveProject(updated);
+        await _persist(projectId, updated);
     switch (saveResult) {
       case Success():
         state = const AsyncData(null);
@@ -2013,7 +2057,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
               data.pipLayers.where((l) => l.id != layerId).toList();
           if (remaining.length == data.pipLayers.length) return false;
           final saveResult =
-              await ref.read(projectRepositoryProvider).saveProject(
+              await _persist(projectId, 
                     data.copyWith(
                       pipLayers: remaining,
                       overlayStack:
@@ -2053,9 +2097,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
         if (index < 0) return false;
         final layers = [...data.pipLayers];
         layers[index] = layer;
-        final saveResult = await ref
-            .read(projectRepositoryProvider)
-            .saveProject(data.copyWith(pipLayers: layers));
+        final saveResult = await _persist(projectId, data.copyWith(pipLayers: layers));
         switch (saveResult) {
           case Success():
             ref.invalidate(editorProjectProvider(projectId));
@@ -2110,13 +2152,15 @@ class EditorActionNotifier extends AsyncNotifier<void> {
           glyph: glyph,
           sourcePath: sourcePath,
           isAnimated: isAnimated,
+          x: 0.12,
+          y: -0.18,
         );
         final updated = data.copyWith(
           stickerLayers: [...data.stickerLayers, layer],
           overlayStack: pushOverlayToFront(data.resolvedOverlayStack, layer.id),
         );
         final saveResult =
-            await ref.read(projectRepositoryProvider).saveProject(updated);
+            await _persist(projectId, updated);
         switch (saveResult) {
           case Success():
             state = const AsyncData(null);
@@ -2181,9 +2225,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
           sourcePath: sourcePath,
           isAnimated: isAnimated,
         );
-        final saveResult = await ref
-            .read(projectRepositoryProvider)
-            .saveProject(data.copyWith(stickerLayers: layers));
+        final saveResult = await _persist(projectId, data.copyWith(stickerLayers: layers));
         switch (saveResult) {
           case Success():
             ref.invalidate(editorProjectProvider(projectId));
@@ -2212,9 +2254,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
         final remaining =
             data.stickerLayers.where((l) => l.id != layerId).toList();
         if (remaining.length == data.stickerLayers.length) return false;
-        final saveResult = await ref
-            .read(projectRepositoryProvider)
-            .saveProject(data.copyWith(
+        final saveResult = await _persist(projectId, data.copyWith(
           stickerLayers: remaining,
           overlayStack: removeOverlayId(data.resolvedOverlayStack, layerId),
         ));
@@ -2260,9 +2300,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
         );
         final layers = [...data.stickerLayers];
         layers.insert(index + 1, copy);
-        final saveResult = await ref
-            .read(projectRepositoryProvider)
-            .saveProject(data.copyWith(
+        final saveResult = await _persist(projectId, data.copyWith(
           stickerLayers: layers,
           overlayStack: pushOverlayToFront(data.resolvedOverlayStack, copy.id),
         ));
@@ -2302,9 +2340,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
           id: overlayId,
           op: op,
         );
-        final saveResult = await ref
-            .read(projectRepositoryProvider)
-            .saveProject(data.copyWith(overlayStack: next));
+        final saveResult = await _persist(projectId, data.copyWith(overlayStack: next));
         switch (saveResult) {
           case Success():
             ref.invalidate(editorProjectProvider(projectId));
@@ -2346,9 +2382,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
         final layers = [...data.stickerLayers];
         layers[index] = updated;
         
-        final saveResult = await ref
-            .read(projectRepositoryProvider)
-            .saveProject(data.copyWith(stickerLayers: layers));
+        final saveResult = await _persist(projectId, data.copyWith(stickerLayers: layers));
         switch (saveResult) {
           case Success():
             ref.invalidate(editorProjectProvider(projectId));
@@ -2403,9 +2437,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
           trimStartMs: nextTrimStart,
           trimEndMs: nextTrimEnd,
         );
-        final saveResult = await ref
-            .read(projectRepositoryProvider)
-            .saveProject(data.copyWith(stickerLayers: layers));
+        final saveResult = await _persist(projectId, data.copyWith(stickerLayers: layers));
         switch (saveResult) {
           case Success():
             ref.invalidate(editorProjectProvider(projectId));
@@ -2433,9 +2465,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
         final layers = [...data.stickerLayers];
         layers[index] = layer;
         
-        final saveResult = await ref
-            .read(projectRepositoryProvider)
-            .saveProject(data.copyWith(stickerLayers: layers));
+        final saveResult = await _persist(projectId, data.copyWith(stickerLayers: layers));
         switch (saveResult) {
           case Success():
             ref.invalidate(editorProjectProvider(projectId));
@@ -2491,9 +2521,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
         layers[index] = left;
         layers.insert(index + 1, right);
         
-        final saveResult = await ref
-            .read(projectRepositoryProvider)
-            .saveProject(data.copyWith(
+        final saveResult = await _persist(projectId, data.copyWith(
           textLayers: layers,
           overlayStack: pushOverlayToFront(data.resolvedOverlayStack, right.id),
         ));
@@ -2556,6 +2584,615 @@ class EditorActionNotifier extends AsyncNotifier<void> {
             ref.invalidate(stickersProvider);
             return Success(data.id);
         }
+    }
+  }
+
+  /// Persists [updated] and records the on-disk snapshot for undo.
+  /// Transcribes every video clip and drops subtitle text layers on top.
+  ///
+  /// [languageCode] is an optional ISO-639-1 hint. [onProgress] reports 0…1 as
+  /// clips are processed. Returns the number of captions added, or a failure
+  /// message the UI can show directly.
+  Future<({int captionCount, String? errorMessage, String? warningMessage})>
+      autoCaptionProject({
+    required String projectId,
+    String? languageCode,
+    CaptionStyle style = CaptionStyle.classic,
+    bool includeVoiceovers = true,
+    void Function(double progress)? onProgress,
+  }) async {
+    final stt = ref.read(speechToTextRepositoryProvider);
+    if (!stt.isConfigured) {
+      return (
+        captionCount: 0,
+        errorMessage:
+            'Auto Caption needs a speech key. Add STT_API_KEY to your .env file.',
+        warningMessage: null,
+      );
+    }
+
+    final projectResult =
+        await ref.read(projectRepositoryProvider).getProject(projectId);
+    late final EditorProject project;
+    switch (projectResult) {
+      case Failure(:final message):
+        return (
+          captionCount: 0,
+          errorMessage: message,
+          warningMessage: null,
+        );
+      case Success(:final data):
+        project = data;
+    }
+
+    final clips = project.videoClips;
+    if (clips.isEmpty) {
+      return (
+        captionCount: 0,
+        errorMessage: 'Add a video first.',
+        warningMessage: null,
+      );
+    }
+
+    // Muted or silenced tracks contribute nothing the viewer can hear.
+    final voiceTracks = includeVoiceovers
+        ? project.audioTracks
+            .where((track) => !track.muted && track.volume > 0.01)
+            .toList()
+        : const <AudioTrack>[];
+
+    // Original clip audio is skipped when the project mutes it, unless there
+    // is no other speech source to fall back on.
+    final useClipAudio =
+        !project.originalAudioMuted || voiceTracks.isEmpty;
+    final sourceCount = (useClipAudio ? clips.length : 0) + voiceTracks.length;
+    if (sourceCount == 0) {
+      return (
+        captionCount: 0,
+        errorMessage: 'No audible speech to caption.',
+        warningMessage: null,
+      );
+    }
+
+    final cues = <CaptionCue>[];
+    String? lastError;
+    var failedSources = 0;
+    var done = 0;
+
+    void reportProgress() {
+      done++;
+      onProgress?.call((done / sourceCount) * 0.9);
+    }
+
+    if (useClipAudio) {
+      for (final clip in clips) {
+        final audioPath =
+            await bakeClipAudioForStt(projectId: projectId, clip: clip);
+        // No audio stream on this clip — nothing to transcribe, keep going.
+        if (audioPath == null) {
+          reportProgress();
+          continue;
+        }
+
+        final sourceSpanMs = clip.playsReversedBake
+            ? clip.visibleDurationMs
+            : clip.trimmedSourceDurationMs;
+        final result = await stt.transcribe(
+          audioPath: audioPath,
+          audioDurationMs: sourceSpanMs,
+          languageCode: languageCode,
+        );
+        switch (result) {
+          case Failure(:final message):
+            lastError = message;
+            failedSources++;
+          case Success(:final data):
+            cues.addAll(
+              _offsetCues(
+                data,
+                timelineStartMs: clip.timelineStartMs,
+                sourceSpanMs: sourceSpanMs,
+                timelineSpanMs: clip.visibleDurationMs,
+              ),
+            );
+        }
+        reportProgress();
+      }
+    }
+
+    for (final track in voiceTracks) {
+      final audioPath =
+          await bakeAudioTrackForStt(projectId: projectId, track: track);
+      if (audioPath == null) {
+        reportProgress();
+        continue;
+      }
+
+      final sourceSpanMs = track.trimmedSourceDurationMs;
+      final result = await stt.transcribe(
+        audioPath: audioPath,
+        audioDurationMs: sourceSpanMs,
+        languageCode: languageCode,
+      );
+      switch (result) {
+        case Failure(:final message):
+          lastError = message;
+          failedSources++;
+        case Success(:final data):
+          cues.addAll(
+            _offsetCues(
+              data,
+              timelineStartMs: track.timelineStartMs,
+              sourceSpanMs: sourceSpanMs,
+              timelineSpanMs: track.visibleDurationMs,
+            ),
+          );
+      }
+      reportProgress();
+    }
+
+    unawaited(clearSttCache(projectId));
+    onProgress?.call(0.95);
+
+    if (cues.isEmpty) {
+      return (
+        captionCount: 0,
+        errorMessage: lastError ?? 'No speech found in this project.',
+        warningMessage: null,
+      );
+    }
+
+    final timelineEndMs = clips.fold<int>(0, (max, clip) {
+      final end = clip.timelineStartMs + clip.visibleDurationMs;
+      return end > max ? end : max;
+    });
+    final normalized =
+        normalizeCaptionCues(cues, videoDurationMs: timelineEndMs);
+    if (normalized.isEmpty) {
+      return (
+        captionCount: 0,
+        errorMessage: 'No speech found in this project.',
+        warningMessage: null,
+      );
+    }
+
+    // Some sources failed but others produced text — keep what we got and say
+    // which part is missing rather than throwing the whole run away.
+    final warning = failedSources > 0
+        ? '$failedSources of $sourceCount parts failed: ${lastError ?? 'unknown error'}'
+        : null;
+
+    // Re-running replaces the previous batch instead of stacking on top of it.
+    final layers = [
+      ...project.textLayers.where((layer) => !layer.isCaption),
+      ...normalized.map((cue) => captionCueToTextLayer(cue, style: style)),
+    ];
+    final saveResult =
+        await _persist(projectId, project.copyWith(textLayers: layers));
+    switch (saveResult) {
+      case Failure(:final message):
+        return (
+          captionCount: 0,
+          errorMessage: message,
+          warningMessage: null,
+        );
+      case Success():
+        _textLayersMemory[projectId] = layers;
+        ref.invalidate(editorProjectProvider(projectId));
+        onProgress?.call(1);
+        return (
+          captionCount: normalized.length,
+          errorMessage: null,
+          warningMessage: warning,
+        );
+    }
+  }
+
+  /// Splits the video track at every position in [beatTimelineMs].
+  ///
+  /// Positions are timeline milliseconds. Beats that land inside a reversed
+  /// clip are skipped, because re-cutting one needs a fresh reverse bake per
+  /// piece. Everything is cut in memory and saved once, so the whole sync is a
+  /// single undo step.
+  Future<({int cutCount, String? errorMessage})> syncCutsToBeat({
+    required String projectId,
+    required List<int> beatTimelineMs,
+  }) async {
+    if (beatTimelineMs.isEmpty) {
+      return (cutCount: 0, errorMessage: 'No beats to cut on.');
+    }
+
+    final projectResult =
+        await ref.read(projectRepositoryProvider).getProject(projectId);
+    late final EditorProject project;
+    switch (projectResult) {
+      case Failure(:final message):
+        return (cutCount: 0, errorMessage: message);
+      case Success(:final data):
+        project = data;
+    }
+
+    if (project.videoClips.isEmpty) {
+      return (cutCount: 0, errorMessage: 'Add a video first.');
+    }
+
+    var clips = recalculateTimelinePositions([...project.videoClips]);
+    final beats = [...beatTimelineMs]..sort();
+    var cuts = 0;
+    var skippedReversed = 0;
+
+    for (final beat in beats) {
+      final index = clips.indexWhere(
+        (clip) =>
+            beat > clip.timelineStartMs &&
+            beat < clip.timelineStartMs + clip.visibleDurationMs,
+      );
+      if (index < 0) continue;
+      if (clips[index].reversed) {
+        skippedReversed++;
+        continue;
+      }
+
+      final split = splitVideoClipAtPlayhead(
+        clip: clips[index],
+        playheadTimelineMs: beat,
+      );
+      // Null means the cut would leave a piece below the minimum length.
+      if (split == null) continue;
+
+      final next = [...clips];
+      next[index] = split.left;
+      next.insert(index + 1, split.right);
+      // Positions must be refreshed before the next beat is located.
+      clips = recalculateTimelinePositions(next);
+      cuts++;
+    }
+
+    if (cuts == 0) {
+      return (
+        cutCount: 0,
+        errorMessage: skippedReversed > 0
+            ? 'Beats only landed on reversed clips, which cannot be cut.'
+            : 'No beat landed inside a clip.',
+      );
+    }
+
+    final saveResult =
+        await _persist(projectId, project.copyWith(videoClips: clips));
+    switch (saveResult) {
+      case Failure(:final message):
+        return (cutCount: 0, errorMessage: message);
+      case Success():
+        ref.invalidate(editorProjectProvider(projectId));
+        return (
+          cutCount: cuts,
+          errorMessage: skippedReversed > 0
+              ? '$skippedReversed beats skipped on reversed clips'
+              : null,
+        );
+    }
+  }
+
+  /// Restyles every existing Auto Caption layer without re-transcribing.
+  Future<bool> restyleCaptions({
+    required String projectId,
+    required CaptionStyle style,
+  }) async {
+    final projectResult =
+        await ref.read(projectRepositoryProvider).getProject(projectId);
+    switch (projectResult) {
+      case Failure():
+        return false;
+      case Success(:final data):
+        if (!data.textLayers.any((layer) => layer.isCaption)) return false;
+        final layers = [
+          for (final layer in data.textLayers)
+            if (!layer.isCaption)
+              layer
+            else
+              // Keep id and timing; swap only the look.
+              captionCueToTextLayer(
+                CaptionCue(
+                  startMs: layer.timelineStartMs,
+                  endMs: layer.timelineStartMs + layer.durationMs,
+                  text: layer.text,
+                ),
+                style: style,
+              ).copyWith(id: layer.id),
+        ];
+        final saveResult =
+            await _persist(projectId, data.copyWith(textLayers: layers));
+        switch (saveResult) {
+          case Failure():
+            return false;
+          case Success():
+            _textLayersMemory[projectId] = layers;
+            ref.invalidate(editorProjectProvider(projectId));
+            return true;
+        }
+    }
+  }
+
+  /// Removes every Auto Caption layer, leaving hand-written text alone.
+  ///
+  /// Returns how many captions were deleted.
+  Future<int> clearCaptions(String projectId) async {
+    final projectResult =
+        await ref.read(projectRepositoryProvider).getProject(projectId);
+    switch (projectResult) {
+      case Failure():
+        return 0;
+      case Success(:final data):
+        final layers =
+            data.textLayers.where((layer) => !layer.isCaption).toList();
+        final removed = data.textLayers.length - layers.length;
+        if (removed == 0) return 0;
+
+        final saveResult =
+            await _persist(projectId, data.copyWith(textLayers: layers));
+        switch (saveResult) {
+          case Failure():
+            return 0;
+          case Success():
+            _textLayersMemory[projectId] = layers;
+            ref.read(selectedTextLayerIdProvider(projectId).notifier).state =
+                null;
+            ref.invalidate(editorProjectProvider(projectId));
+            return removed;
+        }
+    }
+  }
+
+  /// Shifts engine-relative [cues] onto the timeline, correcting for speed.
+  List<CaptionCue> _offsetCues(
+    List<CaptionCue> cues, {
+    required int timelineStartMs,
+    required int sourceSpanMs,
+    required int timelineSpanMs,
+  }) {
+    final scale = sourceSpanMs <= 0 ? 1.0 : timelineSpanMs / sourceSpanMs;
+    return [
+      for (final cue in cues)
+        CaptionCue(
+          startMs: timelineStartMs + (cue.startMs * scale).round(),
+          endMs: timelineStartMs + (cue.endMs * scale).round(),
+          text: cue.text,
+          words: [
+            for (final word in cue.words)
+              word.shifted(deltaMs: timelineStartMs, scale: scale),
+          ],
+        ),
+    ];
+  }
+
+  /// Splits [clipId] into speech-only pieces, dropping the silent gaps.
+  ///
+  /// [noiseDb] is the loudness floor and [minSilenceMs] the shortest pause that
+  /// counts as silence. Returns how many pieces replaced the original clip.
+  Future<({int pieceCount, String? errorMessage})> aiCutSilence({
+    required String projectId,
+    required String clipId,
+    double noiseDb = -32,
+    int minSilenceMs = 600,
+  }) async {
+    final projectResult =
+        await ref.read(projectRepositoryProvider).getProject(projectId);
+    late final EditorProject project;
+    switch (projectResult) {
+      case Failure(:final message):
+        return (pieceCount: 0, errorMessage: message);
+      case Success(:final data):
+        project = data;
+    }
+
+    final index = project.videoClips.indexWhere((c) => c.id == clipId);
+    if (index < 0) {
+      return (pieceCount: 0, errorMessage: 'Select a video clip first.');
+    }
+    final clip = project.videoClips[index];
+    if (clip.reversed) {
+      return (
+        pieceCount: 0,
+        errorMessage: 'Turn off Reverse before running AI Cut.',
+      );
+    }
+
+    final silences = await detectSilence(
+      sourcePath: clip.sourcePath,
+      fromMs: clip.trimStartMs,
+      toMs: clip.effectiveTrimEndMs,
+      noiseDb: noiseDb,
+      minSilenceMs: minSilenceMs,
+    );
+    if (silences.isEmpty) {
+      return (pieceCount: 0, errorMessage: 'No silence found in this clip.');
+    }
+
+    final speech = speechRangesFromSilence(
+      silences: silences,
+      fromMs: clip.trimStartMs,
+      toMs: clip.effectiveTrimEndMs,
+      minSegmentMs: kMinTrimDurationMs,
+    );
+    if (speech.isEmpty) {
+      return (
+        pieceCount: 0,
+        errorMessage: 'This clip is almost entirely silent.',
+      );
+    }
+    if (speech.length == 1 &&
+        speech.first.startMs <= clip.trimStartMs &&
+        speech.first.endMs >= clip.effectiveTrimEndMs) {
+      return (pieceCount: 0, errorMessage: 'No silence found in this clip.');
+    }
+
+    final pieces = <VideoClip>[
+      for (var i = 0; i < speech.length; i++)
+        clip.copyWith(
+          id: i == 0 ? clip.id : VideoClip.newId(),
+          trimStartMs: speech[i].startMs,
+          trimEndMs: speech[i].endMs,
+          clearReversedCachePath: true,
+        ),
+    ];
+
+    final clips = [...project.videoClips]
+      ..removeAt(index)
+      ..insertAll(index, pieces);
+
+    final saveResult = await _persist(
+      projectId,
+      project.copyWith(videoClips: recalculateTimelinePositions(clips)),
+    );
+    switch (saveResult) {
+      case Failure(:final message):
+        return (pieceCount: 0, errorMessage: message);
+      case Success():
+        ref.invalidate(editorProjectProvider(projectId));
+        ref.read(selectedClipIndexProvider(projectId).notifier).state = index;
+        return (pieceCount: pieces.length, errorMessage: null);
+    }
+  }
+
+  /// Persists a confirmed Canvas change (preset + content pan / zoom).
+  Future<bool> updateCanvas({
+    required String projectId,
+    required ProjectCanvas canvas,
+  }) async {
+    final projectResult =
+        await ref.read(projectRepositoryProvider).getProject(projectId);
+    switch (projectResult) {
+      case Failure():
+        return false;
+      case Success(:final data):
+        final saveResult =
+            await _persist(projectId, data.copyWith(canvas: canvas));
+        switch (saveResult) {
+          case Success():
+            ref.invalidate(editorProjectProvider(projectId));
+            ref.invalidate(projectsListProvider);
+            return true;
+          case Failure():
+            return false;
+        }
+    }
+  }
+
+  /// Persists a confirmed Crop change on one clip.
+  ///
+  /// [extraRotationDegrees] is added to the clip's existing rotation, matching
+  /// how the crop panel reports a relative turn rather than an absolute angle.
+  Future<bool> updateClipCrop({
+    required String projectId,
+    required String clipId,
+    required int cropZoom,
+    required double cropOffsetX,
+    required double cropOffsetY,
+    required String cropAspectKey,
+    int extraRotationDegrees = 0,
+  }) async {
+    final projectResult =
+        await ref.read(projectRepositoryProvider).getProject(projectId);
+    switch (projectResult) {
+      case Failure():
+        return false;
+      case Success(:final data):
+        final index = data.videoClips.indexWhere((clip) => clip.id == clipId);
+        if (index < 0) return false;
+        final clips = [...data.videoClips];
+        final clip = clips[index];
+        clips[index] = clip.copyWith(
+          cropZoom: cropZoom,
+          cropOffsetX: cropOffsetX,
+          cropOffsetY: cropOffsetY,
+          cropAspectKey: cropAspectKey,
+          rotation: (clip.rotation + extraRotationDegrees) % 360,
+        );
+        final saveResult =
+            await _persist(projectId, data.copyWith(videoClips: clips));
+        switch (saveResult) {
+          case Success():
+            ref.invalidate(editorProjectProvider(projectId));
+            ref.invalidate(projectsListProvider);
+            return true;
+          case Failure():
+            return false;
+        }
+    }
+  }
+
+  Future<Result<EditorProject>> _persist(
+    String projectId,
+    EditorProject updated, {
+    bool recordHistory = true,
+  }) async {
+    if (recordHistory) {
+      final existing =
+          await ref.read(projectRepositoryProvider).getProject(projectId);
+      if (existing case Success(:final data)) {
+        ref.read(editorHistoryProvider(projectId).notifier).pushUndo(data);
+      }
+    }
+    return ref.read(projectRepositoryProvider).saveProject(updated);
+  }
+
+  /// Reverts the last committed edit.
+  Future<bool> undo(String projectId) async {
+    final history = ref.read(editorHistoryProvider(projectId));
+    if (!history.canUndo) return false;
+
+    final snapshot =
+        ref.read(editorHistoryProvider(projectId).notifier).popUndo();
+    if (snapshot == null) return false;
+
+    // The drag cache holds the pre-undo text layers. Left in place, the next
+    // text drag would write them back and silently resurrect the undone edit.
+    _textLayersMemory.remove(projectId);
+
+    final currentResult =
+        await ref.read(projectRepositoryProvider).getProject(projectId);
+    if (currentResult case Success(:final data)) {
+      ref.read(editorHistoryProvider(projectId).notifier).afterUndo(data);
+    }
+
+    final saveResult =
+        await _persist(projectId, snapshot, recordHistory: false);
+    switch (saveResult) {
+      case Success():
+        ref.invalidate(editorProjectProvider(projectId));
+        ref.invalidate(projectsListProvider);
+        return true;
+      case Failure():
+        return false;
+    }
+  }
+
+  /// Re-applies the last undone edit.
+  Future<bool> redo(String projectId) async {
+    final history = ref.read(editorHistoryProvider(projectId));
+    if (!history.canRedo) return false;
+
+    final snapshot =
+        ref.read(editorHistoryProvider(projectId).notifier).popRedo();
+    if (snapshot == null) return false;
+
+    _textLayersMemory.remove(projectId);
+
+    final currentResult =
+        await ref.read(projectRepositoryProvider).getProject(projectId);
+    if (currentResult case Success(:final data)) {
+      ref.read(editorHistoryProvider(projectId).notifier).afterRedo(data);
+    }
+
+    final saveResult =
+        await _persist(projectId, snapshot, recordHistory: false);
+    switch (saveResult) {
+      case Success():
+        ref.invalidate(editorProjectProvider(projectId));
+        ref.invalidate(projectsListProvider);
+        return true;
+      case Failure():
+        return false;
     }
   }
 }

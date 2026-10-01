@@ -130,10 +130,11 @@ class _EditorVolumePanelState extends State<EditorVolumePanel> {
       title: 'Volume',
       onBack: widget.onBack,
       onConfirm: widget.onConfirm,
-      height: 292,
+      height: 260,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
         child: SingleChildScrollView(
+          physics: const ClampingScrollPhysics(),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [

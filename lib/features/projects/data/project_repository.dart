@@ -12,6 +12,7 @@ import 'package:path_provider/path_provider.dart';
 import '../../../core/api/api_result.dart';
 import '../models/canvas_preset.dart';
 import '../models/editor_project.dart';
+import '../utils/project_media_paths.dart';
 import 'i_project_repository.dart';
 
 /// File-based [IProjectRepository] implementation.
@@ -55,6 +56,17 @@ class ProjectRepository implements IProjectRepository {
     return File(p.join(dir.path, '$id.json'));
   }
 
+  Future<String> _documentsRoot() async {
+    final base = _documentsDirectoryOverride ??
+        await getApplicationDocumentsDirectory();
+    return base.path;
+  }
+
+  EditorProject _parseProjectJson(Map<String, dynamic> json, String docsRoot) {
+    final resolved = ProjectMediaPaths.absolutizeJson(json, docsRoot);
+    return EditorProject.fromJson(resolved);
+  }
+
   @override
   Future<Result<List<EditorProject>>> listProjects() async {
     final dirResult = await _ensureProjectsDir();
@@ -67,12 +79,13 @@ class ProjectRepository implements IProjectRepository {
     }
 
     try {
+      final docsRoot = await _documentsRoot();
       final projects = <EditorProject>[];
       await for (final entity in dir.list()) {
         if (entity is! File || !entity.path.endsWith('.json')) continue;
         final contents = await entity.readAsString();
         final json = jsonDecode(contents) as Map<String, dynamic>;
-        projects.add(EditorProject.fromJson(json));
+        projects.add(_parseProjectJson(json, docsRoot));
       }
       projects.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
       return Success(projects);
@@ -101,7 +114,8 @@ class ProjectRepository implements IProjectRepository {
         try {
           final json =
               jsonDecode(await file.readAsString()) as Map<String, dynamic>;
-          return Success(EditorProject.fromJson(json));
+          final docsRoot = await _documentsRoot();
+          return Success(_parseProjectJson(json, docsRoot));
         } catch (_) {
           return const Failure(
             message: 'Could not read project.',
@@ -264,7 +278,12 @@ class ProjectRepository implements IProjectRepository {
       case Success(:final data):
         try {
           final file = _fileFor(data, project.id);
-          await file.writeAsString(jsonEncode(project.toJson()));
+          final docsRoot = await _documentsRoot();
+          final stored = ProjectMediaPaths.relativizeJson(
+            project.toJson(),
+            docsRoot,
+          );
+          await file.writeAsString(jsonEncode(stored));
           return Success(project);
         } catch (_) {
           return const Failure(

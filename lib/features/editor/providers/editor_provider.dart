@@ -16,7 +16,9 @@ import '../data/i_audio_extract_repository.dart';
 import '../data/i_audio_record_repository.dart';
 import '../data/i_media_import_repository.dart';
 import '../data/i_music_import_repository.dart';
+import '../data/i_speech_to_text_repository.dart';
 import '../data/i_sticker_import_repository.dart';
+import '../data/speech_to_text_repository.dart';
 import '../data/media_import_repository.dart';
 import '../data/music_import_repository.dart';
 import '../data/sticker_import_repository.dart';
@@ -41,6 +43,12 @@ final audioRecordRepositoryProvider = Provider<IAudioRecordRepository>((ref) {
 /// Exposes [IAudioExtractRepository].
 final audioExtractRepositoryProvider = Provider<IAudioExtractRepository>((ref) {
   return const AudioExtractRepository();
+});
+
+/// Exposes [ISpeechToTextRepository] used by Auto Caption.
+final speechToTextRepositoryProvider =
+    Provider<ISpeechToTextRepository>((ref) {
+  return SpeechToTextRepository();
 });
 
 /// Exposes [IStickerImportRepository].
@@ -128,6 +136,39 @@ final selectedOriginalAudioProvider =
 
 /// Brief highlight after extract-audio lands on Track 1.
 final highlightedAudioTrackIdProvider = StateProvider<String?>((ref) => null);
+
+/// Live voice take being recorded — drawn as a growing ghost clip on the
+/// voice lane so the user sees it land at the playhead in real time.
+class LiveVoiceRecording {
+  /// Creates a live voice recording preview.
+  const LiveVoiceRecording({
+    required this.startMs,
+    required this.elapsedMs,
+    this.stopped = false,
+  });
+
+  /// Timeline position where the take started (playhead at record tap).
+  final int startMs;
+
+  /// Recorded length so far.
+  final int elapsedMs;
+
+  /// True once recording stopped but the take is not saved yet.
+  final bool stopped;
+
+  /// Copy with overrides.
+  LiveVoiceRecording copyWith({int? startMs, int? elapsedMs, bool? stopped}) {
+    return LiveVoiceRecording(
+      startMs: startMs ?? this.startMs,
+      elapsedMs: elapsedMs ?? this.elapsedMs,
+      stopped: stopped ?? this.stopped,
+    );
+  }
+}
+
+/// Active voice take preview (null when not recording).
+final liveVoiceRecordingProvider =
+    StateProvider<LiveVoiceRecording?>((ref) => null);
 
 /// Temporary visual effect id while browsing Effects (null = none).
 final pendingVisualEffectProvider = StateProvider<String?>((ref) => null);

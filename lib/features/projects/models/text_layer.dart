@@ -41,6 +41,7 @@ class TextLayer {
     this.outAnimationDurationMs = 500,
     this.loopAnimation = 'none',
     this.loopAnimationDurationMs = 1000,
+    this.isCaption = false,
   });
 
   /// Parses text layer JSON from a saved project file.
@@ -82,6 +83,7 @@ class TextLayer {
       outAnimationDurationMs: json['outAnimationDurationMs'] as int? ?? 500,
       loopAnimation: json['loopAnimation'] as String? ?? 'none',
       loopAnimationDurationMs: json['loopAnimationDurationMs'] as int? ?? 1000,
+      isCaption: json['isCaption'] as bool? ?? false,
     );
   }
 
@@ -186,6 +188,12 @@ class TextLayer {
   /// Loop animation duration in milliseconds.
   final int loopAnimationDurationMs;
 
+  /// True when Auto Caption generated this layer.
+  ///
+  /// Lets the AI tool replace or clear its own captions without touching text
+  /// the user typed by hand.
+  final bool isCaption;
+
   /// Effective trim end time (defaults to full duration if not set).
   int get effectiveTrimEndMs => trimEndMs ?? durationMs;
 
@@ -233,6 +241,7 @@ class TextLayer {
       'outAnimationDurationMs': outAnimationDurationMs,
       'loopAnimation': loopAnimation,
       'loopAnimationDurationMs': loopAnimationDurationMs,
+      if (isCaption) 'isCaption': true,
     };
   }
 
@@ -273,6 +282,7 @@ class TextLayer {
     int? outAnimationDurationMs,
     String? loopAnimation,
     int? loopAnimationDurationMs,
+    bool? isCaption,
   }) {
     return TextLayer(
       id: id ?? this.id,
@@ -310,6 +320,7 @@ class TextLayer {
       outAnimationDurationMs: outAnimationDurationMs ?? this.outAnimationDurationMs,
       loopAnimation: loopAnimation ?? this.loopAnimation,
       loopAnimationDurationMs: loopAnimationDurationMs ?? this.loopAnimationDurationMs,
+      isCaption: isCaption ?? this.isCaption,
     );
   }
 

@@ -124,7 +124,8 @@ class _EditorStickerPanelState extends ConsumerState<EditorStickerPanel>
     return EditorToolPanelShell(
       title: 'Sticker',
       onConfirm: widget.onConfirm,
-      height: 360,
+      // Fill the dock — never force a fixed 360px that overflows.
+      height: null,
       child: Column(
         children: [
           // Category tabs

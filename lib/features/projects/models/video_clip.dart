@@ -3,6 +3,7 @@
 import 'dart:io';
 import 'dart:math';
 
+import 'chroma_key_state.dart';
 import 'clip_filter_state.dart';
 import 'clip_transition.dart';
 
@@ -32,6 +33,7 @@ class VideoClip {
     this.transitionType,
     this.transitionDurationMs = 500,
     this.filter = const ClipFilterState(),
+    this.chromaKey = const ChromaKeyState(),
   });
 
   /// Parses clip JSON from a saved project file.
@@ -67,6 +69,11 @@ class VideoClip {
       transitionType: json['transitionType'] as String?,
       transitionDurationMs: json['transitionDurationMs'] as int? ?? 500,
       filter: ClipFilterState.fromLegacyClipJson(json),
+      chromaKey: ChromaKeyState.fromJson(
+        json['chromaKey'] is Map
+            ? Map<String, dynamic>.from(json['chromaKey'] as Map)
+            : null,
+      ),
     );
   }
 
@@ -137,6 +144,9 @@ class VideoClip {
 
   /// Per-clip filter preset + color adjustments.
   final ClipFilterState filter;
+
+  /// Colour-key background removal, applied on export.
+  final ChromaKeyState chromaKey;
 
   /// Preview / decode path: reversed bake when available, else original.
   String get playbackSourcePath {
@@ -238,6 +248,7 @@ class VideoClip {
       if (transitionType != null) 'transitionType': transitionType,
       'transitionDurationMs': transitionDurationMs,
       'filter': filter.toJson(),
+      if (chromaKey != ChromaKeyState.off) 'chromaKey': chromaKey.toJson(),
       if (thumbnailPath != null) 'thumbnailPath': thumbnailPath,
       if (originalFileName != null) 'originalFileName': originalFileName,
     };
@@ -270,6 +281,7 @@ class VideoClip {
     int? transitionDurationMs,
     bool clearTransition = false,
     ClipFilterState? filter,
+    ChromaKeyState? chromaKey,
     double? tint,
   }) {
     var nextFilter = filter ?? this.filter;
@@ -306,6 +318,7 @@ class VideoClip {
       transitionDurationMs:
           transitionDurationMs ?? this.transitionDurationMs,
       filter: nextFilter,
+      chromaKey: chromaKey ?? this.chromaKey,
     );
   }
 

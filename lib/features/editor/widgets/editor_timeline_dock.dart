@@ -5,6 +5,7 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -15,10 +16,13 @@ import '../../projects/models/overlay_stack.dart';
 import '../../projects/models/sticker_layer.dart';
 import '../../projects/models/text_layer.dart';
 import '../../projects/models/video_clip.dart';
+import '../providers/beat_provider.dart';
 import '../providers/editor_action_provider.dart';
 import '../providers/editor_playback_provider.dart';
 import '../providers/editor_provider.dart';
 import '../providers/waveform_provider.dart';
+import '../utils/beat_detect.dart';
+import '../utils/editor_ui_scale.dart';
 import '../utils/timeline_layout.dart';
 import '../utils/waveform_peaks.dart';
 
@@ -35,6 +39,7 @@ class EditorTimelineDock extends ConsumerStatefulWidget {
     this.isAdding = false,
     this.showAudioLanes = false,
     this.audioTrimMode = false,
+    this.audioBeatMode = false,
     this.textTrimMode = false,
     this.stickerTrimMode = true,
     this.onSelectOriginalAudio,
@@ -54,6 +59,9 @@ class EditorTimelineDock extends ConsumerStatefulWidget {
 
   /// When true, selected audio clips show trim handles instead of move-drag.
   final bool audioTrimMode;
+
+  /// Draws beat markers over the selected audio lane.
+  final bool audioBeatMode;
 
   /// When true, selected text clips show trim handles instead of move-drag.
   final bool textTrimMode;
@@ -213,6 +221,7 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
     ref.read(selectedAudioTrackIdProvider(widget.projectId).notifier).state =
         trackId;
     ref.read(audioLanesExpandedProvider.notifier).state = true;
+    ref.read(selectedEditorToolProvider.notifier).state = EditorTool.audio;
   }
 
   void _selectOriginalAudio() {
@@ -225,6 +234,7 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
     ref.read(selectedOriginalAudioProvider(widget.projectId).notifier).state =
         true;
     ref.read(audioLanesExpandedProvider.notifier).state = true;
+    ref.read(selectedEditorToolProvider.notifier).state = EditorTool.audio;
     widget.onSelectOriginalAudio?.call();
   }
 
@@ -238,6 +248,7 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
     ref.read(selectedTextLayerIdProvider(widget.projectId).notifier).state =
         layerId;
     ref.read(audioLanesExpandedProvider.notifier).state = false;
+    ref.read(selectedEditorToolProvider.notifier).state = EditorTool.text;
   }
 
   void _selectSticker(String layerId) {
@@ -250,6 +261,7 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
     ref.read(selectedStickerLayerIdProvider(widget.projectId).notifier).state =
         layerId;
     ref.read(audioLanesExpandedProvider.notifier).state = false;
+    ref.read(selectedEditorToolProvider.notifier).state = EditorTool.sticker;
   }
 
   int _effectiveTextStartMs(TextLayer layer) {
@@ -307,9 +319,9 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
     final trimMode = widget.audioTrimMode && isSelected;
     return Positioned(
       left: geometry.leftPx,
-      top: 4,
+      top: 2,
+      bottom: 2,
       width: geometry.widthPx,
-      height: 32,
       child: Stack(
         clipBehavior: Clip.none,
         children: [
@@ -339,6 +351,8 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
                   trimStartMs: display.trimStartMs,
                   trimEndMs: display.effectiveTrimEndMs,
                 ),
+                beatTrack:
+                    widget.audioBeatMode && isSelected ? display : null,
               ),
             ),
           ),
@@ -363,6 +377,32 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
             ),
           ],
         ],
+      ),
+    );
+  }
+
+  /// Growing ghost clip for the take being recorded right now.
+  Widget _liveVoiceClip({
+    required LiveVoiceRecording live,
+    required EditorHomeTheme home,
+  }) {
+    final geometry = audioTimelineGeometry(
+      timelineStartMs: live.startMs,
+      visibleDurationMs: live.elapsedMs,
+    );
+    return Positioned(
+      left: geometry.leftPx,
+      top: 2,
+      bottom: 2,
+      width: math.max(3.0, geometry.widthPx),
+      child: _LiveVoiceClip(
+        label: live.stopped
+            ? 'Voice · ${formatPreciseDurationMs(live.elapsedMs)} · tap Save'
+            : 'Recording  ${formatPreciseDurationMs(live.elapsedMs)}',
+        recording: !live.stopped,
+        color: const Color(0xFFEF4444),
+        textColor: home.brandTextColor,
+        shadowColor: home.createCardColor,
       ),
     );
   }
@@ -1054,6 +1094,9 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
     final textLayers = widget.textLayers;
     final stickerLayers = widget.stickerLayers;
     final videoMs = clips.fold<int>(0, (sum, c) => sum + c.visibleDurationMs);
+    final liveVoice = ref.watch(liveVoiceRecordingProvider);
+    final liveVoiceEndMs =
+        liveVoice == null ? 0 : liveVoice.startMs + liveVoice.elapsedMs;
     final musicEndMs = widget.showAudioLanes
         ? audioTracks.fold<int>(0, (maxMs, track) {
             final start = _effectiveAudioStartMs(track);
@@ -1070,7 +1113,13 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
       final end = layer.timelineEndMs;
       return end > maxMs ? end : maxMs;
     });
-    final timelineMs = math.max(videoMs, math.max(musicEndMs, math.max(textEndMs, stickerEndMs)));
+    final timelineMs = math.max(
+      videoMs,
+      math.max(
+        math.max(musicEndMs, liveVoiceEndMs),
+        math.max(textEndMs, stickerEndMs),
+      ),
+    );
     final trackWidth = timelineWidthForMs(timelineMs > 0 ? timelineMs : 1000);
     final safeIndex = clips.isEmpty ? 0 : selected.clamp(0, clips.length - 1);
     var playheadMs = 0;
@@ -1088,6 +1137,12 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
             .toInt();
       }
     }
+
+    // Keep the growing take under the playhead while recording.
+    ref.listen<LiveVoiceRecording?>(liveVoiceRecordingProvider, (_, next) {
+      if (next == null || next.stopped) return;
+      _followPlayback(next.startMs + next.elapsedMs);
+    });
 
     ref.listen<EditorPlaybackState>(editorPlaybackProvider, (_, next) {
       if (_userScrolling || _draggingAudio || _draggingTextLayerId != null || !next.isPlaying) return;
@@ -1109,61 +1164,120 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
     final originalSelected =
         ref.watch(selectedOriginalAudioProvider(widget.projectId));
     final expandedAudio = ref.watch(audioLanesExpandedProvider);
-    final originalLaneCount =
-        clips.isNotEmpty && expandedAudio ? 1 : 0;
     final highlightId = ref.watch(highlightedAudioTrackIdProvider);
     final musicTracks =
         audioTracks.where((t) => t.lane != 1).toList(growable: false);
     final voiceTracks =
         audioTracks.where((t) => t.lane == 1).toList(growable: false);
-    final musicLaneCount = widget.showAudioLanes
-        ? (expandedAudio ? (voiceTracks.isNotEmpty ? 2 : 1) : 0)
-        : 0;
-    // Collapsed bar is 12px plus a 4px gap above it.
-    final collapsedAudioH =
-        widget.showAudioLanes && !expandedAudio ? 16.0 : 0.0;
-    final textLaneCount = textLayers.isNotEmpty ? 1 : 0; // Single TEXT track
-    final stickerLaneCount = stickerLayers.isNotEmpty ? 1 : 0; // Single STICKER track
-    const rulerHeight = 16.0;
-    const videoHeaderHeight = 20.0; // VIDEO track header
-    const originalBlockH = 56.0;
-    final audioBlockH = expandedAudio ? 56.0 : 0.0;
-    final laneHeight = videoHeaderHeight + 36.0 + // VIDEO track (header + filmstrip)
-        (originalLaneCount * originalBlockH) +
-        (musicLaneCount * audioBlockH) +
-        collapsedAudioH +
-        (textLaneCount * 56.0) +
-        (stickerLaneCount * 56.0) +
-        rulerHeight;
+    final hasAudioContent =
+        audioTracks.isNotEmpty || clips.isNotEmpty || liveVoice != null;
+    final tool = ref.watch(selectedEditorToolProvider);
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        SizedBox(
-          height: math.max(72, laneHeight + 8),
-          child: Row(
+    // Default home: video frames only + thin lines.
+    // Expand a lane only when its tool is open (or that item is selected).
+    final focusText =
+        textLayers.isNotEmpty && tool == EditorTool.text;
+    final focusSticker =
+        stickerLayers.isNotEmpty && tool == EditorTool.sticker;
+    final focusAudio = hasAudioContent &&
+        !focusText &&
+        !focusSticker &&
+        (tool == EditorTool.audio ||
+            selectedAudioId != null ||
+            originalSelected ||
+            expandedAudio);
+
+    final showTextFull = focusText;
+    final showTextLine = textLayers.isNotEmpty && !focusText;
+    final showStickerFull = focusSticker;
+    final showStickerLine = stickerLayers.isNotEmpty && !focusSticker;
+    final showAudioFull = focusAudio;
+    final showAudioLine = hasAudioContent && !focusAudio;
+
+    final s = editorUiScale(context);
+    // Design px — keep home timeline short so preview stays large.
+    // Filmstrip gives up height while audio lanes are open, so lanes stay
+    // readable instead of every row being squeezed by the dock cap.
+    final videoFlex = showAudioFull ? 30 : 36;
+    const rulerFlex = 12;
+    const collapsedFlex = 2;
+    const audioLaneFlex = 40;
+    // Empty music lane is a hint row only — it does not need a full lane.
+    const emptyAudioLaneFlex = 22;
+    const overlayLaneFlex = 28;
+    final showMusicLane =
+        showAudioFull && (widget.showAudioLanes || musicTracks.isNotEmpty);
+    final musicLaneFlex =
+        musicTracks.isEmpty ? emptyAudioLaneFlex : audioLaneFlex;
+    // Voice lane stays open during a live take so the take is visible as it
+    // records, even before it exists as a saved track.
+    final showVoiceLane =
+        showAudioFull && (voiceTracks.isNotEmpty || liveVoice != null);
+    var flexSum = videoFlex + rulerFlex;
+    if (showAudioLine) flexSum += collapsedFlex;
+    if (showAudioFull) {
+      if (clips.isNotEmpty) flexSum += audioLaneFlex;
+      if (showMusicLane) flexSum += musicLaneFlex;
+      if (showVoiceLane) flexSum += audioLaneFlex;
+    }
+    if (showTextFull) flexSum += overlayLaneFlex;
+    if (showTextLine) flexSum += collapsedFlex;
+    if (showStickerFull) flexSum += overlayLaneFlex;
+    if (showStickerLine) flexSum += collapsedFlex;
+    final laneHeight = flexSum * s;
+    const timeLabelBarH = kTimeLabelBarHeight;
+
+    return LayoutBuilder(
+      builder: (context, dockConstraints) {
+        final maxH = dockConstraints.maxHeight;
+        // Content height only — never stretch video to fill empty dock space.
+        final tracksH = timelineTracksHeight(
+          laneHeight: laneHeight,
+          maxHeight: maxH,
+          timeLabelHeight: timeLabelBarH,
+        );
+
+        // + media only on home / clip edit — useless in sticker/text tools.
+        final showAddMedia = tool == null || tool == EditorTool.edit;
+        // Mute original only on home / clip edit — Volume panel owns mute in Audio.
+        final showMute = tool == null || tool == EditorTool.edit;
+
+        final tracksRow = Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              const SizedBox(width: 10),
-              _AddMediaButton(
-                isLoading: widget.isAdding,
-                onTap: widget.onAddMedia,
-                color: home.actionPhotoColor,
+              const SizedBox(width: 4),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const _TimelinePlayButton(),
+                  if (showAddMedia) ...[
+                    const SizedBox(width: 4),
+                    _AddMediaButton(
+                      isLoading: widget.isAdding,
+                      onTap: widget.onAddMedia,
+                      color: home.actionPhotoColor,
+                    ),
+                  ],
+                  if (showMute) ...[
+                    const SizedBox(width: 2),
+                    _MuteClipButton(
+                      muted: originalMuted,
+                      onTap: () {
+                        unawaited(
+                          ref
+                              .read(editorActionProvider.notifier)
+                              .updateOriginalAudio(
+                                projectId: widget.projectId,
+                                muted: !originalMuted,
+                              ),
+                        );
+                      },
+                      color: home.actionLabelColor,
+                    ),
+                  ],
+                ],
               ),
-              const SizedBox(width: 6),
-              _MuteClipButton(
-                muted: originalMuted,
-                onTap: () {
-                  unawaited(
-                    ref.read(editorActionProvider.notifier).updateOriginalAudio(
-                          projectId: widget.projectId,
-                          muted: !originalMuted,
-                        ),
-                  );
-                },
-                color: home.actionLabelColor,
-              ),
-              const SizedBox(width: 6),
+              const SizedBox(width: 4),
               Expanded(
                 child: clips.isEmpty &&
                         (!widget.showAudioLanes)
@@ -1183,6 +1297,7 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
                             0.0,
                             constraints.maxWidth - playheadX - 2,
                           );
+                          final trackAreaH = constraints.maxHeight;
                           return Stack(
                             children: [
                               NotificationListener<ScrollNotification>(
@@ -1219,289 +1334,209 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
                                   ),
                                   child: SizedBox(
                                     width: trackWidth,
-                                    height: laneHeight,
-                                    child: ClipRect(
-                                      child: Column(
-                                        mainAxisSize: MainAxisSize.min,
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                        Column(
+                                    height: trackAreaH > 0
+                                        ? trackAreaH
+                                        : tracksH,
+                                    // Flex lanes fill exact height — no px-sum
+                                    // float overflow across device scales.
+                                    child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.stretch,
                                           children: [
-                                            // VIDEO track header
-                                            SizedBox(
-                                              height: 20,
-                                              child: Align(
-                                                alignment: Alignment.centerLeft,
-                                                child: Padding(
-                                                  padding: const EdgeInsets.only(left: 4),
-                                                  child: Text(
-                                                    'VIDEO',
-                                                    style: TextStyle(
-                                                      color: home.actionLabelColor.withValues(alpha: 0.6),
-                                                      fontSize: 10,
-                                                      fontWeight: FontWeight.w700,
-                                                      letterSpacing: 0.5,
-                                                    ),
-                                                  ),
-                                                ),
-                                              ),
+                                        Expanded(
+                                          flex: videoFlex,
+                                          child: ClipRect(
+                                            child: _FilmstripTrack(
+                                              projectId: widget.projectId,
+                                              clips: clips,
+                                              showMuteBadge: originalMuted,
+                                              onClipTap: widget.onVideoClipTap,
                                             ),
-                                            // VIDEO filmstrip
-                                            SizedBox(
-                                              height: 36,
-                                              width: trackWidth,
-                                              child: ClipRect(
-                                                child: _FilmstripTrack(
-                                                  projectId: widget.projectId,
-                                                  clips: clips,
-                                                  showMuteBadge: originalMuted,
-                                                  onClipTap: widget.onVideoClipTap,
-                                                ),
-                                              ),
-                                            ),
-                                          ],
+                                          ),
                                         ),
-                                        if (widget.showAudioLanes &&
-                                            !expandedAudio)
-                                          GestureDetector(
-                                            onTap: () => ref
-                                                .read(
-                                                  audioLanesExpandedProvider
-                                                      .notifier,
-                                                )
-                                                .state = true,
-                                            child: Container(
-                                              height: 12,
-                                              width: trackWidth,
-                                              margin:
-                                                  const EdgeInsets.only(top: 4),
-                                              decoration: BoxDecoration(
-                                                color: home.actionVideoColor
-                                                    .withValues(alpha: 0.45),
-                                                borderRadius:
-                                                    BorderRadius.circular(6),
+                                        if (showAudioLine)
+                                          Expanded(
+                                            flex: collapsedFlex,
+                                            child: _CollapsedLaneLine(
+                                              color: home.actionVideoColor,
+                                              onTap: () {
+                                                ref
+                                                    .read(
+                                                      selectedTextLayerIdProvider(
+                                                        widget.projectId,
+                                                      ).notifier,
+                                                    )
+                                                    .state = null;
+                                                ref
+                                                    .read(
+                                                      selectedStickerLayerIdProvider(
+                                                        widget.projectId,
+                                                      ).notifier,
+                                                    )
+                                                    .state = null;
+                                                ref
+                                                    .read(
+                                                      audioLanesExpandedProvider
+                                                          .notifier,
+                                                    )
+                                                    .state = true;
+                                                ref
+                                                    .read(
+                                                      selectedEditorToolProvider
+                                                          .notifier,
+                                                    )
+                                                    .state = EditorTool.audio;
+                                              },
+                                            ),
+                                          ),
+                                        if (showAudioFull &&
+                                            clips.isNotEmpty)
+                                          Expanded(
+                                            flex: audioLaneFlex,
+                                            child: Padding(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                vertical: 2,
+                                              ),
+                                              child: GestureDetector(
+                                                behavior:
+                                                    HitTestBehavior.opaque,
+                                                onTap: _selectOriginalAudio,
+                                                child: _AudioLane(
+                                                  label: originalMuted
+                                                      ? 'Original · muted'
+                                                      : 'Original',
+                                                  color:
+                                                      home.actionLabelColor,
+                                                  textColor:
+                                                      home.brandTextColor,
+                                                  shadowColor:
+                                                      home.createCardColor,
+                                                  accentColor:
+                                                      home.linkTextColor,
+                                                  isSelected:
+                                                      originalSelected,
+                                                  originalKey:
+                                                      originalAudioWaveformKey(
+                                                    clips.map(
+                                                      (c) => (
+                                                        path: c.sourcePath,
+                                                        start: c.trimStartMs,
+                                                        end: c
+                                                            .effectiveTrimEndMs,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
                                               ),
                                             ),
                                           ),
-                                        if (clips.isNotEmpty && expandedAudio)
-                                          Column(
-                                            children: [
-                                              SizedBox(
-                                                height: 20,
-                                                child: Align(
-                                                  alignment: Alignment.centerLeft,
-                                                  child: Padding(
-                                                    padding: const EdgeInsets.only(left: 4),
-                                                    child: Text(
-                                                      'TRACK 1  ORIGINAL',
-                                                      style: TextStyle(
-                                                        color: home.actionLabelColor.withValues(alpha: 0.6),
-                                                        fontSize: 10,
-                                                        fontWeight: FontWeight.w700,
-                                                        letterSpacing: 0.5,
-                                                      ),
-                                                    ),
-                                                  ),
-                                                ),
+                                        if (showMusicLane)
+                                          Expanded(
+                                            flex: musicLaneFlex,
+                                            child: Padding(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                vertical: 2,
                                               ),
-                                              SizedBox(
-                                                height: 36,
-                                                width: trackWidth,
-                                                child: Stack(
-                                                  clipBehavior: Clip.none,
-                                                  children: [
-                                                    Positioned(
-                                                      left: 0,
-                                                      top: 4,
-                                                      width: trackWidth,
-                                                      height: 32,
-                                                      child: GestureDetector(
-                                                        behavior:
-                                                            HitTestBehavior.opaque,
-                                                        onTap: _selectOriginalAudio,
-                                                        child: _AudioLane(
-                                                          label: originalMuted
-                                                              ? 'Original audio  muted'
-                                                              : 'Original audio',
-                                                          color: home
-                                                              .actionLabelColor,
-                                                          textColor:
-                                                              home.brandTextColor,
-                                                          shadowColor:
-                                                              home.createCardColor,
-                                                          accentColor:
-                                                              home.linkTextColor,
-                                                          isSelected:
-                                                              originalSelected,
-                                                          originalKey:
-                                                              originalAudioWaveformKey(
-                                                            clips.map(
-                                                              (c) => (
-                                                                path: c.sourcePath,
-                                                                start: c.trimStartMs,
-                                                                end: c.effectiveTrimEndMs,
-                                                              ),
-                                                            ),
+                                              child: musicTracks.isEmpty
+                                                  ? _EmptyLaneHint(
+                                                      label:
+                                                          'Music / extracted',
+                                                      color: home
+                                                          .actionLabelColor,
+                                                    )
+                                                  : Stack(
+                                                      clipBehavior: Clip.none,
+                                                      children: [
+                                                        for (final track
+                                                            in musicTracks)
+                                                          _placedAudioClip(
+                                                            track: track,
+                                                            home: home,
+                                                            isSelected:
+                                                                selectedAudioId ==
+                                                                    track.id,
+                                                            highlighted:
+                                                                highlightId ==
+                                                                    track.id,
                                                           ),
-                                                        ),
-                                                      ),
+                                                      ],
                                                     ),
-                                                  ],
-                                                ),
-                                              ),
-                                            ],
+                                            ),
                                           ),
-                                        if (widget.showAudioLanes &&
-                                            expandedAudio)
-                                          Column(
-                                            children: [
-                                              SizedBox(
-                                                height: 20,
-                                                child: Align(
-                                                  alignment: Alignment.centerLeft,
-                                                  child: Padding(
-                                                    padding: const EdgeInsets.only(left: 4),
-                                                    child: Text(
-                                                      'TRACK 1  MUSIC',
-                                                      style: TextStyle(
-                                                        color: home.actionLabelColor.withValues(alpha: 0.6),
-                                                        fontSize: 10,
-                                                        fontWeight: FontWeight.w700,
-                                                        letterSpacing: 0.5,
-                                                      ),
+                                        if (showVoiceLane)
+                                          Expanded(
+                                            flex: audioLaneFlex,
+                                            child: Padding(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                vertical: 2,
+                                              ),
+                                              child: Stack(
+                                                clipBehavior: Clip.none,
+                                                children: [
+                                                  for (final track
+                                                      in voiceTracks)
+                                                    _placedAudioClip(
+                                                      track: track,
+                                                      home: home,
+                                                      isSelected:
+                                                          selectedAudioId ==
+                                                              track.id,
+                                                      highlighted:
+                                                          highlightId ==
+                                                              track.id,
                                                     ),
-                                                  ),
-                                                ),
+                                                  if (liveVoice != null)
+                                                    _liveVoiceClip(
+                                                      live: liveVoice,
+                                                      home: home,
+                                                    ),
+                                                ],
                                               ),
-                                              SizedBox(
-                                                height: 36,
-                                                width: trackWidth,
-                                                child: musicTracks.isEmpty
-                                                    ? Align(
-                                                        alignment: Alignment.centerLeft,
-                                                        child: Padding(
-                                                          padding: const EdgeInsets.only(left: 8, top: 8),
-                                                          child: Text(
-                                                            'Extracted / music clips',
-                                                            style: TextStyle(
-                                                              color: home.actionLabelColor.withValues(alpha: 0.55),
-                                                              fontSize: 11,
-                                                            ),
-                                                          ),
-                                                        ),
-                                                      )
-                                                    : Stack(
-                                                  clipBehavior: Clip.none,
-                                                  children: [
-                                                    for (final track in musicTracks)
-                                                      _placedAudioClip(
-                                                        track: track,
-                                                        home: home,
-                                                        isSelected:
-                                                            selectedAudioId ==
-                                                                track.id,
-                                                        highlighted:
-                                                            highlightId ==
-                                                                track.id,
-                                                      ),
-                                                  ],
-                                                ),
-                                              ),
-                                            ],
+                                            ),
                                           ),
-                                        if (widget.showAudioLanes &&
-                                            expandedAudio &&
-                                            voiceTracks.isNotEmpty)
-                                          Column(
-                                            children: [
-                                              SizedBox(
-                                                height: 20,
-                                                child: Align(
-                                                  alignment: Alignment.centerLeft,
-                                                  child: Padding(
-                                                    padding: const EdgeInsets.only(left: 4),
-                                                    child: Text(
-                                                      'TRACK 2  VOICE',
-                                                      style: TextStyle(
-                                                        color: home.actionLabelColor.withValues(alpha: 0.6),
-                                                        fontSize: 10,
-                                                        fontWeight: FontWeight.w700,
-                                                        letterSpacing: 0.5,
-                                                      ),
-                                                    ),
-                                                  ),
-                                                ),
-                                              ),
-                                              SizedBox(
-                                                height: 36,
-                                                width: trackWidth,
-                                                child: Stack(
-                                                  clipBehavior: Clip.none,
-                                                  children: [
-                                                    for (final track in voiceTracks)
-                                                      _placedAudioClip(
-                                                        track: track,
-                                                        home: home,
-                                                        isSelected:
-                                                            selectedAudioId ==
-                                                                track.id,
-                                                        highlighted:
-                                                            highlightId ==
-                                                                track.id,
-                                                      ),
-                                                  ],
-                                                ),
-                                              ),
-                                            ],
+                                        if (showTextLine)
+                                          Expanded(
+                                            flex: collapsedFlex,
+                                            child: _CollapsedLaneLine(
+                                              color: home.actionPhotoColor,
+                                              onTap: () {
+                                                if (textLayers.isEmpty) {
+                                                  return;
+                                                }
+                                                _selectText(
+                                                  textLayers.first.id,
+                                                );
+                                              },
+                                            ),
                                           ),
-                                        if (textLayers.isNotEmpty)
-                                          Column(
-                                            children: [
-                                              // TEXT track header
-                                              SizedBox(
-                                                height: 20,
-                                                child: Align(
-                                                  alignment: Alignment.centerLeft,
-                                                  child: Padding(
-                                                    padding: const EdgeInsets.only(left: 4),
-                                                    child: Text(
-                                                      'TEXT',
-                                                      style: TextStyle(
-                                                        color: home.actionLabelColor.withValues(alpha: 0.6),
-                                                        fontSize: 10,
-                                                        fontWeight: FontWeight.w700,
-                                                        letterSpacing: 0.5,
-                                                      ),
-                                                    ),
-                                                  ),
-                                                ),
-                                              ),
-                                              // TEXT track lanes
-                                              SizedBox(
-                                                height: 36,
-                                                child: Stack(
-                                                  clipBehavior: Clip.none,
-                                                  children: [
-                                                    for (final layer in textLayers)
-                                                      Builder(
-                                                        builder: (context) {
-                                                          final display = _displayLayer(layer);
-                                                          final geometry =
-                                                              textTimelineGeometry(
-                                                            timelineStartMs:
-                                                                display.timelineStartMs,
-                                                            visibleDurationMs:
-                                                                display.visibleDurationMs,
-                                                          );
-                                                          final selected =
-                                                              selectedTextId == layer.id;
-                                                          final trimMode = widget.textTrimMode && selected;
-                                                          return Positioned(
-                                                            left: geometry.leftPx,
-                                                            top: 2,
-                                                            width: geometry.widthPx,
-                                                            height: 32,
+                                        if (showTextFull)
+                                          Expanded(
+                                            flex: overlayLaneFlex,
+                                            child: Stack(
+                                              clipBehavior: Clip.none,
+                                              children: [
+                                                for (final layer in textLayers)
+                                                  Builder(
+                                                    builder: (context) {
+                                                      final display = _displayLayer(layer);
+                                                      final geometry =
+                                                          textTimelineGeometry(
+                                                        timelineStartMs:
+                                                            display.timelineStartMs,
+                                                        visibleDurationMs:
+                                                            display.visibleDurationMs,
+                                                      );
+                                                      final selected =
+                                                          selectedTextId == layer.id;
+                                                      final trimMode = widget.textTrimMode && selected;
+                                                      return Positioned(
+                                                        left: geometry.leftPx,
+                                                        top: 1,
+                                                        bottom: 1,
+                                                        width: geometry.widthPx,
                                                             child: Stack(
                                                               clipBehavior: Clip.none,
                                                               children: [
@@ -1554,67 +1589,58 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
                                                           );
                                                         },
                                                       ),
-                                                  ],
-                                                ),
-                                              ),
-                                            ],
+                                              ],
+                                            ),
                                           ),
-                                        if (stickerLayers.isNotEmpty)
-                                          Column(
-                                            children: [
-                                              // STICKER track header
-                                              SizedBox(
-                                                height: 20,
-                                                child: Align(
-                                                  alignment: Alignment.centerLeft,
-                                                  child: Padding(
-                                                    padding: const EdgeInsets.only(left: 4),
-                                                    child: Text(
-                                                      'STICKER',
-                                                      style: TextStyle(
-                                                        color: home.actionLabelColor.withValues(alpha: 0.6),
-                                                        fontSize: 10,
-                                                        fontWeight: FontWeight.w700,
-                                                        letterSpacing: 0.5,
-                                                      ),
-                                                    ),
-                                                  ),
-                                                ),
-                                              ),
-                                              // STICKER track lanes
-                                              SizedBox(
-                                                height: 36,
-                                                child: Stack(
-                                                  clipBehavior: Clip.none,
-                                                  children: [
-                                                    for (final layer in stickerLayers)
-                                                      Builder(
-                                                        builder: (context) {
-                                                          final display = _displayStickerLayer(layer);
-                                                          final geometry =
-                                                              stickerTimelineGeometry(
-                                                            timelineStartMs:
-                                                                display.timelineStartMs,
-                                                            visibleDurationMs:
-                                                                display.visibleDurationMs,
-                                                          );
-                                                          final selected =
-                                                              selectedStickerId == layer.id;
-                                                          final trimMode =
-                                                              widget.stickerTrimMode && selected;
-                                                          final startLabel =
-                                                              formatPreciseDurationMs(geometry.startMs);
-                                                          final endLabel =
-                                                              formatPreciseDurationMs(geometry.endMs);
-                                                          final durationLabel =
-                                                              formatPreciseDurationMs(
+                                        if (showStickerLine)
+                                          Expanded(
+                                            flex: collapsedFlex,
+                                            child: _CollapsedLaneLine(
+                                              color: const Color(0xFF8B5CF6),
+                                              onTap: () {
+                                                if (stickerLayers.isEmpty) {
+                                                  return;
+                                                }
+                                                _selectSticker(
+                                                  stickerLayers.first.id,
+                                                );
+                                              },
+                                            ),
+                                          ),
+                                        if (showStickerFull)
+                                          Expanded(
+                                            flex: overlayLaneFlex,
+                                            child: Stack(
+                                              clipBehavior: Clip.none,
+                                              children: [
+                                                for (final layer in stickerLayers)
+                                                  Builder(
+                                                    builder: (context) {
+                                                      final display = _displayStickerLayer(layer);
+                                                      final geometry =
+                                                          stickerTimelineGeometry(
+                                                        timelineStartMs:
+                                                            display.timelineStartMs,
+                                                        visibleDurationMs:
                                                             display.visibleDurationMs,
-                                                          );
-                                                          return Positioned(
-                                                            left: geometry.leftPx,
-                                                            top: 2,
-                                                            width: geometry.widthPx,
-                                                            height: 32,
+                                                      );
+                                                      final selected =
+                                                          selectedStickerId == layer.id;
+                                                      final trimMode =
+                                                          widget.stickerTrimMode && selected;
+                                                      final startLabel =
+                                                          formatPreciseDurationMs(geometry.startMs);
+                                                      final endLabel =
+                                                          formatPreciseDurationMs(geometry.endMs);
+                                                      final durationLabel =
+                                                          formatPreciseDurationMs(
+                                                        display.visibleDurationMs,
+                                                      );
+                                                      return Positioned(
+                                                        left: geometry.leftPx,
+                                                        top: 1,
+                                                        bottom: 1,
+                                                        width: geometry.widthPx,
                                                             child: Stack(
                                                               clipBehavior: Clip.none,
                                                               children: [
@@ -1689,21 +1715,21 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
                                                           );
                                                         },
                                                       ),
-                                                  ],
-                                                ),
-                                              ),
-                                            ],
+                                              ],
+                                            ),
                                           ),
-                                        _SecondRuler(
+                                        Expanded(
+                                          flex: rulerFlex,
+                                          child: _SecondRuler(
                                           width: trackWidth,
                                           totalMs: timelineMs > 0
                                               ? timelineMs
                                               : 1000,
                                           color: home.actionLabelColor,
                                         ),
-                                        ],
-                                      ),
-                                    ),
+                                        ),
+                                          ],
+                                        ),
                                   ),
                                 ),
                               ),
@@ -1725,44 +1751,57 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
               ),
               const SizedBox(width: 8),
             ],
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
-          child: AnimatedBuilder(
-            animation: _scroll,
-            builder: (context, _) {
-              final ms = !_scroll.hasClients
-                  ? playheadMs
-                  : _timelineMsFromScroll()
-                      .clamp(0, math.max(0, videoMs))
-                      .toInt();
-              return Row(
-                children: [
-                  Text(
-                    formatPreciseDurationMs(ms),
-                    style: TextStyle(
-                      color: home.brandTextColor,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      fontFeatures: const [FontFeature.tabularFigures()],
+        );
+
+        final timeRow = SizedBox(
+          height: timeLabelBarH,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: AnimatedBuilder(
+              animation: _scroll,
+              builder: (context, _) {
+                final ms = !_scroll.hasClients
+                    ? playheadMs
+                    : _timelineMsFromScroll()
+                        .clamp(0, math.max(0, timelineMs))
+                        .toInt();
+                return Row(
+                  children: [
+                    Text(
+                      formatPreciseDurationMs(ms),
+                      style: TextStyle(
+                        color: home.brandTextColor,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
                     ),
-                  ),
-                  const Spacer(),
-                  Text(
-                    formatPreciseDurationMs(videoMs),
-                    style: TextStyle(
-                      color: home.actionLabelColor.withValues(alpha: 0.7),
-                      fontSize: 12,
-                      fontFeatures: const [FontFeature.tabularFigures()],
+                    const Spacer(),
+                    Text(
+                      formatPreciseDurationMs(timelineMs),
+                      style: TextStyle(
+                        color: home.actionLabelColor.withValues(alpha: 0.7),
+                        fontSize: 11,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
                     ),
-                  ),
-                ],
-              );
-            },
+                  ],
+                );
+              },
+            ),
           ),
-        ),
-      ],
+        );
+
+        // Always content-sized — never stretch empty space under the filmstrip.
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SizedBox(height: tracksH, child: tracksRow),
+            timeRow,
+          ],
+        );
+      },
     );
   }
 }
@@ -1874,36 +1913,16 @@ class _MuteClipButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      muted
-                          ? Icons.volume_off_rounded
-                          : Icons.volume_up_rounded,
-                      size: 22,
-                      color: color,
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      muted ? 'Unmute\nClip' : 'Mute\nClip',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: color,
-                        fontSize: 9,
-                        height: 1.1,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
+      customBorder: const CircleBorder(),
+      child: SizedBox(
+        width: 32,
+        height: 32,
+        child: Icon(
+          muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+          size: 18,
+          color: color,
+        ),
+      ),
     );
   }
 }
@@ -1918,6 +1937,7 @@ class _AudioLane extends ConsumerWidget {
     required this.isSelected,
     this.sliceKey,
     this.originalKey,
+    this.beatTrack,
   });
 
   final String label;
@@ -1928,6 +1948,39 @@ class _AudioLane extends ConsumerWidget {
   final bool isSelected;
   final WaveformSliceKey? sliceKey;
   final String? originalKey;
+
+  /// When set, beat markers for this track are drawn over the waveform.
+  final AudioTrack? beatTrack;
+
+  /// Detected beats as fractions across the lane, left edge to right edge.
+  List<double> _beatFractions(WidgetRef ref) {
+    final track = beatTrack;
+    if (track == null) return const [];
+
+    final spanMs = track.effectiveTrimEndMs - track.trimStartMs;
+    if (spanMs <= 0) return const [];
+
+    final analysis = ref
+        .watch(
+          beatAnalysisProvider(
+            BeatAnalysisKey(
+              path: track.sourcePath,
+              sensitivity: ref.watch(beatSensitivityProvider(track.id)),
+            ),
+          ),
+        )
+        .valueOrNull;
+    if (analysis == null || analysis.isEmpty) return const [];
+
+    return [
+      for (final offset in beatsInWindow(
+        beatMs: analysis.beatMs,
+        fromMs: track.trimStartMs,
+        toMs: track.effectiveTrimEndMs,
+      ))
+        offset / spanMs,
+    ];
+  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -1940,15 +1993,15 @@ class _AudioLane extends ConsumerWidget {
 
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.22),
-        borderRadius: BorderRadius.circular(8),
+        color: color.withValues(alpha: 0.26),
+        borderRadius: BorderRadius.circular(9),
         border: Border.all(
-          color: isSelected ? accentColor : color.withValues(alpha: 0.5),
+          color: isSelected ? accentColor : color.withValues(alpha: 0.55),
           width: isSelected ? 2 : 1,
         ),
       ),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(9),
         child: Stack(
           children: [
             Positioned.fill(
@@ -1956,6 +2009,8 @@ class _AudioLane extends ConsumerWidget {
                 painter: _AudioWaveformPainter(
                   color: color,
                   peaks: peaks,
+                  beatFractions: _beatFractions(ref),
+                  beatColor: accentColor,
                 ),
               ),
             ),
@@ -1972,7 +2027,7 @@ class _AudioLane extends ConsumerWidget {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: textColor,
-                    fontSize: 11,
+                    fontSize: 12.5,
                     fontWeight: FontWeight.w800,
                     shadows: [
                       Shadow(
@@ -2178,13 +2233,16 @@ class _SecondRuler extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      height: 16,
-      width: width,
-      child: CustomPaint(
-        size: Size(width, 16),
-        painter: _SecondRulerPainter(totalMs: totalMs, color: color),
-      ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final h = constraints.maxHeight.isFinite && constraints.maxHeight > 0
+            ? constraints.maxHeight
+            : editorScaled(context, 14);
+        return CustomPaint(
+          size: Size(width, h),
+          painter: _SecondRulerPainter(totalMs: totalMs, color: color),
+        );
+      },
     );
   }
 }
@@ -2237,16 +2295,22 @@ class _AudioWaveformPainter extends CustomPainter {
   _AudioWaveformPainter({
     required this.color,
     this.peaks,
+    this.beatFractions = const [],
+    this.beatColor = Colors.white,
   });
 
   final Color color;
   final Float32List? peaks;
 
+  /// Beat positions as fractions of the lane width; empty hides the markers.
+  final List<double> beatFractions;
+  final Color beatColor;
+
   @override
   void paint(Canvas canvas, Size size) {
     if (size.width <= 0 || size.height <= 0) return;
     final paint = Paint()
-      ..color = color.withValues(alpha: 0.9)
+      ..color = color.withValues(alpha: 0.75)
       ..strokeWidth = 1.8
       ..strokeCap = StrokeCap.round;
 
@@ -2261,16 +2325,199 @@ class _AudioWaveformPainter extends CustomPainter {
       final amplitude = samples != null
           ? samples[i].clamp(0.05, 1.0)
           : (0.15 + 0.1 * ((i * 17) % 5) / 5); // quiet placeholder while loading
-      final h = amplitude * size.height * 0.92;
+      final h = amplitude * size.height * 0.7;
       final x = t * size.width + 1;
       final top = (size.height - h) / 2;
       canvas.drawLine(Offset(x, top), Offset(x, top + h), paint);
+    }
+
+    if (beatFractions.isEmpty) return;
+    final beatPaint = Paint()
+      ..color = beatColor
+      ..strokeWidth = 1.6;
+    for (final fraction in beatFractions) {
+      if (fraction < 0 || fraction > 1) continue;
+      final x = fraction * size.width;
+      canvas.drawLine(Offset(x, 0), Offset(x, size.height), beatPaint);
     }
   }
 
   @override
   bool shouldRepaint(covariant _AudioWaveformPainter oldDelegate) {
-    return oldDelegate.color != color || oldDelegate.peaks != peaks;
+    return oldDelegate.color != color ||
+        oldDelegate.peaks != peaks ||
+        oldDelegate.beatColor != beatColor ||
+        !listEquals(oldDelegate.beatFractions, beatFractions);
+  }
+}
+
+/// Live take marker: red lane block that grows while the mic is open.
+class _LiveVoiceClip extends StatefulWidget {
+  const _LiveVoiceClip({
+    required this.label,
+    required this.recording,
+    required this.color,
+    required this.textColor,
+    required this.shadowColor,
+  });
+
+  final String label;
+  final bool recording;
+  final Color color;
+  final Color textColor;
+  final Color shadowColor;
+
+  @override
+  State<_LiveVoiceClip> createState() => _LiveVoiceClipState();
+}
+
+class _LiveVoiceClipState extends State<_LiveVoiceClip>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _pulse = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 700),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.recording) _pulse.repeat(reverse: true);
+  }
+
+  @override
+  void didUpdateWidget(_LiveVoiceClip oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.recording && !_pulse.isAnimating) {
+      _pulse.repeat(reverse: true);
+    } else if (!widget.recording && _pulse.isAnimating) {
+      _pulse.stop();
+      _pulse.value = 1;
+    }
+  }
+
+  @override
+  void dispose() {
+    _pulse.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _pulse,
+      builder: (context, _) {
+        final glow = 0.5 + 0.35 * _pulse.value;
+        return DecoratedBox(
+          decoration: BoxDecoration(
+            color: widget.color.withValues(alpha: 0.3),
+            borderRadius: BorderRadius.circular(9),
+            border: Border.all(
+              color: widget.color.withValues(alpha: glow),
+              width: 2,
+            ),
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(9),
+            child: Row(
+              children: [
+                const SizedBox(width: 6),
+                Container(
+                  width: 7,
+                  height: 7,
+                  decoration: BoxDecoration(
+                    color: widget.color.withValues(alpha: glow + 0.15),
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 5),
+                Expanded(
+                  child: Text(
+                    widget.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.clip,
+                    softWrap: false,
+                    style: TextStyle(
+                      color: widget.textColor,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w800,
+                      shadows: [
+                        Shadow(
+                          color: widget.shadowColor.withValues(alpha: 0.8),
+                          blurRadius: 4,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _EmptyLaneHint extends StatelessWidget {
+  const _EmptyLaneHint({required this.label, required this.color});
+
+  final String label;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: color.withValues(alpha: 0.3)),
+      ),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: color.withValues(alpha: 0.75),
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CollapsedLaneLine extends StatelessWidget {
+  const _CollapsedLaneLine({
+    required this.color,
+    required this.onTap,
+  });
+
+  final Color color;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: Container(
+          height: 3,
+          width: double.infinity,
+          decoration: BoxDecoration(
+            color: color.withValues(alpha: 0.55),
+            borderRadius: BorderRadius.circular(2),
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -2293,8 +2540,8 @@ class _AddMediaButton extends StatelessWidget {
         onTap: isLoading ? null : onTap,
         customBorder: const CircleBorder(),
         child: Ink(
-          width: 52,
-          height: 52,
+          width: 30,
+          height: 30,
           decoration: BoxDecoration(
             shape: BoxShape.circle,
             color: color,
@@ -2302,20 +2549,67 @@ class _AddMediaButton extends StatelessWidget {
           child: Center(
             child: isLoading
                 ? const SizedBox(
-                    width: 22,
-                    height: 22,
+                    width: 14,
+                    height: 14,
                     child: CircularProgressIndicator(
                       strokeWidth: 2,
                       color: Colors.white,
                     ),
                   )
-                : const Icon(Icons.add, color: Colors.white, size: 28),
+                : const Icon(Icons.add, color: Colors.white, size: 18),
           ),
         ),
       ),
     );
   }
 }
+
+/// Play/pause pinned left of the filmstrip (does not scroll with clips).
+class _TimelinePlayButton extends ConsumerWidget {
+  const _TimelinePlayButton();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final home = context.editorHomeTheme;
+    final playback = ref.watch(editorPlaybackProvider);
+    final playActive = playback.isReady || playback.isPlaying;
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: () =>
+            ref.read(editorPlaybackProvider.notifier).togglePlayPause(),
+        child: Ink(
+          width: 30,
+          height: 30,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: home.linkTextColor.withValues(alpha: 0.18),
+            border: Border.all(
+              color: home.linkTextColor.withValues(alpha: 0.45),
+            ),
+          ),
+          child: Icon(
+            playback.isPlaying
+                ? Icons.pause_rounded
+                : Icons.play_arrow_rounded,
+            size: 18,
+            color: playActive
+                ? home.brandTextColor
+                : home.actionLabelColor.withValues(alpha: 0.55),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Target width of one filmstrip still, in logical pixels.
+const double _kThumbTileWidth = 48;
+
+/// Upper bound on stills per clip, so a long clip cannot flood the raster.
+const int _kMaxThumbTilesPerClip = 24;
 
 class _FilmstripTrack extends ConsumerWidget {
   const _FilmstripTrack({
@@ -2348,7 +2642,12 @@ class _FilmstripTrack extends ConsumerWidget {
               final clip = clips[index];
               final isSelected = index == selected;
               final width = timelineWidthForMs(clip.visibleDurationMs);
-              final frameCount = math.max(1, (width / 40).floor());
+              // Every tile is a decoded image the rasterizer has to draw on
+              // each frame, so a long clip is capped instead of tiling the
+              // same still hundreds of times.
+              final frameCount = math
+                  .max(1, (width / _kThumbTileWidth).floor())
+                  .clamp(1, _kMaxThumbTilesPerClip);
               return GestureDetector(
                 onTap: () {
                   ref.read(selectedClipIndexProvider(projectId).notifier).state =
@@ -2377,11 +2676,13 @@ class _FilmstripTrack extends ConsumerWidget {
                   clipBehavior: Clip.antiAlias,
                   child: Stack(
                     children: [
-                      Row(
-                        children: [
-                          for (var f = 0; f < frameCount; f++)
-                            Expanded(child: _Thumb(clip: clip)),
-                        ],
+                      RepaintBoundary(
+                        child: Row(
+                          children: [
+                            for (var f = 0; f < frameCount; f++)
+                              Expanded(child: _Thumb(clip: clip)),
+                          ],
+                        ),
                       ),
                       if (showMuteBadge && index == 0)
                         const Positioned(
@@ -2431,6 +2732,16 @@ class _FilmstripTrack extends ConsumerWidget {
                             color: Colors.white,
                           ),
                         ),
+                      if (clip.chromaKey.isActive)
+                        const Positioned(
+                          right: 4,
+                          bottom: 4,
+                          child: Icon(
+                            Icons.auto_fix_high_rounded,
+                            size: 14,
+                            color: Colors.white,
+                          ),
+                        ),
                     ],
                   ),
                 ),
@@ -2447,15 +2758,50 @@ class _FilmstripTrack extends ConsumerWidget {
 class _Thumb extends StatelessWidget {
   const _Thumb({required this.clip});
 
+  /// Thumbnails are written once at import and never rewritten, so the
+  /// existence check is cached. The filmstrip rebuilds on every playhead tick
+  /// with one tile per ~48px, and a `existsSync` per tile per frame is blocking
+  /// disk I/O on the UI thread — that alone stalls playback on long timelines.
+  static final Map<String, bool> _exists = <String, bool>{};
+
+  static bool _thumbExists(String path) =>
+      _exists.putIfAbsent(path, () => File(path).existsSync());
+
   final VideoClip clip;
 
   @override
   Widget build(BuildContext context) {
     final home = context.editorHomeTheme;
     final path = clip.thumbnailPath;
-    if (path != null && File(path).existsSync()) {
-      return Image.file(File(path), fit: BoxFit.cover);
+    if (path != null && _thumbExists(path)) {
+      return Image.file(
+        File(path),
+        fit: BoxFit.cover,
+        // Tiles are ~48px wide; decoding the full-size still for each one
+        // burns memory and raster time for pixels nobody can see.
+        cacheWidth: _kThumbDecodeWidth,
+        filterQuality: FilterQuality.low,
+        gaplessPlayback: true,
+        errorBuilder: (context, error, stackTrace) {
+          _exists[path] = false;
+          return _ThumbPlaceholder(home: home);
+        },
+      );
     }
+    return _ThumbPlaceholder(home: home);
+  }
+}
+
+/// Decode width for filmstrip stills, in device pixels.
+const int _kThumbDecodeWidth = 128;
+
+class _ThumbPlaceholder extends StatelessWidget {
+  const _ThumbPlaceholder({required this.home});
+
+  final EditorHomeTheme home;
+
+  @override
+  Widget build(BuildContext context) {
     return ColoredBox(
       color: home.createCardColor,
       child: Icon(

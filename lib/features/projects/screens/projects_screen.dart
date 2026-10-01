@@ -3,22 +3,26 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../../../core/api/api_result.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/providers/core_providers.dart';
 import '../../../core/router/app_router.dart';
 import '../../../core/theme/editor_home_theme.dart';
+import '../../../core/widgets/custom_dialog.dart';
 import '../../../core/widgets/error_state_widget.dart';
 import '../../../core/widgets/loading_indicator.dart';
+import '../../photo/providers/photo_editor_provider.dart';
 import '../models/editor_project.dart';
 import '../providers/project_action_provider.dart';
 import '../providers/projects_provider.dart';
 import '../widgets/create_new_section.dart';
 import '../widgets/editor_home_background.dart';
 import '../widgets/editor_home_header.dart';
+import '../widgets/rename_draft_dialog.dart';
 import '../widgets/video_entry_sheet.dart';
-// import '../widgets/recent_projects_section.dart'; // TODO: re-enable later
+import '../widgets/recent_projects_section.dart';
 import '../widgets/whats_new_section.dart';
 
 /// Editor landing screen (first tab after login).
@@ -51,9 +55,39 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen> {
     );
   }
 
-  // TODO: re-enable when Recent Projects section returns.
-  // Future<void> _confirmDelete(EditorProject project) async { ... }
-  // Future<void> _renameProject(EditorProject project) async { ... }
+  Future<void> _openPhotoEntry() async {
+    final picked =
+        await ImagePicker().pickImage(source: ImageSource.gallery);
+    if (!mounted || picked == null) return;
+    ref.read(photoEditorProvider.notifier).start(picked.path);
+    if (!mounted) return;
+    await context.push(AppRoutes.photoEditor);
+  }
+
+  Future<void> _confirmDelete(EditorProject project) async {
+    final confirmed = await showCustomDialog(
+      context: context,
+      title: 'Delete draft?',
+      message: '"${project.name}" will be removed from this device.',
+      confirmLabel: 'Delete',
+      cancelLabel: 'Cancel',
+      isDestructive: true,
+    );
+    if (confirmed != true || !mounted) return;
+    await ref.read(projectActionProvider.notifier).deleteProject(project.id);
+  }
+
+  Future<void> _renameProject(EditorProject project) async {
+    final newName = await showRenameDraftDialog(
+      context: context,
+      initialName: project.name,
+    );
+    if (newName == null || newName.isEmpty || !mounted) return;
+    await ref.read(projectActionProvider.notifier).renameProject(
+          id: project.id,
+          name: newName,
+        );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -83,7 +117,7 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen> {
                   onRetry: () => ref.invalidate(projectsListProvider),
                 );
               },
-              data: (_) {
+              data: (projects) {
                 return CustomScrollView(
                   slivers: [
                     SliverPadding(
@@ -98,20 +132,19 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen> {
                           CreateNewSection(
                             isBusy: isBusy,
                             onVideoTap: _openVideoEntry,
-                            onPhotoTap: () => _showComingSoon('Photo editor'),
+                            onPhotoTap: _openPhotoEntry,
                             onCollageTap: () => _showComingSoon('Collage'),
                           ),
                           const SizedBox(height: 28),
                           const WhatsNewSection(),
-                          // TODO: re-enable Recent Projects when ready.
-                          // if (projects.isNotEmpty) ...[
-                          //   const SizedBox(height: AppConstants.defaultPadding),
-                          //   RecentProjectsSection(
-                          //     projects: projects,
-                          //     onRename: _renameProject,
-                          //     onDelete: _confirmDelete,
-                          //   ),
-                          // ],
+                          if (projects.isNotEmpty) ...[
+                            const SizedBox(height: AppConstants.defaultPadding),
+                            RecentProjectsSection(
+                              projects: projects,
+                              onRename: _renameProject,
+                              onDelete: _confirmDelete,
+                            ),
+                          ],
                           const SizedBox(height: AppConstants.defaultPadding),
                         ]),
                       ),

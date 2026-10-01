@@ -52,7 +52,21 @@ class EditorToolActionTile extends StatelessWidget {
           constraints: const BoxConstraints(minHeight: 48),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-            child: Column(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                // Panels squeeze these tiles on short screens. Shrink the icon
+                // to whatever is left after the label rather than overflowing.
+                const gap = 6.0;
+                final labelHeight = _labelHeight(context, constraints.maxWidth);
+                var box = iconSize;
+                if (constraints.maxHeight.isFinite) {
+                  final room = constraints.maxHeight - labelHeight - gap;
+                  if (room < box) box = room;
+                }
+                if (box < 20) box = 20;
+
+                return Column(
+              mainAxisSize: MainAxisSize.min,
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 Stack(
@@ -60,8 +74,8 @@ class EditorToolActionTile extends StatelessWidget {
                   children: [
                     AnimatedContainer(
                       duration: const Duration(milliseconds: 160),
-                      width: iconSize,
-                      height: iconSize,
+                      width: box,
+                      height: box,
                       decoration: BoxDecoration(
                         color: fill,
                         borderRadius: BorderRadius.circular(14),
@@ -77,7 +91,7 @@ class EditorToolActionTile extends StatelessWidget {
                       child: Icon(
                         icon,
                         color: tileColor,
-                        size: iconSize * 0.55,
+                        size: box * 0.55,
                       ),
                     ),
                     if (showAddBadge)
@@ -104,25 +118,52 @@ class EditorToolActionTile extends StatelessWidget {
                       ),
                   ],
                 ),
-                const SizedBox(height: 6),
+                const SizedBox(height: gap),
                 Text(
                   label,
-                  maxLines: 2,
+                  maxLines: _maxLabelLines,
                   overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.center,
-                  style: TextStyle(
+                  style: _labelStyle(
                     color: selected ? accent : home.actionLabelColor,
-                    fontSize: 11,
-                    height: 1.15,
-                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    selected: selected,
                   ),
                 ),
               ],
+                );
+              },
             ),
           ),
         ),
       ),
       ),
     );
+  }
+
+  static const int _maxLabelLines = 2;
+
+  TextStyle _labelStyle({required Color color, required bool selected}) {
+    return TextStyle(
+      color: color,
+      fontSize: 11,
+      height: 1.15,
+      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+    );
+  }
+
+  /// Height the label will actually take at [maxWidth], including wrapping,
+  /// so the icon can claim whatever vertical space is left.
+  double _labelHeight(BuildContext context, double maxWidth) {
+    final painter = TextPainter(
+      text: TextSpan(
+        text: label,
+        style: _labelStyle(color: const Color(0xFF000000), selected: selected),
+      ),
+      maxLines: _maxLabelLines,
+      textAlign: TextAlign.center,
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+    )..layout(maxWidth: maxWidth.isFinite ? maxWidth : double.infinity);
+    return painter.height;
   }
 }

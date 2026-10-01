@@ -33,6 +33,14 @@ class WaveformPeaks {
   int get length => peaks.length;
 
   bool get isEmpty => peaks.isEmpty;
+
+  /// True when these peaks can actually be drawn or analysed.
+  ///
+  /// A generator can hand back samples with no duration attached (some
+  /// containers carry no duration in their track format), which is useless
+  /// because peaks cannot be mapped back onto the timeline.
+  bool get isUsable =>
+      peaks.isNotEmpty && durationMs > 0 && samplesPerSecond > 0;
 }
 
 /// Slices [source] peaks to the trim window `[trimStartMs, trimEndMs)`.

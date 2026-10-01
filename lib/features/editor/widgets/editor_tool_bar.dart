@@ -72,12 +72,7 @@ const _tools = <_ToolSpec>[
   _ToolSpec(
     tool: EditorTool.ai,
     label: 'AI',
-    icon: Icons.psychology_alt_rounded,
-  ),
-  _ToolSpec(
-    tool: EditorTool.more,
-    label: 'More',
-    icon: Icons.more_horiz_rounded,
+    icon: Icons.auto_fix_high_rounded,
   ),
 ];
 

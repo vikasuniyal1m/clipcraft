@@ -15,6 +15,7 @@ import '../../features/auth/screens/otp_screen.dart';
 import '../../features/auth/screens/signup_screen.dart';
 import '../../features/editor/screens/editor_screen.dart';
 import '../../features/media_gallery/screens/video_media_gallery_screen.dart';
+import '../../features/photo/screens/photo_editor_screen.dart';
 import '../../features/profile/screens/profile_screen.dart';
 import '../../features/projects/screens/projects_screen.dart';
 import '../../features/settings/screens/settings_screen.dart';
@@ -47,6 +48,9 @@ abstract final class AppRoutes {
   /// Full-screen album / material picker for new videos.
   static const videoMediaGallery = '/video-media-gallery';
 
+  /// Full-screen single-image photo editor.
+  static const photoEditor = '/photo-editor';
+
   /// Subscribe feed screen.
   static const subscribe = '/subscribe';
 
@@ -64,6 +68,7 @@ abstract final class AppRoutes {
     settings,
     editor,
     videoMediaGallery,
+    photoEditor,
     subscribe,
   };
 }
@@ -142,6 +147,12 @@ final goRouterProvider = Provider<GoRouter>((ref) {
           final projectId = state.pathParameters['projectId']!;
           return EditorScreen(projectId: projectId);
         },
+      ),
+      GoRoute(
+        path: AppRoutes.photoEditor,
+        name: 'photoEditor',
+        parentNavigatorKey: rootNavigatorKey,
+        builder: (context, state) => const PhotoEditorScreen(),
       ),
       GoRoute(
         path: AppRoutes.settings,

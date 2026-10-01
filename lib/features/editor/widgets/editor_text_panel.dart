@@ -1,5 +1,4 @@
-// Text inline panel — Add Text / Style / Transform / Timeline / Animation /
-// Recent Styles / Fonts / Templates.
+// Text inline panel — compact action strip (Add / Edit / Style / …).
 
 import 'package:flutter/material.dart';
 
@@ -45,185 +44,154 @@ class EditorTextPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final home = context.editorHomeTheme;
-
-    final actions = <({
-      EditorTextAction id,
-      String label,
-      IconData icon,
-      Color color,
-    })>[
-      (
-        id: EditorTextAction.addText,
-        label: 'Add Text',
-        icon: Icons.text_fields_rounded,
-        color: home.actionVideoColor,
-      ),
-      (
-        id: EditorTextAction.style,
-        label: 'Style',
-        icon: Icons.style_rounded,
-        color: const Color(0xFF9333EA),
-      ),
-      (
-        id: EditorTextAction.transform,
-        label: 'Transform',
-        icon: Icons.transform_rounded,
-        color: const Color(0xFF10B981),
-      ),
-      (
-        id: EditorTextAction.timeline,
-        label: timelineTrimMode ? 'Trim On' : 'Timeline',
-        icon: Icons.timeline_rounded,
-        color: const Color(0xFFF59E0B),
-      ),
-      (
-        id: EditorTextAction.animation,
-        label: 'Animation',
-        icon: Icons.animation_rounded,
-        color: const Color(0xFFEC4899),
-      ),
-      (
-        id: EditorTextAction.recentStyles,
-        label: 'Recent',
-        icon: Icons.format_paint_rounded,
-        color: home.actionPhotoColor,
-      ),
-      (
-        id: EditorTextAction.fonts,
-        label: 'Fonts',
-        icon: Icons.font_download_rounded,
-        color: const Color(0xFF3B82F6),
-      ),
-      (
-        id: EditorTextAction.templates,
-        label: 'Templates',
-        icon: Icons.dashboard_customize_rounded,
-        color: home.actionCollageColor,
-      ),
-    ];
+    final hasSelection = selectedTextLayerId != null;
 
     return EditorToolPanelShell(
       title: 'Text',
       onConfirm: onConfirm,
-      height: selectedTextLayerId != null ? 248 : 168,
+      // One compact strip — Edit/Duplicate/Delete sit in the same row.
+      height: 132,
       child: LayoutBuilder(
         builder: (context, constraints) {
           final narrow = constraints.maxWidth < 340;
-          final iconSize = narrow ? 36.0 : 40.0;
-          final tileWidth = narrow ? 64.0 : 72.0;
+          final iconSize = narrow ? 32.0 : 36.0;
+          final tileWidth = narrow ? 56.0 : 62.0;
 
-          return Column(
-            children: [
-              SizedBox(
-                height: iconSize + 36,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-                  itemCount: actions.length,
-                  separatorBuilder: (_, _) => const SizedBox(width: 4),
-                  itemBuilder: (context, index) {
-                    final action = actions[index];
-                    final isSelected = selected == action.id ||
-                        (action.id == EditorTextAction.timeline &&
-                            timelineTrimMode);
-                    return SizedBox(
-                      width: tileWidth,
-                      child: EditorToolActionTile(
-                        label: action.label,
-                        icon: action.icon,
-                        color: action.color,
-                        iconSize: iconSize,
-                        selected: isSelected,
-                        onTap: () => onAction(action.id),
-                      ),
-                    );
-                  },
-                ),
+          final tiles = <Widget>[
+            _tile(
+              label: 'Add Text',
+              icon: Icons.text_fields_rounded,
+              color: home.actionVideoColor,
+              iconSize: iconSize,
+              tileWidth: tileWidth,
+              selected: selected == EditorTextAction.addText && !hasSelection,
+              onTap: () => onAction(EditorTextAction.addText),
+            ),
+            if (hasSelection && onEditText != null)
+              _tile(
+                label: 'Edit',
+                icon: Icons.edit_rounded,
+                color: home.linkTextColor,
+                iconSize: iconSize,
+                tileWidth: tileWidth,
+                selected: false,
+                onTap: onEditText!,
               ),
-              if (selectedTextLayerId != null &&
-                  onEditText != null &&
-                  onDeleteText != null)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: _QuickAction(
-                          icon: Icons.edit_rounded,
-                          label: 'Edit',
-                          color: home.linkTextColor,
-                          iconSize: iconSize,
-                          onTap: onEditText!,
-                        ),
-                      ),
-                      if (onDuplicateText != null)
-                        Expanded(
-                          child: _QuickAction(
-                            icon: Icons.content_copy_rounded,
-                            label: 'Duplicate',
-                            color: const Color(0xFF10B981),
-                            iconSize: iconSize,
-                            onTap: onDuplicateText!,
-                          ),
-                        ),
-                      Expanded(
-                        child: _QuickAction(
-                          icon: Icons.delete_rounded,
-                          label: 'Delete',
-                          color: const Color(0xFFEF4444),
-                          iconSize: iconSize,
-                          onTap: onDeleteText!,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-            ],
+            _tile(
+              label: 'Style',
+              icon: Icons.style_rounded,
+              color: const Color(0xFF9333EA),
+              iconSize: iconSize,
+              tileWidth: tileWidth,
+              selected: selected == EditorTextAction.style,
+              onTap: () => onAction(EditorTextAction.style),
+            ),
+            _tile(
+              label: 'Transform',
+              icon: Icons.transform_rounded,
+              color: const Color(0xFF10B981),
+              iconSize: iconSize,
+              tileWidth: tileWidth,
+              selected: selected == EditorTextAction.transform,
+              onTap: () => onAction(EditorTextAction.transform),
+            ),
+            if (hasSelection && onDuplicateText != null)
+              _tile(
+                label: 'Duplicate',
+                icon: Icons.content_copy_rounded,
+                color: const Color(0xFF10B981),
+                iconSize: iconSize,
+                tileWidth: tileWidth,
+                selected: false,
+                onTap: onDuplicateText!,
+              ),
+            if (hasSelection && onDeleteText != null)
+              _tile(
+                label: 'Delete',
+                icon: Icons.delete_rounded,
+                color: const Color(0xFFEF4444),
+                iconSize: iconSize,
+                tileWidth: tileWidth,
+                selected: false,
+                onTap: onDeleteText!,
+              ),
+            _tile(
+              label: timelineTrimMode ? 'Trim On' : 'Timeline',
+              icon: Icons.timeline_rounded,
+              color: const Color(0xFFF59E0B),
+              iconSize: iconSize,
+              tileWidth: tileWidth,
+              selected: selected == EditorTextAction.timeline || timelineTrimMode,
+              onTap: () => onAction(EditorTextAction.timeline),
+            ),
+            _tile(
+              label: 'Animation',
+              icon: Icons.animation_rounded,
+              color: const Color(0xFFEC4899),
+              iconSize: iconSize,
+              tileWidth: tileWidth,
+              selected: selected == EditorTextAction.animation,
+              onTap: () => onAction(EditorTextAction.animation),
+            ),
+            _tile(
+              label: 'Recent',
+              icon: Icons.format_paint_rounded,
+              color: home.actionPhotoColor,
+              iconSize: iconSize,
+              tileWidth: tileWidth,
+              selected: selected == EditorTextAction.recentStyles,
+              onTap: () => onAction(EditorTextAction.recentStyles),
+            ),
+            _tile(
+              label: 'Fonts',
+              icon: Icons.font_download_rounded,
+              color: const Color(0xFF3B82F6),
+              iconSize: iconSize,
+              tileWidth: tileWidth,
+              selected: selected == EditorTextAction.fonts,
+              onTap: () => onAction(EditorTextAction.fonts),
+            ),
+            _tile(
+              label: 'Templates',
+              icon: Icons.dashboard_customize_rounded,
+              color: home.actionCollageColor,
+              iconSize: iconSize,
+              tileWidth: tileWidth,
+              selected: selected == EditorTextAction.templates,
+              onTap: () => onAction(EditorTextAction.templates),
+            ),
+          ];
+
+          return ListView.separated(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
+            itemCount: tiles.length,
+            separatorBuilder: (_, _) => const SizedBox(width: 4),
+            itemBuilder: (context, index) => tiles[index],
           );
         },
       ),
     );
   }
-}
 
-class _QuickAction extends StatelessWidget {
-  const _QuickAction({
-    required this.icon,
-    required this.label,
-    required this.color,
-    required this.iconSize,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final String label;
-  final Color color;
-  final double iconSize;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      behavior: HitTestBehavior.opaque,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(icon, color: color, size: iconSize * 0.55),
-            const SizedBox(height: 4),
-            Text(
-              label,
-              style: TextStyle(
-                color: color,
-                fontSize: 11,
-                height: 1.15,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ],
-        ),
+  Widget _tile({
+    required String label,
+    required IconData icon,
+    required Color color,
+    required double iconSize,
+    required double tileWidth,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return SizedBox(
+      width: tileWidth,
+      child: EditorToolActionTile(
+        label: label,
+        icon: icon,
+        color: color,
+        iconSize: iconSize,
+        selected: selected,
+        onTap: onTap,
       ),
     );
   }

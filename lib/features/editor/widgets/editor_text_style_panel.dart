@@ -1,4 +1,4 @@
-// Text styling panel — Font, Style, Color, Outline, Shadow, Alignment controls.
+// Text styling panel — compact tabbed controls (Font / Style / Color / More).
 
 import 'package:flutter/material.dart';
 
@@ -7,8 +7,10 @@ import '../../projects/models/text_layer.dart';
 import '../utils/text_fonts.dart';
 import 'editor_tool_panel_shell.dart';
 
+enum _TextStyleTab { font, style, color, more }
+
 /// Styling controls for a selected [TextLayer].
-class EditorTextStylePanel extends StatelessWidget {
+class EditorTextStylePanel extends StatefulWidget {
   const EditorTextStylePanel({
     super.key,
     required this.layer,
@@ -51,175 +53,347 @@ class EditorTextStylePanel extends StatelessWidget {
   final ValueChanged<String> onAlignment;
 
   @override
+  State<EditorTextStylePanel> createState() => _EditorTextStylePanelState();
+}
+
+class _EditorTextStylePanelState extends State<EditorTextStylePanel> {
+  _TextStyleTab _tab = _TextStyleTab.style;
+
+  TextLayer get layer => widget.layer;
+
+  @override
   Widget build(BuildContext context) {
     final home = context.editorHomeTheme;
 
     return EditorToolPanelShell(
       title: 'Text Style',
-      onBack: onBack,
-      onConfirm: onConfirm,
-      height: 268,
-      child: SingleChildScrollView(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _buildSectionHeader('FONT'),
-              _buildFontFamilyRow(home, context),
-              const SizedBox(height: 8),
-              _buildFontSizeRow(home, context),
-              const SizedBox(height: 16),
-              
-              _buildSectionHeader('STYLE'),
-              _buildStyleRow(home),
-              const SizedBox(height: 16),
-              
-              _buildSectionHeader('COLOR'),
-              _buildColorRow(home, context),
-              const SizedBox(height: 8),
-              _buildBackgroundColorRow(home, context),
-              const SizedBox(height: 8),
-              _buildOpacityRow(home, context),
-              const SizedBox(height: 16),
-              
-              _buildSectionHeader('OUTLINE'),
-              _buildStrokeColorRow(home, context),
-              const SizedBox(height: 8),
-              _buildStrokeWidthRow(home, context),
-              const SizedBox(height: 16),
-              
-              _buildSectionHeader('SHADOW'),
-              _buildShadowEnabledRow(home),
-              if (layer.shadowEnabled) ...[
-                const SizedBox(height: 8),
-                _buildShadowColorRow(home, context),
-                const SizedBox(height: 8),
-                _buildShadowOpacityRow(home, context),
-                const SizedBox(height: 8),
-                _buildShadowBlurRow(home, context),
-              ],
-              const SizedBox(height: 16),
-              
-              _buildSectionHeader('ALIGNMENT'),
-              _buildAlignmentRow(home),
-            ],
+      onBack: widget.onBack,
+      onConfirm: widget.onConfirm,
+      height: 162,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(
+            height: 28,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              itemCount: _TextStyleTab.values.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 6),
+              itemBuilder: (context, index) {
+                final tab = _TextStyleTab.values[index];
+                final selected = _tab == tab;
+                return ChoiceChip(
+                  label: Text(
+                    switch (tab) {
+                      _TextStyleTab.font => 'Font',
+                      _TextStyleTab.style => 'Style',
+                      _TextStyleTab.color => 'Color',
+                      _TextStyleTab.more => 'More',
+                    },
+                    style: const TextStyle(fontSize: 10),
+                  ),
+                  selected: selected,
+                  onSelected: (_) => setState(() => _tab = tab),
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 2),
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  selectedColor: home.linkTextColor.withValues(alpha: 0.22),
+                );
+              },
+            ),
           ),
-        ),
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 2, 12, 4),
+              child: SingleChildScrollView(
+                physics: const ClampingScrollPhysics(),
+                child: switch (_tab) {
+                  _TextStyleTab.font => _fontTab(home, context),
+                  _TextStyleTab.style => _styleTab(home),
+                  _TextStyleTab.color => _colorTab(home, context),
+                  _TextStyleTab.more => _moreTab(home, context),
+                },
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
 
-  Widget _buildSectionHeader(String title) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Text(
-        title,
-        style: const TextStyle(
-          fontSize: 11,
-          fontWeight: FontWeight.w600,
-          color: Colors.grey,
-        ),
-      ),
-    );
-  }
-
-  Widget _buildFontFamilyRow(EditorHomeTheme home, BuildContext context) {
+  Widget _fontTab(EditorHomeTheme home, BuildContext context) {
     final families = kEditorTextFontFamilies.contains(layer.fontFamily)
         ? kEditorTextFontFamilies
         : [layer.fontFamily, ...kEditorTextFontFamilies];
-    return DropdownButtonHideUnderline(
-      child: DropdownButton<String>(
-        value: layer.fontFamily,
-        isExpanded: true,
-        style: TextStyle(
-          color: home.brandTextColor,
-          fontSize: 14,
+    final labelStyle = TextStyle(
+      color: home.actionLabelColor.withValues(alpha: 0.85),
+      fontSize: 10,
+      fontWeight: FontWeight.w600,
+      letterSpacing: 0.2,
+      shadows: [
+        Shadow(
+          color: Colors.black.withValues(alpha: 0.12),
+          blurRadius: 2,
+          offset: const Offset(0, 1),
         ),
-        dropdownColor: home.pageBackgroundGradientEnd,
-        items: families
-            .map(
-              (family) => DropdownMenuItem(
-                value: family,
-                child: Text(
-                  family,
-                  style: editorTextFontStyle(
-                    fontFamily: family,
-                    fontSize: 14,
-                    color: home.brandTextColor,
-                  ),
+      ],
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text('Font family', style: labelStyle),
+        const SizedBox(height: 8),
+        DecoratedBox(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(8),
+            color: home.pageBackgroundGradientEnd.withValues(alpha: 0.55),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.08),
+                blurRadius: 4,
+                offset: const Offset(0, 2),
+              ),
+            ],
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: DropdownButtonHideUnderline(
+              child: DropdownButton<String>(
+                value: layer.fontFamily,
+                isExpanded: true,
+                isDense: true,
+                style: TextStyle(
+                  color: home.brandTextColor,
+                  fontSize: 13,
+                  shadows: [
+                    Shadow(
+                      color: Colors.black.withValues(alpha: 0.1),
+                      blurRadius: 2,
+                      offset: const Offset(0, 1),
+                    ),
+                  ],
+                ),
+                dropdownColor: home.pageBackgroundGradientEnd,
+                items: families
+                    .map(
+                      (family) => DropdownMenuItem(
+                        value: family,
+                        child: Text(
+                          family,
+                          style: editorTextFontStyle(
+                            fontFamily: family,
+                            fontSize: 13,
+                            color: home.brandTextColor,
+                          ),
+                        ),
+                      ),
+                    )
+                    .toList(),
+                onChanged: (value) {
+                  if (value != null) widget.onFontFamily(value);
+                },
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Text('Size', style: labelStyle),
+        const SizedBox(height: 4),
+        Row(
+          children: [
+            Text(
+              '${layer.fontSize}',
+              style: TextStyle(
+                color: home.brandTextColor,
+                fontWeight: FontWeight.w700,
+                fontSize: 12,
+              ),
+            ),
+            Expanded(
+              child: SliderTheme(
+                data: _sliderTheme(context, home),
+                child: Slider(
+                  value: layer.fontSize.toDouble(),
+                  min: 12,
+                  max: 120,
+                  divisions: 108,
+                  onChanged: (v) => widget.onFontSize(v.round()),
                 ),
               ),
-            )
-            .toList(),
-        onChanged: (value) {
-          if (value != null) onFontFamily(value);
-        },
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _styleTab(EditorHomeTheme home) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+        _styleToggle(
+          icon: Icons.format_bold_rounded,
+          isSelected: layer.bold,
+          onTap: () => widget.onBold(!layer.bold),
+          home: home,
+        ),
+        const SizedBox(width: 10),
+        _styleToggle(
+          icon: Icons.format_italic_rounded,
+          isSelected: layer.italic,
+          onTap: () => widget.onItalic(!layer.italic),
+          home: home,
+        ),
+        const SizedBox(width: 10),
+        _styleToggle(
+          icon: Icons.format_underlined_rounded,
+          isSelected: layer.underline,
+          onTap: () => widget.onUnderline(!layer.underline),
+          home: home,
+        ),
+        const SizedBox(width: 16),
+        _alignBtn(Icons.format_align_left_rounded, 'left', home),
+        const SizedBox(width: 6),
+        _alignBtn(Icons.format_align_center_rounded, 'center', home),
+        const SizedBox(width: 6),
+        _alignBtn(Icons.format_align_right_rounded, 'right', home),
+        ],
       ),
     );
   }
 
-  Widget _buildFontSizeRow(EditorHomeTheme home, BuildContext context) {
-    return Row(
+  Widget _colorTab(EditorHomeTheme home, BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          '${layer.fontSize}px',
-          style: TextStyle(
-            color: home.brandTextColor,
-            fontWeight: FontWeight.w600,
-            fontSize: 14,
-          ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: SliderTheme(
-            data: SliderTheme.of(context).copyWith(
-              activeTrackColor: home.actionVideoColor,
-              inactiveTrackColor: home.actionVideoColor.withValues(alpha: 0.22),
-              thumbColor: home.actionVideoColor,
-              trackHeight: 3,
+        Row(
+          children: [
+            _colorChip('Text', layer.color, widget.onColor, context),
+            const SizedBox(width: 10),
+            _colorChip('Bg', layer.backgroundColor, widget.onBackgroundColor, context),
+            const SizedBox(width: 10),
+            Text(
+              '${(layer.opacity * 100).round()}%',
+              style: TextStyle(
+                color: home.brandTextColor,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+              ),
             ),
-            child: Slider(
-              value: layer.fontSize.toDouble(),
-              min: 12,
-              max: 120,
-              divisions: 108,
-              onChanged: (value) => onFontSize(value.round()),
+            Expanded(
+              child: SliderTheme(
+                data: _sliderTheme(context, home),
+                child: Slider(
+                  value: layer.opacity,
+                  min: 0,
+                  max: 1,
+                  divisions: 20,
+                  onChanged: widget.onOpacity,
+                ),
+              ),
             ),
-          ),
+          ],
         ),
       ],
     );
   }
 
-  Widget _buildStyleRow(EditorHomeTheme home) {
-    return Row(
+  Widget _moreTab(EditorHomeTheme home, BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
       children: [
-        _buildStyleToggle(
-          icon: Icons.format_bold_rounded,
-          isSelected: layer.bold,
-          onTap: () => onBold(!layer.bold),
-          home: home,
-        ),
-        const SizedBox(width: 12),
-        _buildStyleToggle(
-          icon: Icons.format_italic_rounded,
-          isSelected: layer.italic,
-          onTap: () => onItalic(!layer.italic),
-          home: home,
-        ),
-        const SizedBox(width: 12),
-        _buildStyleToggle(
-          icon: Icons.format_underlined_rounded,
-          isSelected: layer.underline,
-          onTap: () => onUnderline(!layer.underline),
-          home: home,
-        ),
-      ],
+          Row(
+            children: [
+              _colorChip('Stroke', layer.strokeColor, widget.onStrokeColor, context),
+              const SizedBox(width: 8),
+              Text(
+                '${layer.strokeWidth}',
+                style: TextStyle(color: home.brandTextColor, fontSize: 11),
+              ),
+              Expanded(
+                child: SliderTheme(
+                  data: _sliderTheme(context, home),
+                  child: Slider(
+                    value: layer.strokeWidth.toDouble(),
+                    min: 0,
+                    max: 10,
+                    divisions: 10,
+                    onChanged: (v) => widget.onStrokeWidth(v.round()),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          Row(
+            children: [
+              Text(
+                'Shadow',
+                style: TextStyle(
+                  color: home.actionLabelColor,
+                  fontSize: 11,
+                ),
+              ),
+              Switch(
+                value: layer.shadowEnabled,
+                onChanged: widget.onShadowEnabled,
+                activeTrackColor: home.actionVideoColor,
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              if (layer.shadowEnabled) ...[
+                _colorChip('', layer.shadowColor, widget.onShadowColor, context),
+                Expanded(
+                  child: SliderTheme(
+                    data: _sliderTheme(context, home),
+                    child: Slider(
+                      value: layer.shadowBlur.toDouble(),
+                      min: 0,
+                      max: 20,
+                      divisions: 20,
+                      onChanged: (v) => widget.onShadowBlur(v.round()),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ],
+      );
+  }
+
+  Widget _colorChip(
+    String label,
+    String hex,
+    ValueChanged<String> onPick,
+    BuildContext context,
+  ) {
+    return GestureDetector(
+      onTap: () => _showColorPicker(context, hex, onPick),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (label.isNotEmpty) ...[
+            Text(label, style: const TextStyle(fontSize: 10, color: Colors.grey)),
+            const SizedBox(width: 4),
+          ],
+          Container(
+            width: 28,
+            height: 28,
+            decoration: BoxDecoration(
+              color: _parseColor(hex),
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(color: Colors.white24),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
-  Widget _buildStyleToggle({
+  Widget _styleToggle({
     required IconData icon,
     required bool isSelected,
     required VoidCallback onTap,
@@ -228,9 +402,13 @@ class EditorTextStylePanel extends StatelessWidget {
     return GestureDetector(
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.all(10),
+        width: 40,
+        height: 40,
+        alignment: Alignment.center,
         decoration: BoxDecoration(
-          color: isSelected ? home.actionVideoColor : Colors.grey.withValues(alpha: 0.2),
+          color: isSelected
+              ? home.actionVideoColor
+              : Colors.grey.withValues(alpha: 0.18),
           borderRadius: BorderRadius.circular(8),
         ),
         child: Icon(
@@ -242,289 +420,35 @@ class EditorTextStylePanel extends StatelessWidget {
     );
   }
 
-  Widget _buildColorRow(EditorHomeTheme home, BuildContext context) {
-    return Row(
-      children: [
-        const Text('Text', style: TextStyle(fontSize: 12, color: Colors.grey)),
-        const SizedBox(width: 8),
-        Expanded(
-          child: GestureDetector(
-            onTap: () => _showColorPicker(context, layer.color, onColor),
-            child: Container(
-              height: 36,
-              decoration: BoxDecoration(
-                color: _parseColor(layer.color),
-                borderRadius: BorderRadius.circular(6),
-                border: Border.all(color: Colors.grey.withValues(alpha: 0.3)),
-              ),
-            ),
-          ),
+  Widget _alignBtn(IconData icon, String align, EditorHomeTheme home) {
+    final selected = layer.alignment == align;
+    return GestureDetector(
+      onTap: selected ? null : () => widget.onAlignment(align),
+      child: Container(
+        width: 34,
+        height: 34,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: selected
+              ? home.actionVideoColor
+              : Colors.grey.withValues(alpha: 0.18),
+          borderRadius: BorderRadius.circular(8),
         ),
-      ],
-    );
-  }
-
-  Widget _buildBackgroundColorRow(EditorHomeTheme home, BuildContext context) {
-    return Row(
-      children: [
-        const Text('Background', style: TextStyle(fontSize: 12, color: Colors.grey)),
-        const SizedBox(width: 8),
-        Expanded(
-          child: GestureDetector(
-            onTap: () => _showColorPicker(context, layer.backgroundColor, onBackgroundColor),
-            child: Container(
-              height: 36,
-              decoration: BoxDecoration(
-                color: _parseColor(layer.backgroundColor),
-                borderRadius: BorderRadius.circular(6),
-                border: Border.all(color: Colors.grey.withValues(alpha: 0.3)),
-              ),
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildOpacityRow(EditorHomeTheme home, BuildContext context) {
-    return Row(
-      children: [
-        Text(
-          '${(layer.opacity * 100).round()}%',
-          style: TextStyle(
-            color: home.brandTextColor,
-            fontWeight: FontWeight.w600,
-            fontSize: 14,
-          ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: SliderTheme(
-            data: SliderTheme.of(context).copyWith(
-              activeTrackColor: home.actionVideoColor,
-              inactiveTrackColor: home.actionVideoColor.withValues(alpha: 0.22),
-              thumbColor: home.actionVideoColor,
-              trackHeight: 3,
-            ),
-            child: Slider(
-              value: layer.opacity,
-              min: 0.0,
-              max: 1.0,
-              divisions: 100,
-              onChanged: onOpacity,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildStrokeColorRow(EditorHomeTheme home, BuildContext context) {
-    return Row(
-      children: [
-        const Text('Stroke', style: TextStyle(fontSize: 12, color: Colors.grey)),
-        const SizedBox(width: 8),
-        Expanded(
-          child: GestureDetector(
-            onTap: () => _showColorPicker(context, layer.strokeColor, onStrokeColor),
-            child: Container(
-              height: 36,
-              decoration: BoxDecoration(
-                color: _parseColor(layer.strokeColor),
-                borderRadius: BorderRadius.circular(6),
-                border: Border.all(color: Colors.grey.withValues(alpha: 0.3)),
-              ),
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildStrokeWidthRow(EditorHomeTheme home, BuildContext context) {
-    return Row(
-      children: [
-        Text(
-          '${layer.strokeWidth}px',
-          style: TextStyle(
-            color: home.brandTextColor,
-            fontWeight: FontWeight.w600,
-            fontSize: 14,
-          ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: SliderTheme(
-            data: SliderTheme.of(context).copyWith(
-              activeTrackColor: home.actionVideoColor,
-              inactiveTrackColor: home.actionVideoColor.withValues(alpha: 0.22),
-              thumbColor: home.actionVideoColor,
-              trackHeight: 3,
-            ),
-            child: Slider(
-              value: layer.strokeWidth.toDouble(),
-              min: 0,
-              max: 10,
-              divisions: 10,
-              onChanged: (value) => onStrokeWidth(value.round()),
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildShadowEnabledRow(EditorHomeTheme home) {
-    return Row(
-      children: [
-        const Text('Enable Shadow', style: TextStyle(fontSize: 12, color: Colors.grey)),
-        const Spacer(),
-        Switch(
-          value: layer.shadowEnabled,
-          onChanged: onShadowEnabled,
-          activeTrackColor: home.actionVideoColor,
-        ),
-      ],
-    );
-  }
-
-  Widget _buildShadowColorRow(EditorHomeTheme home, BuildContext context) {
-    return Row(
-      children: [
-        const Text('Shadow Color', style: TextStyle(fontSize: 12, color: Colors.grey)),
-        const SizedBox(width: 8),
-        Expanded(
-          child: GestureDetector(
-            onTap: () => _showColorPicker(context, layer.shadowColor, onShadowColor),
-            child: Container(
-              height: 36,
-              decoration: BoxDecoration(
-                color: _parseColor(layer.shadowColor),
-                borderRadius: BorderRadius.circular(6),
-                border: Border.all(color: Colors.grey.withValues(alpha: 0.3)),
-              ),
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildShadowOpacityRow(EditorHomeTheme home, BuildContext context) {
-    return Row(
-      children: [
-        Text(
-          '${(layer.shadowOpacity * 100).round()}%',
-          style: TextStyle(
-            color: home.brandTextColor,
-            fontWeight: FontWeight.w600,
-            fontSize: 14,
-          ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: SliderTheme(
-            data: SliderTheme.of(context).copyWith(
-              activeTrackColor: home.actionVideoColor,
-              inactiveTrackColor: home.actionVideoColor.withValues(alpha: 0.22),
-              thumbColor: home.actionVideoColor,
-              trackHeight: 3,
-            ),
-            child: Slider(
-              value: layer.shadowOpacity,
-              min: 0.0,
-              max: 1.0,
-              divisions: 100,
-              onChanged: onShadowOpacity,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildShadowBlurRow(EditorHomeTheme home, BuildContext context) {
-    return Row(
-      children: [
-        Text(
-          '${layer.shadowBlur}px',
-          style: TextStyle(
-            color: home.brandTextColor,
-            fontWeight: FontWeight.w600,
-            fontSize: 14,
-          ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: SliderTheme(
-            data: SliderTheme.of(context).copyWith(
-              activeTrackColor: home.actionVideoColor,
-              inactiveTrackColor: home.actionVideoColor.withValues(alpha: 0.22),
-              thumbColor: home.actionVideoColor,
-              trackHeight: 3,
-            ),
-            child: Slider(
-              value: layer.shadowBlur.toDouble(),
-              min: 0,
-              max: 20,
-              divisions: 20,
-              onChanged: (value) => onShadowBlur(value.round()),
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildAlignmentRow(EditorHomeTheme home) {
-    return Row(
-      children: [
-        _buildAlignmentButton(
-          icon: Icons.format_align_left_rounded,
-          isSelected: layer.alignment == 'left',
-          onTap: () => onAlignment('left'),
-          home: home,
-        ),
-        const SizedBox(width: 8),
-        _buildAlignmentButton(
-          icon: Icons.format_align_center_rounded,
-          isSelected: layer.alignment == 'center',
-          onTap: () => onAlignment('center'),
-          home: home,
-        ),
-        const SizedBox(width: 8),
-        _buildAlignmentButton(
-          icon: Icons.format_align_right_rounded,
-          isSelected: layer.alignment == 'right',
-          onTap: () => onAlignment('right'),
-          home: home,
-        ),
-      ],
-    );
-  }
-
-  Widget _buildAlignmentButton({
-    required IconData icon,
-    required bool isSelected,
-    required VoidCallback onTap,
-    required EditorHomeTheme home,
-  }) {
-    return Expanded(
-      child: GestureDetector(
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 10),
-          decoration: BoxDecoration(
-            color: isSelected ? home.actionVideoColor : Colors.grey.withValues(alpha: 0.2),
-            borderRadius: BorderRadius.circular(8),
-          ),
-          child: Icon(
-            icon,
-            color: isSelected ? Colors.white : home.brandTextColor,
-            size: 20,
-          ),
+        child: Icon(
+          icon,
+          color: selected ? Colors.white : home.brandTextColor,
+          size: 18,
         ),
       ),
+    );
+  }
+
+  SliderThemeData _sliderTheme(BuildContext context, EditorHomeTheme home) {
+    return SliderTheme.of(context).copyWith(
+      activeTrackColor: home.actionVideoColor,
+      inactiveTrackColor: home.actionVideoColor.withValues(alpha: 0.22),
+      thumbColor: home.actionVideoColor,
+      trackHeight: 2.5,
     );
   }
 
@@ -556,27 +480,26 @@ class EditorTextStylePanel extends StatelessWidget {
       builder: (context) => AlertDialog(
         title: const Text('Pick a color'),
         content: SingleChildScrollView(
-          child: ColorPicker(
+          child: _CompactColorGrid(
             color: color,
-            onColorChanged: (color) => Navigator.of(context).pop(color),
+            onColorChanged: (c) => Navigator.of(context).pop(c),
           ),
         ),
       ),
     );
 
     if (picked != null) {
-      final alpha = (picked.a * 255.0).round().clamp(0, 255).toRadixString(16).padLeft(2, '0');
-      final red = (picked.r * 255.0).round().clamp(0, 255).toRadixString(16).padLeft(2, '0');
-      final green = (picked.g * 255.0).round().clamp(0, 255).toRadixString(16).padLeft(2, '0');
-      final blue = (picked.b * 255.0).round().clamp(0, 255).toRadixString(16).padLeft(2, '0');
-      onColorSelected('#$alpha$red$green$blue');
+      final a = (picked.a * 255.0).round().clamp(0, 255).toRadixString(16).padLeft(2, '0');
+      final r = (picked.r * 255.0).round().clamp(0, 255).toRadixString(16).padLeft(2, '0');
+      final g = (picked.g * 255.0).round().clamp(0, 255).toRadixString(16).padLeft(2, '0');
+      final b = (picked.b * 255.0).round().clamp(0, 255).toRadixString(16).padLeft(2, '0');
+      onColorSelected('#$a$r$g$b');
     }
   }
 }
 
-class ColorPicker extends StatelessWidget {
-  const ColorPicker({
-    super.key,
+class _CompactColorGrid extends StatelessWidget {
+  const _CompactColorGrid({
     required this.color,
     required this.onColorChanged,
   });
@@ -584,39 +507,7 @@ class ColorPicker extends StatelessWidget {
   final Color color;
   final ValueChanged<Color> onColorChanged;
 
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: 300,
-      height: 300,
-      child: GridView.builder(
-        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: 8,
-          crossAxisSpacing: 4,
-          mainAxisSpacing: 4,
-        ),
-        itemCount: _predefinedColors.length,
-        itemBuilder: (context, index) {
-          final c = _predefinedColors[index];
-          return GestureDetector(
-            onTap: () => onColorChanged(c),
-            child: Container(
-              decoration: BoxDecoration(
-                color: c,
-                borderRadius: BorderRadius.circular(4),
-                border: Border.all(
-                  color: c == color ? Colors.white : Colors.transparent,
-                  width: 2,
-                ),
-              ),
-            ),
-          );
-        },
-      ),
-    );
-  }
-
-  static const List<Color> _predefinedColors = [
+  static const _colors = [
     Color(0xFFFFFFFF),
     Color(0xFF000000),
     Color(0xFFFF0000),
@@ -626,27 +517,43 @@ class ColorPicker extends StatelessWidget {
     Color(0xFFFF00FF),
     Color(0xFF00FFFF),
     Color(0xFF808080),
-    Color(0xFF800000),
-    Color(0xFF008000),
-    Color(0xFF000080),
-    Color(0xFF808000),
-    Color(0xFF800080),
-    Color(0xFF008080),
-    Color(0xFFC0C0C0),
-    Color(0xFF800000),
     Color(0xFFFF6B6B),
     Color(0xFF4ECDC4),
     Color(0xFF45B7D1),
     Color(0xFF96CEB4),
     Color(0xFFFFEAA7),
     Color(0xFFDDA0DD),
-    Color(0xFF98D8C8),
-    Color(0xFFF7DC6F),
-    Color(0xFFBB8FCE),
-    Color(0xFF85C1E9),
+    Color(0xFF9333EA),
     Color(0xFFF8B500),
     Color(0xFF006400),
-    Color(0xFF8B0000),
-    Color(0xFF00008B),
   ];
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 240,
+      child: Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: [
+          for (final c in _colors)
+            GestureDetector(
+              onTap: () => onColorChanged(c),
+              child: Container(
+                width: 32,
+                height: 32,
+                decoration: BoxDecoration(
+                  color: c,
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(
+                    color: c == color ? Colors.white : Colors.white24,
+                    width: c == color ? 2 : 1,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
 }

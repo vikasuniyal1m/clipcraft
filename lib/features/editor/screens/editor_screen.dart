@@ -17,6 +17,7 @@ import '../../../core/widgets/error_state_widget.dart';
 import '../../../core/widgets/loading_indicator.dart';
 import '../../export/widgets/export_sheet.dart';
 import '../../projects/models/audio_track.dart';
+import '../../projects/models/chroma_key_state.dart';
 import '../../projects/models/clip_filter_state.dart';
 import '../../projects/models/clip_transition.dart';
 import '../../projects/models/editor_project.dart';
@@ -24,17 +25,24 @@ import '../../projects/models/overlay_stack.dart';
 import '../../projects/models/sticker.dart' as sticker_model;
 import '../../projects/models/sticker_layer.dart';
 import '../../projects/models/text_layer.dart';
-import '../../projects/providers/projects_provider.dart';
 import '../../projects/widgets/editor_home_background.dart';
+import '../providers/beat_provider.dart';
 import '../providers/editor_action_provider.dart';
+import '../providers/editor_history_provider.dart';
+import '../utils/beat_detect.dart';
+import '../utils/editor_ui_scale.dart';
+
 import '../providers/editor_playback_provider.dart';
 import '../providers/editor_provider.dart';
 import '../providers/recent_text_styles_provider.dart';
+import '../providers/waveform_provider.dart';
 import '../utils/timeline_layout.dart';
+import '../widgets/editor_audio_clip_beat_panel.dart';
 import '../widgets/editor_audio_clip_fade_panel.dart';
 import '../widgets/editor_audio_clip_panel.dart';
 import '../widgets/editor_audio_clip_speed_panel.dart';
 import '../widgets/editor_video_clip_panel.dart';
+import '../widgets/editor_chroma_panel.dart';
 import '../widgets/editor_video_clip_rotate_panel.dart';
 import '../widgets/editor_video_speed_panel.dart';
 import '../widgets/editor_audio_clip_tone_panel.dart';
@@ -45,6 +53,8 @@ import '../widgets/editor_sticker_panel.dart';
 import '../widgets/editor_sticker_transform_panel.dart';
 import '../widgets/editor_filter_panel.dart';
 import '../widgets/editor_text_animation_panel.dart';
+import '../models/caption_cue.dart';
+import '../widgets/editor_ai_panel.dart';
 import '../widgets/editor_audio_panel.dart';
 import '../widgets/editor_audio_record_panel.dart';
 import '../widgets/editor_effects_panel.dart';
@@ -97,6 +107,12 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   String? _extractError;
   EditorAudioAction _audioSelected = EditorAudioAction.music;
   EditorAudioClipAction? _audioClipSubpanel;
+
+  /// Live slider value while the Beat sensitivity thumb is held.
+  ///
+  /// Null between drags, so the committed provider value shows through.
+  double? _beatSensitivity;
+  bool _beatSyncing = false;
   bool _textOpen = false;
   EditorTextAction _textSelected = EditorTextAction.addText;
   bool _textStyleOpen = false;
@@ -109,15 +125,28 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   bool _stickerAnimationOpen = false;
   bool _stickerTimelineTrimMode = false;
   bool _stickerReplaceMode = false;
-  bool _stickerBrowserOpen = true;
+  bool _stickerBrowserOpen = false;
   bool _filterOpen = false;
   bool _effectOpen = false;
   bool _transitionOpen = false;
   bool _videoSpeedOpen = false;
   bool _pipOpen = false;
   bool _videoClipActionsOpen = false;
+  bool _aiOpen = false;
+  EditorAiAction? _aiBusy;
+  String? _aiLanguage;
+  CaptionStyle _captionStyle = CaptionStyle.classic;
+  double _aiProgress = 0;
+  String? _aiStatus;
+  String? _aiError;
   EditorVideoClipAction? _videoClipSubpanel;
+
+  /// Live chroma values while a Cutout slider is held.
+  ///
+  /// Null between drags, so the persisted clip / PIP value shows through.
+  ChromaKeyState? _chromaDraft;
   bool _reverseBusy = false;
+  bool _immersivePreview = false;
   double _pinchBaseScale = 0;
   Timer? _mixDebounce;
   Timer? _filterDebounce;
@@ -147,6 +176,34 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           projectId: widget.projectId,
           context: context,
         );
+  }
+
+  Future<void> _undoEdit() async {
+    final ok =
+        await ref.read(editorActionProvider.notifier).undo(widget.projectId);
+    if (ok && mounted) {
+      _clearToolDrafts();
+      ref.read(selectedEditorToolProvider.notifier).state = null;
+    }
+  }
+
+  Future<void> _redoEdit() async {
+    final ok =
+        await ref.read(editorActionProvider.notifier).redo(widget.projectId);
+    if (ok && mounted) {
+      _clearToolDrafts();
+      ref.read(selectedEditorToolProvider.notifier).state = null;
+    }
+  }
+
+  void _toggleImmersivePreview() {
+    setState(() {
+      _immersivePreview = !_immersivePreview;
+      if (_immersivePreview) {
+        _clearToolDrafts();
+        ref.read(selectedEditorToolProvider.notifier).state = null;
+      }
+    });
   }
 
   void _afterBuild(VoidCallback fn) {
@@ -181,7 +238,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       _stickerAnimationOpen = false;
       _stickerTimelineTrimMode = false;
       _stickerReplaceMode = false;
-      _stickerBrowserOpen = true;
+      _stickerBrowserOpen = false;
       _filterOpen = false;
       _effectOpen = false;
       _transitionOpen = false;
@@ -189,6 +246,13 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       _pipOpen = false;
       _videoClipActionsOpen = false;
       _videoClipSubpanel = null;
+      // A running AI job keeps its panel state so progress is not lost.
+      if (_aiBusy == null) {
+        _aiOpen = false;
+        _aiProgress = 0;
+        _aiStatus = null;
+        _aiError = null;
+      }
     });
     try {
       ref.read(editorPlaybackProvider.notifier).forceClearScrub();
@@ -244,6 +308,130 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     });
     ref.read(selectedEditorToolProvider.notifier).state = EditorTool.audio;
     ref.read(audioLanesExpandedProvider.notifier).state = true;
+  }
+
+  void _openAi() {
+    setState(() {
+      _canvasDraft = null;
+      _cropDraft = null;
+      _audioOpen = false;
+      _textOpen = false;
+      _stickerOpen = false;
+      _pipOpen = false;
+      _filterOpen = false;
+      _effectOpen = false;
+      _transitionOpen = false;
+      _aiOpen = true;
+      _aiStatus = null;
+      _aiError = null;
+      _aiProgress = 0;
+    });
+    ref.read(selectedEditorToolProvider.notifier).state = EditorTool.ai;
+  }
+
+  /// Picks a caption look, restyling captions already on the timeline.
+  Future<void> _onCaptionStyleChanged(CaptionStyle style) async {
+    if (style == _captionStyle) return;
+    setState(() => _captionStyle = style);
+    await ref.read(editorActionProvider.notifier).restyleCaptions(
+          projectId: widget.projectId,
+          style: style,
+        );
+  }
+
+  Future<void> _onClearCaptions() async {
+    final removed =
+        await ref.read(editorActionProvider.notifier).clearCaptions(
+              widget.projectId,
+            );
+    if (!mounted) return;
+    setState(() {
+      _aiError = null;
+      _aiStatus = removed > 0 ? null : 'No captions to clear';
+    });
+    if (removed > 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('$removed captions removed')),
+      );
+    }
+  }
+
+  Future<void> _onAiAction(EditorAiAction action, EditorProject project) async {
+    if (_aiBusy != null) return;
+    setState(() {
+      _aiBusy = action;
+      _aiProgress = 0;
+      _aiError = null;
+      _aiStatus = action == EditorAiAction.autoCaption
+          ? 'Listening to your video…'
+          : 'Looking for silent gaps…';
+    });
+
+    final actions = ref.read(editorActionProvider.notifier);
+    try {
+      if (action == EditorAiAction.autoCaption) {
+        final result = await actions.autoCaptionProject(
+          projectId: widget.projectId,
+          languageCode: _aiLanguage,
+          style: _captionStyle,
+          onProgress: (value) {
+            if (!mounted) return;
+            setState(() => _aiProgress = value);
+          },
+        );
+        if (!mounted) return;
+        setState(() {
+          // A partial run still adds captions, so show the warning as the
+          // error line while keeping the success count in the status line.
+          _aiError = result.errorMessage ?? result.warningMessage;
+          _aiStatus = result.errorMessage == null
+              ? '${result.captionCount} captions added'
+              : null;
+        });
+        if (result.errorMessage == null) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('${result.captionCount} captions added'),
+            ),
+          );
+        }
+        return;
+      }
+
+      final clips = project.videoClips;
+      if (clips.isEmpty) {
+        if (!mounted) return;
+        setState(() => _aiError = 'Add a video first.');
+        return;
+      }
+      final index = ref
+          .read(selectedClipIndexProvider(widget.projectId))
+          .clamp(0, clips.length - 1)
+          .toInt();
+      final result = await actions.aiCutSilence(
+        projectId: widget.projectId,
+        clipId: clips[index].id,
+      );
+      if (!mounted) return;
+      setState(() {
+        _aiError = result.errorMessage;
+        _aiStatus = result.errorMessage == null
+            ? 'Kept ${result.pieceCount} talking parts'
+            : null;
+      });
+      if (result.errorMessage == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Silence removed · ${result.pieceCount} clips')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _aiBusy = null;
+          _aiProgress = 0;
+        });
+      }
+    }
   }
 
   void _openEffect() {
@@ -358,19 +546,17 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       return;
     }
 
-    final updated = project.copyWith(canvas: draft);
-    final save =
-        await ref.read(projectRepositoryProvider).saveProject(updated);
-    if (!mounted) return;
-    switch (save) {
-      case Success():
-        ref.invalidate(editorProjectProvider(widget.projectId));
-        ref.invalidate(projectsListProvider);
-        _clearToolDrafts();
-      case Failure(:final message):
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(message)),
+    final ok = await ref.read(editorActionProvider.notifier).updateCanvas(
+          projectId: widget.projectId,
+          canvas: draft,
         );
+    if (!mounted) return;
+    if (ok) {
+      _clearToolDrafts();
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not save the canvas')),
+      );
     }
   }
 
@@ -388,29 +574,22 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     final index = ref
         .read(selectedClipIndexProvider(project.id))
         .clamp(0, clips.length - 1);
-    final clip = clips[index];
-    final nextClip = clip.copyWith(
-      cropZoom: draft.zoom,
-      cropOffsetX: draft.offsetX,
-      cropOffsetY: draft.offsetY,
-      cropAspectKey: draft.aspect.name,
-      rotation: (clip.rotation + draft.rotationDegrees) % 360,
-    );
-    final nextClips = [...clips];
-    nextClips[index] = nextClip;
-    final updated = project.copyWith(videoClips: nextClips);
-    final save =
-        await ref.read(projectRepositoryProvider).saveProject(updated);
-    if (!mounted) return;
-    switch (save) {
-      case Success():
-        ref.invalidate(editorProjectProvider(widget.projectId));
-        ref.invalidate(projectsListProvider);
-        _clearToolDrafts();
-      case Failure(:final message):
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(message)),
+    final ok = await ref.read(editorActionProvider.notifier).updateClipCrop(
+          projectId: widget.projectId,
+          clipId: clips[index].id,
+          cropZoom: draft.zoom,
+          cropOffsetX: draft.offsetX,
+          cropOffsetY: draft.offsetY,
+          cropAspectKey: draft.aspect.name,
+          extraRotationDegrees: draft.rotationDegrees,
         );
+    if (!mounted) return;
+    if (ok) {
+      _clearToolDrafts();
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not save the crop')),
+      );
     }
   }
 
@@ -508,6 +687,15 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       return;
     }
 
+    if (tool == EditorTool.ai) {
+      if (_aiOpen) {
+        _clearToolDrafts();
+      } else {
+        _openAi();
+      }
+      return;
+    }
+
     if (tool == EditorTool.edit) {
       if (_cropDraft != null) {
         _clearToolDrafts();
@@ -587,6 +775,40 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         ref.read(editorPlaybackProvider.notifier).togglePlayPause();
       }
     }
+  }
+
+  /// Anchors the live take at the playhead the moment recording starts.
+  void _onRecordStarted(EditorProject project) {
+    _recordOriginTimelineMs = _playheadTimelineMs(project);
+    ref.read(liveVoiceRecordingProvider.notifier).state = LiveVoiceRecording(
+      startMs: _recordOriginTimelineMs,
+      elapsedMs: 0,
+    );
+    ref.read(audioLanesExpandedProvider.notifier).state = true;
+  }
+
+  void _onRecordTick(EditorProject project, int elapsedMs) {
+    final live = ref.read(liveVoiceRecordingProvider);
+    ref.read(liveVoiceRecordingProvider.notifier).state =
+        (live ?? LiveVoiceRecording(startMs: _recordOriginTimelineMs, elapsedMs: 0))
+            .copyWith(elapsedMs: elapsedMs);
+    unawaited(
+      ref.read(editorPlaybackProvider.notifier).seekPlayheadToTimelineMs(
+            clips: project.videoClips,
+            timelineMs: _recordOriginTimelineMs + elapsedMs,
+          ),
+    );
+  }
+
+  void _onRecordStopped(int elapsedMs) {
+    final live = ref.read(liveVoiceRecordingProvider);
+    if (live == null) return;
+    ref.read(liveVoiceRecordingProvider.notifier).state =
+        live.copyWith(elapsedMs: elapsedMs, stopped: true);
+  }
+
+  void _clearLiveVoiceRecording() {
+    ref.read(liveVoiceRecordingProvider.notifier).state = null;
   }
 
   Future<void> _openSoundEffects() async {
@@ -670,6 +892,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       case EditorAudioClipAction.fade:
       case EditorAudioClipAction.speed:
       case EditorAudioClipAction.tone:
+      case EditorAudioClipAction.beat:
         setState(() => _audioClipSubpanel = action);
       case EditorAudioClipAction.split:
         final ok = await actions.splitAudioTrack(
@@ -722,8 +945,23 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     setState(() {
       _videoClipActionsOpen = false;
       _videoClipSubpanel = null;
+      _chromaDraft = null;
     });
   }
+
+  Future<void> _commitClipChromaKey({
+    required String clipId,
+    required ChromaKeyState next,
+  }) async {
+    setState(() => _chromaDraft = next);
+    await ref.read(editorActionProvider.notifier).updateClipChromaKey(
+          projectId: widget.projectId,
+          clipId: clipId,
+          chromaKey: next,
+        );
+    if (mounted) setState(() => _chromaDraft = null);
+  }
+
 
   Future<void> _onVideoClipRotateAction({
     required EditorVideoClipRotateAction action,
@@ -767,6 +1005,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     switch (action) {
       case EditorVideoClipAction.rotate:
         setState(() => _videoClipSubpanel = EditorVideoClipAction.rotate);
+      case EditorVideoClipAction.cutout:
+        setState(() {
+          _videoClipSubpanel = EditorVideoClipAction.cutout;
+          _chromaDraft = null;
+        });
       case EditorVideoClipAction.reverse:
         setState(() => _reverseBusy = true);
         final messenger = ScaffoldMessenger.of(context);
@@ -849,56 +1092,160 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     }
   }
 
+  /// Whether the dock must fill a fixed height (catalog / grid panels).
+  /// Compact docks size to panel + timeline content instead.
+  bool _dockFillsHeight({
+    required bool stickerMode,
+    required bool filterMode,
+    required bool effectMode,
+    required bool pipMode,
+    required bool hasPipSelection,
+  }) {
+    return _textAnimationOpen ||
+        _stickerTransformOpen ||
+        _stickerAnimationOpen ||
+        (_stickerBrowserOpen && stickerMode) ||
+        filterMode ||
+        effectMode ||
+        (pipMode && hasPipSelection);
+  }
+
+  /// Max (or fill) height for the bottom dock — screen fractions only.
+  /// Absolute px floors/ceilings removed so small & tall phones stay consistent.
+  double _dockMaxHeight({
+    required BuildContext context,
+    required BoxConstraints constraints,
+    required bool textMode,
+    required bool stickerMode,
+    required bool audioMode,
+    required bool audioClipMode,
+    required bool pipMode,
+    required bool volumeMode,
+    required bool extractMode,
+    required bool recordMode,
+    required bool filterMode,
+    required bool effectMode,
+    required bool hasPipSelection,
+  }) {
+    final h = constraints.maxHeight;
+
+    // Compact chrome — match scaled panel design height (no timeline under).
+    if (_textStyleOpen) return editorScaled(context, 162);
+    if (_textTransformOpen) return editorScaled(context, 176);
+
+    // Catalogs: ~half the editor column (preview keeps the rest).
+    if (_textAnimationOpen) return editorFracHeight(h, 0.48, minFrac: 0.38, maxFrac: 0.55);
+    if (_stickerBrowserOpen && stickerMode) {
+      return editorFracHeight(h, 0.48, minFrac: 0.38, maxFrac: 0.55);
+    }
+    if (_stickerAnimationOpen || _stickerTransformOpen) {
+      return editorFracHeight(h, 0.45, minFrac: 0.36, maxFrac: 0.52);
+    }
+    if (filterMode || effectMode) {
+      // Compact: header + pills + square thumbs (~1/3 of editor column).
+      return editorFracHeight(h, 0.30, minFrac: 0.24, maxFrac: 0.36);
+    }
+    if (pipMode && hasPipSelection) {
+      // Panel fills + scrolls; timeline keeps a share — screen fraction only.
+      return editorFracHeight(h, 0.48, minFrac: 0.40, maxFrac: 0.55);
+    }
+
+    // Audio work needs three stacked lanes under the filmstrip — a compact
+    // dock squeezes every lane into an unreadable strip.
+    if (audioMode || audioClipMode || volumeMode || extractMode || recordMode) {
+      return editorFracHeight(h, 0.42, minFrac: 0.34, maxFrac: 0.48);
+    }
+
+    // Compact docks size to content; keep preview dominant.
+    return editorFracHeight(h, 0.34, minFrac: 0.22, maxFrac: 0.40);
+  }
+
+  /// Fill catalogs get a fixed height; compact docks only get a max cap.
+  Widget _wrapDockHeight({
+    required bool fill,
+    required double height,
+    required Widget child,
+  }) {
+    if (fill) {
+      return SizedBox(height: height, child: child);
+    }
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: height),
+      child: child,
+    );
+  }
+
   Widget _videoClipDock({
     required EditorProject project,
     required bool isImporting,
   }) {
     final clips = project.videoClips;
+    final expandedAudioLanes = ref.watch(audioLanesExpandedProvider);
+    final showTimelineAudio = _audioOpen ||
+        project.audioTracks.isNotEmpty ||
+        expandedAudioLanes;
     final index = ref
         .watch(selectedClipIndexProvider(project.id))
         .clamp(0, math.max(0, clips.length - 1))
         .toInt();
     final selected = clips.isEmpty ? null : clips[index];
     final rotateOpen = _videoClipSubpanel == EditorVideoClipAction.rotate;
-    return Column(
-      key: const ValueKey('video-clip-dock'),
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (rotateOpen && selected != null)
-          EditorVideoClipRotatePanel(
-            flipHorizontal: selected.flipHorizontal,
-            rotationDegrees: selected.rotation,
-            onConfirm: _deselectVideoClip,
-            onBack: () => setState(() => _videoClipSubpanel = null),
-            onAction: (action) => unawaited(
-              _onVideoClipRotateAction(action: action, project: project),
-            ),
-          )
-        else
-          EditorVideoClipPanel(
-            onConfirm: _deselectVideoClip,
-            canDelete: clips.isNotEmpty,
-            reversed: selected?.reversed ?? false,
-            reverseBusy: _reverseBusy,
-            rotateSelected: rotateOpen,
-            onAction: (action) => unawaited(
-              _onVideoClipAction(action: action, project: project),
-            ),
-          ),
-        EditorTimelineDock(
-          projectId: project.id,
-          clips: clips,
-          audioTracks: project.audioTracks,
-          textLayers: project.textLayers,
-          stickerLayers: project.stickerLayers,
-          isAdding: isImporting,
-          onAddMedia: _importVideos,
-          onSelectOriginalAudio: _onSelectOriginalAudio,
-          onVideoClipTap: _onVideoClipTap,
-          showAudioLanes: true,
-          textTrimMode: false,
+    final cutoutOpen = _videoClipSubpanel == EditorVideoClipAction.cutout;
+    final Widget clipPanel;
+    if (rotateOpen && selected != null) {
+      clipPanel = EditorVideoClipRotatePanel(
+        flipHorizontal: selected.flipHorizontal,
+        rotationDegrees: selected.rotation,
+        onConfirm: _deselectVideoClip,
+        onBack: () => setState(() => _videoClipSubpanel = null),
+        onAction: (action) => unawaited(
+          _onVideoClipRotateAction(action: action, project: project),
         ),
-      ],
+      );
+    } else if (cutoutOpen && selected != null) {
+      clipPanel = EditorChromaPanel(
+        value: _chromaDraft ?? selected.chromaKey,
+        showFillColor: true,
+        onChanged: (next) => setState(() => _chromaDraft = next),
+        onCommitted: (next) => unawaited(
+          _commitClipChromaKey(clipId: selected.id, next: next),
+        ),
+        onConfirm: _deselectVideoClip,
+        onBack: () => setState(() {
+          _videoClipSubpanel = null;
+          _chromaDraft = null;
+        }),
+      );
+    } else {
+      clipPanel = EditorVideoClipPanel(
+        onConfirm: _deselectVideoClip,
+        canDelete: clips.isNotEmpty,
+        reversed: selected?.reversed ?? false,
+        reverseBusy: _reverseBusy,
+        rotateSelected: rotateOpen,
+        cutoutSelected: cutoutOpen,
+        cutoutActive: selected?.chromaKey.isActive ?? false,
+        onAction: (action) => unawaited(
+          _onVideoClipAction(action: action, project: project),
+        ),
+      );
+    }
+    return EditorDockColumn(
+      key: const ValueKey('video-clip-dock'),
+      panel: clipPanel,
+      timeline: EditorTimelineDock(
+        projectId: project.id,
+        clips: clips,
+        audioTracks: project.audioTracks,
+        textLayers: project.textLayers,
+        stickerLayers: project.stickerLayers,
+        isAdding: isImporting,
+        onAddMedia: _importVideos,
+        onSelectOriginalAudio: _onSelectOriginalAudio,
+        onVideoClipTap: _onVideoClipTap,
+        showAudioLanes: showTimelineAudio,
+        textTrimMode: false,
+      ),
     );
   }
 
@@ -1043,6 +1390,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   }
 
   void _openText() {
+    // InShot: Text tool opens the options strip. Add Text is an explicit action.
     setState(() {
       _canvasDraft = null;
       _cropDraft = null;
@@ -1050,8 +1398,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       _volumeOpen = false;
       _recordOpen = false;
       _stickerOpen = false;
+      _stickerBrowserOpen = false;
       _textOpen = true;
-      _textSelected = EditorTextAction.addText;
+      _textSelected = EditorTextAction.style;
       _textStyleOpen = false;
       _textTransformOpen = false;
       _textAnimationOpen = false;
@@ -1067,6 +1416,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   }
 
   void _openSticker() {
+    // InShot: Sticker tool opens controls first; Add/Emoji/GIF opens the browser.
     setState(() {
       _canvasDraft = null;
       _cropDraft = null;
@@ -1080,7 +1430,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       _stickerAnimationOpen = false;
       _stickerTimelineTrimMode = false;
       _stickerReplaceMode = false;
-      _stickerBrowserOpen = true;
+      _stickerBrowserOpen = false;
       _pipOpen = false;
       _audioClipSubpanel = null;
     });
@@ -1186,9 +1536,16 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             ref.read(selectedTextLayerIdProvider(widget.projectId).notifier).state =
                 updatedProject.textLayers.last.id;
           }
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Text added to timeline')),
-          );
+          // Composer toolbar shortcuts → open matching panel.
+          setState(() {
+            _textOpen = true;
+            _textStyleOpen = result.openStyle;
+            _textAnimationOpen = result.openAnimation;
+            _textTransformOpen = false;
+            if (result.openFonts) {
+              _textStyleOpen = true;
+            }
+          });
         }
       }
     }
@@ -1663,9 +2020,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
 
     return Column(
       key: const ValueKey('sticker-animation-dock'),
-      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        EditorTextAnimationPanel(
+        Expanded(
+          child: EditorTextAnimationPanel(
           title: 'Sticker Animation',
           onConfirm: () => unawaited(applyDraft()),
           onBack: discardDraft,
@@ -1702,6 +2060,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             phase: 'loop',
             loopAnimationDurationMs: value,
           ),
+        ),
         ),
       ],
     );
@@ -1824,7 +2183,24 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     }
 
     void onBack() {
+      _discardLiveTextDraft(selectedId);
       setState(() => _textStyleOpen = false);
+    }
+
+    Future<void> onConfirm() async {
+      await _commitLiveTextDraft(selectedId);
+      if (!mounted) return;
+      setState(() => _textStyleOpen = false);
+    }
+
+    // Keep edits on liveTextLayer until ✓ (avoids disk save lag per tap).
+    if (live == null || live.id != selectedId) {
+      _afterBuild(() {
+        if (!mounted) return;
+        final current = ref.read(liveTextLayerProvider);
+        if (current?.id == selectedId) return;
+        ref.read(liveTextLayerProvider.notifier).state = layer;
+      });
     }
 
     return Column(
@@ -1833,7 +2209,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       children: [
         EditorTextStylePanel(
           layer: layer,
-          onConfirm: onBack,
+          onConfirm: () => unawaited(onConfirm()),
           onBack: onBack,
           onFontFamily: (value) => _updateTextStyle(fontFamily: value),
           onFontSize: (value) => _updateTextStyle(fontSize: value),
@@ -1886,7 +2262,23 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     }
 
     void onBack() {
+      _discardLiveTextDraft(selectedId);
       setState(() => _textTransformOpen = false);
+    }
+
+    Future<void> onConfirm() async {
+      await _commitLiveTextDraft(selectedId);
+      if (!mounted) return;
+      setState(() => _textTransformOpen = false);
+    }
+
+    if (live == null || live.id != selectedId) {
+      _afterBuild(() {
+        if (!mounted) return;
+        final current = ref.read(liveTextLayerProvider);
+        if (current?.id == selectedId) return;
+        ref.read(liveTextLayerProvider.notifier).state = layer;
+      });
     }
 
     return Column(
@@ -1895,7 +2287,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       children: [
         EditorTextTransformPanel(
           layer: layer,
-          onConfirm: onBack,
+          onConfirm: () => unawaited(onConfirm()),
           onBack: onBack,
           onX: (value) => _updateTextTransform(x: value),
           onY: (value) => _updateTextTransform(y: value),
@@ -1970,9 +2362,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
 
     return Column(
       key: const ValueKey('text-animation-dock'),
-      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        EditorTextAnimationPanel(
+        Expanded(
+          child: EditorTextAnimationPanel(
           onConfirm: () => unawaited(applyDraft()),
           onBack: discardDraft,
           inAnimation: layer.inAnimation,
@@ -2008,6 +2401,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             phase: 'loop',
             loopAnimationDurationMs: value,
           ),
+        ),
         ),
       ],
     );
@@ -2087,6 +2481,32 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     ref.read(liveTextLayerProvider.notifier).state = updated;
   }
 
+  void _discardLiveTextDraft(String layerId) {
+    _textDebounce?.cancel();
+    final live = ref.read(liveTextLayerProvider);
+    if (live?.id == layerId) {
+      ref.read(liveTextLayerProvider.notifier).state = null;
+    }
+  }
+
+  Future<void> _commitLiveTextDraft(String layerId) async {
+    _textDebounce?.cancel();
+    final draft = ref.read(liveTextLayerProvider) ??
+        _resolveSelectedTextLayer(layerId);
+    if (draft == null) return;
+    await ref.read(editorActionProvider.notifier).updateTextLayerComplete(
+          projectId: widget.projectId,
+          layer: draft,
+        );
+    if (!mounted) return;
+    ref
+        .read(recentTextStylesProvider.notifier)
+        .remember(TextStyleSnapshot.fromLayer(draft));
+    if (ref.read(liveTextLayerProvider)?.id == layerId) {
+      ref.read(liveTextLayerProvider.notifier).state = null;
+    }
+  }
+
   void _scheduleTextCommit(TextLayer updated) {
     _previewTextLayer(updated);
     _textDebounce?.cancel();
@@ -2120,7 +2540,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     final current = _resolveSelectedTextLayer(selectedId);
     if (current == null) return;
 
-    _scheduleTextCommit(
+    _previewTextLayer(
       current.copyWith(
         x: x,
         y: y,
@@ -2153,6 +2573,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     final current = _resolveSelectedTextLayer(selectedId);
     if (current == null) return;
 
+    if (alignment != null && alignment == current.alignment) return;
+
     // Alignment is screen-relative: snap X so left/center/right match the canvas.
     final snapX = alignment == null
         ? null
@@ -2162,7 +2584,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             _ => 0.0,
           };
 
-    _scheduleTextCommit(
+    _previewTextLayer(
       current.copyWith(
         fontFamily: fontFamily,
         fontSize: fontSize,
@@ -2179,9 +2601,96 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         shadowOpacity: shadowOpacity,
         shadowBlur: shadowBlur,
         alignment: alignment,
-        x: snapX,
+        x: snapX ?? current.x,
       ),
     );
+  }
+
+  /// Beat positions for [track] as timeline milliseconds.
+  ///
+  /// Detection runs on the whole source file, so results are narrowed to the
+  /// clip's trim window and then scaled by its playback speed.
+  List<int> _beatTimelineMs(AudioTrack track, BeatAnalysis analysis) {
+    if (analysis.isEmpty) return const [];
+    final inWindow = beatsInWindow(
+      beatMs: analysis.beatMs,
+      fromMs: track.trimStartMs,
+      toMs: track.effectiveTrimEndMs,
+    );
+    final speed = track.speed <= 0 ? 1.0 : track.speed;
+    return [
+      for (final offset in inWindow)
+        track.timelineStartMs + (offset / speed).round(),
+    ];
+  }
+
+  Widget _beatPanel({required AudioTrack track}) {
+    final committed = ref.watch(beatSensitivityProvider(track.id));
+    final analysisAsync = ref.watch(
+      beatAnalysisProvider(
+        BeatAnalysisKey(path: track.sourcePath, sensitivity: committed),
+      ),
+    );
+    final analysis = analysisAsync.valueOrNull;
+    final beats = analysis == null
+        ? const <int>[]
+        : _beatTimelineMs(track, analysis);
+
+    return EditorAudioClipBeatPanel(
+      sensitivity: _beatSensitivity ?? committed,
+      loading: analysisAsync.isLoading,
+      analysis: analysis,
+      beatsInClip: beats.length,
+      syncing: _beatSyncing,
+      errorMessage: analysisAsync.hasError ? 'Could not read this audio.' : null,
+      onSensitivityPreview: (value) =>
+          setState(() => _beatSensitivity = value),
+      onSensitivityCommit: (value) {
+        setState(() => _beatSensitivity = null);
+        // Quantise so small drags reuse a cached analysis.
+        final snapped = (value * 10).round() / 10;
+        ref.read(beatSensitivityProvider(track.id).notifier).state = snapped;
+      },
+      onConfirm: _deselectAudioClip,
+      onBack: () => setState(() => _audioClipSubpanel = null),
+      onSyncCuts: () => unawaited(_syncCutsToBeat(beats)),
+      onRetry: () {
+        // Drop the cached peaks too, or the retry replays the same failure.
+        ref.read(waveformRepositoryProvider).clearCache();
+        ref.invalidate(sourceWaveformProvider(track.sourcePath));
+        ref.invalidate(
+          beatAnalysisProvider(
+            BeatAnalysisKey(path: track.sourcePath, sensitivity: committed),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _syncCutsToBeat(List<int> beatTimelineMs) async {
+    if (_beatSyncing || beatTimelineMs.isEmpty) return;
+    setState(() => _beatSyncing = true);
+    try {
+      final result =
+          await ref.read(editorActionProvider.notifier).syncCutsToBeat(
+                projectId: widget.projectId,
+                beatTimelineMs: beatTimelineMs,
+              );
+      if (!mounted) return;
+      final message = result.errorMessage ?? '';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            result.cutCount > 0
+                ? 'Cut on ${result.cutCount} beats'
+                    '${message.isEmpty ? '' : ' · $message'}'
+                : message.isEmpty ? 'Nothing to cut' : message,
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _beatSyncing = false);
+    }
   }
 
   Widget _audioClipDock({
@@ -2346,6 +2855,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             );
           },
         ),
+      EditorAudioClipAction.beat => _beatPanel(track: track),
       _ => EditorAudioClipPanel(
           onConfirm: _deselectAudioClip,
           selected: _audioClipSubpanel,
@@ -2357,26 +2867,26 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         ),
     };
 
-    return Column(
+    return EditorDockColumn(
       key: const ValueKey('audio-clip-dock'),
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        panel,
-        EditorTimelineDock(
-          projectId: project.id,
-          clips: project.videoClips,
-          audioTracks: project.audioTracks,
-          textLayers: project.textLayers,
-          stickerLayers: project.stickerLayers,
-          isAdding: isImporting,
-          onAddMedia: _importVideos,
-          onSelectOriginalAudio: _onSelectOriginalAudio,
-          onVideoClipTap: _onVideoClipTap,
-          showAudioLanes: true,
-          audioTrimMode: _audioClipSubpanel == EditorAudioClipAction.trim,
-          textTrimMode: false,
-        ),
-      ],
+      panelFlex: 2,
+      timelineFlex: 3,
+      panel: panel,
+      timeline: EditorTimelineDock(
+        projectId: project.id,
+        clips: project.videoClips,
+        audioTracks: project.audioTracks,
+        textLayers: project.textLayers,
+        stickerLayers: project.stickerLayers,
+        isAdding: isImporting,
+        onAddMedia: _importVideos,
+        onSelectOriginalAudio: _onSelectOriginalAudio,
+        onVideoClipTap: _onVideoClipTap,
+        showAudioLanes: true,
+        audioTrimMode: _audioClipSubpanel == EditorAudioClipAction.trim,
+        audioBeatMode: _audioClipSubpanel == EditorAudioClipAction.beat,
+        textTrimMode: false,
+      ),
     );
   }
 
@@ -2479,6 +2989,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     final transitionMode =
         selectedTool == EditorTool.transition && _transitionOpen;
     final speedMode = selectedTool == EditorTool.speed && _videoSpeedOpen;
+    final aiMode = selectedTool == EditorTool.ai && _aiOpen;
+    final textSubPanelOpen =
+        _textStyleOpen || _textTransformOpen || _textAnimationOpen;
     final toolMode = canvasMode ||
         cropMode ||
         audioMode ||
@@ -2488,7 +3001,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         filterMode ||
         effectMode ||
         transitionMode ||
-        speedMode;
+        speedMode ||
+        aiMode;
     final gestureMode = canvasMode || cropMode;
 
     ref.listen<String?>(selectedTextLayerIdProvider(widget.projectId),
@@ -2496,6 +3010,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       if (next == null || next == prev) return;
       _afterBuild(() {
         if (!mounted) return;
+        // Persist any in-progress draft for the previous text before switch.
+        final live = ref.read(liveTextLayerProvider);
+        if (live != null && live.id != next) {
+          unawaited(_commitLiveTextDraft(live.id));
+        }
         // Clear audio so audioClipMode does not outrank the text dock.
         ref.read(selectedAudioTrackIdProvider(widget.projectId).notifier).state =
             null;
@@ -2503,13 +3022,15 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             .read(selectedOriginalAudioProvider(widget.projectId).notifier)
             .state = false;
         ref.read(audioLanesExpandedProvider.notifier).state = false;
-        if (_textOpen && _textStyleOpen) return;
+        // Canvas tap → Text options for the newly selected layer.
+        // Close style/transform so we don't keep editing the old layer's draft.
         setState(() {
           _textOpen = true;
-          _textStyleOpen = true;
+          _textStyleOpen = false;
           _textTransformOpen = false;
           _textAnimationOpen = false;
           _stickerOpen = false;
+          _stickerBrowserOpen = false;
           _pipOpen = false;
           _audioOpen = false;
           _volumeOpen = false;
@@ -2517,6 +3038,38 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           _canvasDraft = null;
         });
         ref.read(selectedEditorToolProvider.notifier).state = EditorTool.text;
+      });
+    });
+
+    ref.listen<String?>(selectedStickerLayerIdProvider(widget.projectId),
+        (prev, next) {
+      if (next == null || next == prev) return;
+      _afterBuild(() {
+        if (!mounted) return;
+        if (_stickerOpen &&
+            (_stickerTransformOpen ||
+                _stickerAnimationOpen ||
+                _stickerBrowserOpen)) {
+          return;
+        }
+        setState(() {
+          _stickerOpen = true;
+          _stickerBrowserOpen = false;
+          _stickerTransformOpen = false;
+          _stickerAnimationOpen = false;
+          _stickerReplaceMode = false;
+          _textOpen = false;
+          _pipOpen = false;
+          _audioOpen = false;
+          _volumeOpen = false;
+          _audioClipSubpanel = null;
+          _canvasDraft = null;
+        });
+        ref.read(selectedTextLayerIdProvider(widget.projectId).notifier).state =
+            null;
+        ref.read(selectedAudioTrackIdProvider(widget.projectId).notifier).state =
+            null;
+        ref.read(selectedEditorToolProvider.notifier).state = EditorTool.sticker;
       });
     });
 
@@ -2603,6 +3156,23 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             }
           }
           final audioClipMode = selectedAudio != null;
+          final editHistory = ref.watch(editorHistoryProvider(project.id));
+          final expandedAudioLanes = ref.watch(audioLanesExpandedProvider);
+          final showTimelineAudio = audioMode ||
+              project.audioTracks.isNotEmpty ||
+              expandedAudioLanes;
+          final selectedTextId =
+              ref.watch(selectedTextLayerIdProvider(project.id));
+          final selectedStickerId =
+              ref.watch(selectedStickerLayerIdProvider(project.id));
+          final selectedPipId =
+              ref.watch(selectedPipLayerIdProvider(project.id));
+          final overlayEditing = textMode ||
+              stickerMode ||
+              pipMode ||
+              selectedTextId != null ||
+              selectedStickerId != null ||
+              selectedPipId != null;
 
           ref.listen<int>(selectedClipIndexProvider(project.id), (prev, next) {
             if (!_filterOpen || prev == null || prev == next || clips.isEmpty) {
@@ -2626,17 +3196,46 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           return EditorMusicPlaybackBinder(
             project: project,
             child: SafeArea(
+            bottom: false,
             child: LayoutBuilder(
               builder: (context, constraints) {
-                final maxDockHeight = textMode
-                    ? (constraints.maxHeight * 0.55).clamp(260.0, 440.0)
-                    : (constraints.maxHeight * 0.38).clamp(168.0, 280.0);
+                final bottomInset = MediaQuery.paddingOf(context).bottom;
+                const dockGap = 10.0;
+                final dockBottomPad = bottomInset + dockGap;
+                final maxDockHeight = _dockMaxHeight(
+                  context: context,
+                  constraints: constraints,
+                  textMode: textMode,
+                  stickerMode: stickerMode,
+                  audioMode: audioMode,
+                  audioClipMode: audioClipMode,
+                  pipMode: pipMode,
+                  volumeMode: volumeMode,
+                  extractMode: extractMode,
+                  recordMode: recordMode,
+                  filterMode: filterMode,
+                  effectMode: effectMode,
+                  hasPipSelection: selectedPipId != null,
+                );
+                final fillDock = _dockFillsHeight(
+                  stickerMode: stickerMode,
+                  filterMode: filterMode,
+                  effectMode: effectMode,
+                  pipMode: pipMode,
+                  hasPipSelection: selectedPipId != null,
+                );
                 return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 EditorTopBar(
                   projectName: project.name,
                   canExport: clips.isNotEmpty,
+                  canUndo: editHistory.canUndo,
+                  canRedo: editHistory.canRedo,
+                  onUndo: () => unawaited(_undoEdit()),
+                  onRedo: () => unawaited(_redoEdit()),
+                  immersivePreview: _immersivePreview,
+                  onToggleImmersivePreview: _toggleImmersivePreview,
                   onBack: () => context.pop(),
                   onExport: () => showEditorExportSheet(
                     context: context,
@@ -2684,16 +3283,33 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                             );
                           },
                         ),
-                        if (toolMode && clips.isNotEmpty)
-                          const EditorPreviewPlayButton(),
+                        if (toolMode && clips.isNotEmpty && !overlayEditing)
+                          const Positioned(
+                            right: 8,
+                            bottom: 8,
+                            child: EditorPreviewPlayButton(compact: true),
+                          ),
                       ],
                     ),
                   ),
                 ),
-                ConstrainedBox(
-                  constraints: BoxConstraints(maxHeight: maxDockHeight),
-                  child: SingleChildScrollView(
-                    physics: const ClampingScrollPhysics(),
+                if (_immersivePreview)
+                  SafeArea(
+                    top: false,
+                    minimum: const EdgeInsets.only(bottom: 8),
+                    child: EditorPlaybackBar(
+                      immersivePreview: true,
+                      onToggleImmersivePreview: _toggleImmersivePreview,
+                    ),
+                  ),
+                if (!_immersivePreview) ...[
+                  const SizedBox(height: 4),
+                  Padding(
+                    padding: EdgeInsets.only(bottom: dockBottomPad),
+                    child: _wrapDockHeight(
+                      fill: fillDock,
+                      height: maxDockHeight,
+                      child: ClipRect(
                     child: AnimatedSwitcher(
                   duration: AppConstants.mediumAnimation,
                   switchInCurve: Curves.easeOutCubic,
@@ -2728,569 +3344,599 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                           onConfirm: () => _confirmCanvas(project),
                         )
                       : audioMode
-                          ? Column(
+                          ? EditorDockColumn(
                               key: const ValueKey('audio-dock'),
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                if (volumeMode)
-                                  EditorVolumePanel(
-                                    originalMuted: project.originalAudioMuted,
-                                    originalVolume: project.originalAudioVolume,
-                                    originalDenoise:
-                                        project.originalAudioDenoise,
-                                    autoDuckMusic: project.autoDuckMusic,
-                                    musicTrack: () {
-                                      final selectedId = ref.watch(
-                                        selectedAudioTrackIdProvider(
-                                          project.id,
-                                        ),
-                                      );
-                                      for (final track
-                                          in project.audioTracks) {
-                                        if (track.id == selectedId) {
-                                          return track;
-                                        }
-                                      }
-                                      return project.audioTracks.firstOrNull;
-                                    }(),
-                                    onConfirm: _clearToolDrafts,
-                                    onBack: () =>
-                                        setState(() => _volumeOpen = false),
-                                    onToggleOriginalMute: () {
-                                      unawaited(
-                                        ref
-                                            .read(
-                                              editorActionProvider.notifier,
-                                            )
-                                            .updateOriginalAudio(
-                                              projectId: widget.projectId,
-                                              muted:
-                                                  !project.originalAudioMuted,
-                                            ),
-                                      );
-                                    },
-                                    onOriginalVolumePreview: (v) {
-                                      _previewOriginalVolume(v);
-                                      _scheduleOriginalVolumeSave(v);
-                                    },
-                                    onOriginalVolumeCommit: _commitOriginalVolume,
-                                    onMusicVolumePreview: (v) {
-                                      final selectedId = ref.read(
-                                        selectedAudioTrackIdProvider(
-                                          project.id,
-                                        ),
-                                      );
-                                      final track = project.audioTracks
-                                              .where((t) => t.id == selectedId)
-                                              .firstOrNull ??
-                                          project.audioTracks.firstOrNull;
-                                      if (track == null) return;
-                                      _previewTrackVolume(track.id, v);
-                                      _scheduleTrackVolumeSave(track.id, v);
-                                    },
-                                    onMusicVolumeCommit: (v) {
-                                      final selectedId = ref.read(
-                                        selectedAudioTrackIdProvider(
-                                          project.id,
-                                        ),
-                                      );
-                                      final track = project.audioTracks
-                                              .where((t) => t.id == selectedId)
-                                              .firstOrNull ??
-                                          project.audioTracks.firstOrNull;
-                                      if (track == null) return;
-                                      _commitTrackVolume(track.id, v);
-                                    },
-                                    onDenoise: (enabled) {
-                                      unawaited(
-                                        ref
-                                            .read(
-                                              editorActionProvider.notifier,
-                                            )
-                                            .updateOriginalAudio(
-                                              projectId: widget.projectId,
-                                              denoise: enabled,
-                                            ),
-                                      );
-                                    },
-                                    onAutoDuck: (enabled) {
-                                      unawaited(
-                                        ref
-                                            .read(
-                                              editorActionProvider.notifier,
-                                            )
-                                            .updateOriginalAudio(
-                                              projectId: widget.projectId,
-                                              autoDuckMusic: enabled,
-                                            ),
-                                      );
-                                    },
-                                  )
-                                else if (extractMode)
-                                  EditorExtractAudioPanel(
-                                    clips: clips,
-                                    selectedClipId: clips.isEmpty
-                                        ? null
-                                        : clips[safeIndex].id,
-                                    onSelectClip: (id) {
-                                      final index =
-                                          clips.indexWhere((c) => c.id == id);
-                                      if (index < 0) return;
-                                      ref
-                                          .read(
-                                            selectedClipIndexProvider(
-                                              project.id,
-                                            ).notifier,
-                                          )
-                                          .state = index;
-                                    },
-                                    extracting: _extracting,
-                                    progress: _extractProgress,
-                                    errorMessage: _extractError,
-                                    onExtract: () {
-                                      unawaited(_extractSelectedClip(project));
-                                    },
-                                    onConfirm: () =>
-                                        setState(() => _extractOpen = false),
-                                    onBack: () =>
-                                        setState(() => _extractOpen = false),
-                                  )
-                                else if (recordMode)
-                                  EditorAudioRecordPanel(
-                                    onConfirm: () {
-                                      ref
-                                          .read(editorPlaybackProvider.notifier)
-                                          .forceClearScrub();
-                                      setState(() => _recordOpen = false);
-                                    },
-                                    onBack: () {
-                                      ref
-                                          .read(editorPlaybackProvider.notifier)
-                                          .forceClearScrub();
-                                      setState(() => _recordOpen = false);
-                                    },
-                                    onElapsed: (elapsed) {
-                                      unawaited(
-                                        ref
-                                            .read(
-                                                editorPlaybackProvider.notifier)
-                                            .seekPlayheadToTimelineMs(
-                                              clips: project.videoClips,
-                                              timelineMs:
-                                                  _recordOriginTimelineMs +
-                                                      elapsed,
-                                            ),
-                                      );
-                                    },
-                                    onSave: (path, durationMs) async {
-                                      return ref
-                                          .read(editorActionProvider.notifier)
-                                          .addRecordedAudio(
-                                            projectId: widget.projectId,
-                                            recordedPath: path,
-                                            timelineStartMs:
-                                                _recordOriginTimelineMs,
-                                            fallbackDurationMs: durationMs,
-                                          );
-                                    },
-                                  )
-                                else
-                                  EditorAudioPanel(
-                                    onConfirm: _clearToolDrafts,
-                                    onAction: (action) => _onAudioAction(action),
-                                    selected: _audioSelected,
-                                    busy: isImporting || _extracting,
-                                  ),
-                                EditorTimelineDock(
-                                  projectId: project.id,
-                                  clips: clips,
-                                  audioTracks: project.audioTracks,
-                                  textLayers: project.textLayers,
-                                  stickerLayers: project.stickerLayers,
-                                  isAdding: isImporting,
-                                  onAddMedia: _importVideos,
-                                  onSelectOriginalAudio: _onSelectOriginalAudio,
-                                  onVideoClipTap: _onVideoClipTap,
-                                  showAudioLanes: true,
-                                  textTrimMode: false,
-                                ),
-                              ],
-                            )
-                          : stickerMode
-                              ? Column(
-                                  key: const ValueKey('sticker-dock'),
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    // Options strip first; browser / transform details below.
-                                    Builder(
-                                      builder: (context) {
-                                        final selectedStickerId = ref.watch(
-                                          selectedStickerLayerIdProvider(
+                              // Volume needs more panel room; others favor timeline.
+                              panelFlex: volumeMode ? 3 : 2,
+                              timelineFlex: volumeMode ? 2 : 3,
+                              panel: volumeMode
+                                  ? EditorVolumePanel(
+                                      originalMuted:
+                                          project.originalAudioMuted,
+                                      originalVolume:
+                                          project.originalAudioVolume,
+                                      originalDenoise:
+                                          project.originalAudioDenoise,
+                                      autoDuckMusic: project.autoDuckMusic,
+                                      musicTrack: () {
+                                        final selectedId = ref.watch(
+                                          selectedAudioTrackIdProvider(
                                             project.id,
                                           ),
                                         );
-                                        final liveSticker = ref.watch(
-                                          liveStickerTimelineLayerProvider,
-                                        );
-                                        final selectedLayer =
-                                            (liveSticker != null &&
-                                                    liveSticker.id ==
-                                                        selectedStickerId)
-                                                ? liveSticker
-                                                : _stickerLayerById(
-                                                    project,
-                                                    selectedStickerId,
-                                                  );
-                                        final subpanelOpen =
-                                            _stickerBrowserOpen ||
-                                                _stickerTransformOpen ||
-                                                _stickerAnimationOpen;
-                                        return EditorStickerControls(
-                                          onConfirm: _clearToolDrafts,
-                                          onAction: (action) =>
-                                              _onStickerAction(action, project),
-                                          selected: _stickerSelected,
-                                          timelineTrimMode:
-                                              _stickerTimelineTrimMode,
-                                          compact: subpanelOpen,
-                                          selectedStickerLayerId:
-                                              selectedStickerId,
-                                          selectedLayer: subpanelOpen
-                                              ? null
-                                              : selectedLayer,
-                                          onOpacityChanged: (value) {
-                                            final layer = _stickerLayerById(
-                                              project,
-                                              selectedStickerId,
-                                            );
-                                            if (layer == null) return;
-                                            _previewStickerAppearance(
-                                              layer.copyWith(opacity: value),
-                                            );
-                                          },
-                                          onOpacityChangeEnd: (value) {
-                                            final layer = _stickerLayerById(
-                                              project,
-                                              selectedStickerId,
-                                            );
-                                            if (layer == null) return;
-                                            _commitStickerAppearance(
-                                              layer.copyWith(opacity: value),
-                                            );
-                                          },
-                                          onBlendMode: (mode) {
-                                            final layer = _stickerLayerById(
-                                              project,
-                                              selectedStickerId,
-                                            );
-                                            if (layer == null) return;
-                                            final updated =
-                                                layer.copyWith(blendMode: mode);
-                                            _previewStickerAppearance(updated);
-                                            _commitStickerAppearance(updated);
-                                          },
-                                          onEditSticker:
-                                              selectedStickerId != null
-                                                  ? _editSelectedStickerLayer
-                                                  : null,
-                                          onDeleteSticker:
-                                              selectedStickerId != null
-                                                  ? _deleteSelectedStickerLayer
-                                                  : null,
-                                          onDuplicateSticker:
-                                              selectedStickerId != null
-                                                  ? _duplicateSelectedStickerLayer
-                                                  : null,
-                                          onBringToFront:
-                                              selectedStickerId != null
-                                                  ? () =>
-                                                      _reorderSelectedSticker(
-                                                        OverlayOrderOp
-                                                            .bringToFront,
-                                                      )
-                                                  : null,
-                                          onBringForward:
-                                              selectedStickerId != null
-                                                  ? () =>
-                                                      _reorderSelectedSticker(
-                                                        OverlayOrderOp
-                                                            .bringForward,
-                                                      )
-                                                  : null,
-                                          onSendBackward:
-                                              selectedStickerId != null
-                                                  ? () =>
-                                                      _reorderSelectedSticker(
-                                                        OverlayOrderOp
-                                                            .sendBackward,
-                                                      )
-                                                  : null,
-                                          onSendToBack: selectedStickerId !=
-                                                  null
-                                              ? () => _reorderSelectedSticker(
-                                                    OverlayOrderOp.sendToBack,
-                                                  )
-                                              : null,
-                                        );
-                                      },
-                                    ),
-                                    if (_stickerAnimationOpen)
-                                      _stickerAnimationDock(project: project)
-                                    else if (_stickerTransformOpen)
-                                      Builder(
-                                        builder: (context) {
-                                          final selectedStickerId = ref.watch(
-                                            selectedStickerLayerIdProvider(
-                                              project.id,
-                                            ),
-                                          );
-                                          final liveSticker = ref.watch(
-                                            liveStickerTimelineLayerProvider,
-                                          );
-                                          final selectedLayer =
-                                              (liveSticker != null &&
-                                                      liveSticker.id ==
-                                                          selectedStickerId)
-                                                  ? liveSticker
-                                                  : _stickerLayerById(
-                                                      project,
-                                                      selectedStickerId,
-                                                    );
-                                          if (selectedLayer == null) {
-                                            _afterBuild(() {
-                                              if (_stickerTransformOpen) {
-                                                setState(() =>
-                                                    _stickerTransformOpen =
-                                                        false);
-                                              }
-                                            });
-                                            return const SizedBox.shrink();
+                                        for (final track
+                                            in project.audioTracks) {
+                                          if (track.id == selectedId) {
+                                            return track;
                                           }
-                                          return EditorStickerTransformPanel(
-                                            layer: selectedLayer,
-                                            onConfirm: () {
-                                              setState(() =>
-                                                  _stickerTransformOpen =
-                                                      false);
-                                            },
-                                            onBack: () {
-                                              setState(() =>
-                                                  _stickerTransformOpen =
-                                                      false);
-                                            },
-                                            onX: (v) =>
-                                                _updateStickerTransform(x: v),
-                                            onY: (v) =>
-                                                _updateStickerTransform(y: v),
-                                            onScale: (v) =>
-                                                _updateStickerTransform(
-                                              scale: v,
-                                            ),
-                                            onRotation: (v) =>
-                                                _updateStickerTransform(
-                                              rotation: v,
-                                            ),
-                                            onOpacity: (v) =>
-                                                _updateStickerTransform(
-                                              opacity: v,
-                                            ),
-                                          );
-                                        },
-                                      )
-                                    else if (_stickerBrowserOpen)
-                                      EditorStickerPanel(
-                                        key: ValueKey(
-                                          'sticker-browser-$_stickerSelected'
-                                          '${_stickerReplaceMode ? '-replace' : ''}',
-                                        ),
-                                        onConfirm: () {
-                                          setState(() {
-                                            _stickerBrowserOpen = false;
-                                            _stickerReplaceMode = false;
-                                          });
-                                        },
-                                        onStickerSelected: _onStickerPicked,
-                                        initialCategory: _stickerSelected ==
-                                                EditorStickerAction.emoji
-                                            ? sticker_model.StickerCategory.emoji
-                                            : _stickerSelected ==
-                                                    EditorStickerAction.gif
-                                                ? sticker_model
-                                                    .StickerCategory.gif
-                                                : sticker_model
-                                                    .StickerCategory.trending,
-                                      ),
-                                    EditorTimelineDock(
-                                      projectId: project.id,
-                                      clips: clips,
-                                      audioTracks: project.audioTracks,
-                                      textLayers: project.textLayers,
-                                      stickerLayers: project.stickerLayers,
-                                      isAdding: isImporting,
-                                      onAddMedia: _importVideos,
-                                      onSelectOriginalAudio:
-                                          _onSelectOriginalAudio,
-                                      onVideoClipTap: _onVideoClipTap,
-                                      showAudioLanes: true,
-                                      textTrimMode: false,
-                                      stickerTrimMode: _stickerTimelineTrimMode,
-                                    ),
-                                  ],
-                                )
-                          : pipMode
-                              ? Column(
-                                  key: const ValueKey('pip-dock'),
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    EditorPipPanel(
-                                      isAdding: isImporting,
-                                      selectedLayer: () {
-                                        final id = ref.watch(
-                                          selectedPipLayerIdProvider(
-                                            project.id,
-                                          ),
-                                        );
-                                        if (id == null) return null;
-                                        for (final layer
-                                            in project.pipLayers) {
-                                          if (layer.id == id) return layer;
                                         }
-                                        return null;
+                                        return project
+                                            .audioTracks.firstOrNull;
                                       }(),
                                       onConfirm: _clearToolDrafts,
-                                      onAddPipVideo: () async {
-                                        final playback =
-                                            ref.read(editorPlaybackProvider);
-                                        final timelineMs = playback.isReady
-                                            ? playback.position.inMilliseconds
-                                            : 0;
-                                        await ref
-                                            .read(
-                                              editorActionProvider.notifier,
-                                            )
-                                            .addPipLayer(
-                                              projectId: widget.projectId,
-                                              timelineStartMs: timelineMs,
-                                              context: context,
-                                            );
-                                      },
-                                      onAddPipImage: () async {
-                                        final playback =
-                                            ref.read(editorPlaybackProvider);
-                                        final timelineMs = playback.isReady
-                                            ? playback.position.inMilliseconds
-                                            : 0;
-                                        await ref
-                                            .read(
-                                              editorActionProvider.notifier,
-                                            )
-                                            .addPipImageLayer(
-                                              projectId: widget.projectId,
-                                              timelineStartMs: timelineMs,
-                                              context: context,
-                                            );
-                                      },
-                                      onChanged: (layer) {
+                                      onBack: () => setState(
+                                        () => _volumeOpen = false,
+                                      ),
+                                      onToggleOriginalMute: () {
                                         unawaited(
                                           ref
                                               .read(
-                                                editorActionProvider.notifier,
+                                                editorActionProvider
+                                                    .notifier,
                                               )
-                                              .updatePipLayer(
+                                              .updateOriginalAudio(
                                                 projectId: widget.projectId,
-                                                layer: layer,
+                                                muted: !project
+                                                    .originalAudioMuted,
                                               ),
                                         );
                                       },
-                                      onBringToFront: () => unawaited(
-                                        _reorderSelectedPip(
-                                          OverlayOrderOp.bringToFront,
-                                        ),
-                                      ),
-                                      onBringForward: () => unawaited(
-                                        _reorderSelectedPip(
-                                          OverlayOrderOp.bringForward,
-                                        ),
-                                      ),
-                                      onSendBackward: () => unawaited(
-                                        _reorderSelectedPip(
-                                          OverlayOrderOp.sendBackward,
-                                        ),
-                                      ),
-                                      onSendToBack: () => unawaited(
-                                        _reorderSelectedPip(
-                                          OverlayOrderOp.sendToBack,
-                                        ),
-                                      ),
-                                      onDelete: () async {
-                                        final id = ref.read(
-                                          selectedPipLayerIdProvider(
+                                      onOriginalVolumePreview: (v) {
+                                        _previewOriginalVolume(v);
+                                        _scheduleOriginalVolumeSave(v);
+                                      },
+                                      onOriginalVolumeCommit:
+                                          _commitOriginalVolume,
+                                      onMusicVolumePreview: (v) {
+                                        final selectedId = ref.read(
+                                          selectedAudioTrackIdProvider(
                                             project.id,
                                           ),
                                         );
-                                        if (id == null) return;
-                                        final ok = await ref
-                                            .read(
-                                              editorActionProvider.notifier,
-                                            )
-                                            .deletePipLayer(
-                                              projectId: widget.projectId,
-                                              layerId: id,
-                                            );
-                                        if (!mounted) return;
-                                        if (ok) {
+                                        final track = project.audioTracks
+                                                .where(
+                                                  (t) => t.id == selectedId,
+                                                )
+                                                .firstOrNull ??
+                                            project.audioTracks.firstOrNull;
+                                        if (track == null) return;
+                                        _previewTrackVolume(track.id, v);
+                                        _scheduleTrackVolumeSave(
+                                          track.id,
+                                          v,
+                                        );
+                                      },
+                                      onMusicVolumeCommit: (v) {
+                                        final selectedId = ref.read(
+                                          selectedAudioTrackIdProvider(
+                                            project.id,
+                                          ),
+                                        );
+                                        final track = project.audioTracks
+                                                .where(
+                                                  (t) => t.id == selectedId,
+                                                )
+                                                .firstOrNull ??
+                                            project.audioTracks.firstOrNull;
+                                        if (track == null) return;
+                                        _commitTrackVolume(track.id, v);
+                                      },
+                                      onDenoise: (enabled) {
+                                        unawaited(
                                           ref
                                               .read(
-                                                selectedPipLayerIdProvider(
-                                                  project.id,
-                                                ).notifier,
+                                                editorActionProvider
+                                                    .notifier,
                                               )
-                                              .state = null;
-                                          ScaffoldMessenger.of(context)
-                                              .showSnackBar(
-                                            const SnackBar(
-                                              content: Text('PIP deleted'),
-                                            ),
-                                          );
-                                        } else {
-                                          ScaffoldMessenger.of(context)
-                                              .showSnackBar(
-                                            const SnackBar(
-                                              content: Text(
-                                                'Could not delete PIP',
+                                              .updateOriginalAudio(
+                                                projectId: widget.projectId,
+                                                denoise: enabled,
                                               ),
+                                        );
+                                      },
+                                      onAutoDuck: (enabled) {
+                                        unawaited(
+                                          ref
+                                              .read(
+                                                editorActionProvider
+                                                    .notifier,
+                                              )
+                                              .updateOriginalAudio(
+                                                projectId: widget.projectId,
+                                                autoDuckMusic: enabled,
+                                              ),
+                                        );
+                                      },
+                                    )
+                                  : extractMode
+                                      ? EditorExtractAudioPanel(
+                                          clips: clips,
+                                          selectedClipId: clips.isEmpty
+                                              ? null
+                                              : clips[safeIndex].id,
+                                          onSelectClip: (id) {
+                                            final index = clips
+                                                .indexWhere((c) => c.id == id);
+                                            if (index < 0) return;
+                                            ref
+                                                .read(
+                                                  selectedClipIndexProvider(
+                                                    project.id,
+                                                  ).notifier,
+                                                )
+                                                .state = index;
+                                          },
+                                          extracting: _extracting,
+                                          progress: _extractProgress,
+                                          errorMessage: _extractError,
+                                          onExtract: () {
+                                            unawaited(
+                                              _extractSelectedClip(project),
+                                            );
+                                          },
+                                          onConfirm: () => setState(
+                                            () => _extractOpen = false,
+                                          ),
+                                          onBack: () => setState(
+                                            () => _extractOpen = false,
+                                          ),
+                                        )
+                                      : recordMode
+                                          ? EditorAudioRecordPanel(
+                                              onConfirm: () {
+                                                _clearLiveVoiceRecording();
+                                                ref
+                                                    .read(
+                                                      editorPlaybackProvider
+                                                          .notifier,
+                                                    )
+                                                    .forceClearScrub();
+                                                setState(
+                                                  () => _recordOpen = false,
+                                                );
+                                              },
+                                              onBack: () {
+                                                _clearLiveVoiceRecording();
+                                                ref
+                                                    .read(
+                                                      editorPlaybackProvider
+                                                          .notifier,
+                                                    )
+                                                    .forceClearScrub();
+                                                setState(
+                                                  () => _recordOpen = false,
+                                                );
+                                              },
+                                              onStarted: () =>
+                                                  _onRecordStarted(project),
+                                              onStopped: _onRecordStopped,
+                                              onDiscard:
+                                                  _clearLiveVoiceRecording,
+                                              onElapsed: (elapsed) =>
+                                                  _onRecordTick(
+                                                project,
+                                                elapsed,
+                                              ),
+                                              onSave:
+                                                  (path, durationMs) async {
+                                                final ok = await ref
+                                                    .read(
+                                                      editorActionProvider
+                                                          .notifier,
+                                                    )
+                                                    .addRecordedAudio(
+                                                      projectId:
+                                                          widget.projectId,
+                                                      recordedPath: path,
+                                                      timelineStartMs:
+                                                          _recordOriginTimelineMs,
+                                                      fallbackDurationMs:
+                                                          durationMs,
+                                                    );
+                                                if (ok && mounted) {
+                                                  _clearLiveVoiceRecording();
+                                                  ref
+                                                      .read(
+                                                        audioLanesExpandedProvider
+                                                            .notifier,
+                                                      )
+                                                      .state = true;
+                                                  setState(() {
+                                                    _recordOpen = false;
+                                                    _audioOpen = true;
+                                                  });
+                                                }
+                                                return ok;
+                                              },
+                                            )
+                                          : EditorAudioPanel(
+                                              onConfirm: _clearToolDrafts,
+                                              onAction: (action) =>
+                                                  _onAudioAction(action),
+                                              selected: _audioSelected,
+                                              busy:
+                                                  isImporting || _extracting,
+                                            ),
+                              timeline: EditorTimelineDock(
+                                projectId: project.id,
+                                clips: clips,
+                                audioTracks: project.audioTracks,
+                                textLayers: project.textLayers,
+                                stickerLayers: project.stickerLayers,
+                                isAdding: isImporting,
+                                onAddMedia: _importVideos,
+                                onSelectOriginalAudio:
+                                    _onSelectOriginalAudio,
+                                onVideoClipTap: _onVideoClipTap,
+                                showAudioLanes: showTimelineAudio,
+                                textTrimMode: false,
+                              ),
+                            )
+                          : stickerMode
+                              ? KeyedSubtree(
+                                  key: const ValueKey('sticker-dock'),
+                                  child: _stickerAnimationOpen
+                                      ? _stickerAnimationDock(
+                                          project: project,
+                                        )
+                                      : _stickerTransformOpen
+                                          ? Builder(
+                                              builder: (context) {
+                                                final selectedStickerId =
+                                                    ref.watch(
+                                                  selectedStickerLayerIdProvider(
+                                                    project.id,
+                                                  ),
+                                                );
+                                                final liveSticker = ref.watch(
+                                                  liveStickerTimelineLayerProvider,
+                                                );
+                                                final selectedLayer =
+                                                    (liveSticker != null &&
+                                                            liveSticker.id ==
+                                                                selectedStickerId)
+                                                        ? liveSticker
+                                                        : _stickerLayerById(
+                                                            project,
+                                                            selectedStickerId,
+                                                          );
+                                                if (selectedLayer == null) {
+                                                  _afterBuild(() {
+                                                    if (_stickerTransformOpen) {
+                                                      setState(() =>
+                                                          _stickerTransformOpen =
+                                                              false);
+                                                    }
+                                                  });
+                                                  return const SizedBox.shrink();
+                                                }
+                                                return EditorStickerTransformPanel(
+                                                  layer: selectedLayer,
+                                                  onConfirm: () {
+                                                    setState(() =>
+                                                        _stickerTransformOpen =
+                                                            false);
+                                                  },
+                                                  onBack: () {
+                                                    setState(() =>
+                                                        _stickerTransformOpen =
+                                                            false);
+                                                  },
+                                                  onX: (v) =>
+                                                      _updateStickerTransform(
+                                                    x: v,
+                                                  ),
+                                                  onY: (v) =>
+                                                      _updateStickerTransform(
+                                                    y: v,
+                                                  ),
+                                                  onScale: (v) =>
+                                                      _updateStickerTransform(
+                                                    scale: v,
+                                                  ),
+                                                  onRotation: (v) =>
+                                                      _updateStickerTransform(
+                                                    rotation: v,
+                                                  ),
+                                                  onOpacity: (v) =>
+                                                      _updateStickerTransform(
+                                                    opacity: v,
+                                                  ),
+                                                );
+                                              },
+                                            )
+                                          : _stickerBrowserOpen
+                                              ? EditorStickerPanel(
+                                                  key: ValueKey(
+                                                    'sticker-browser-$_stickerSelected'
+                                                    '${_stickerReplaceMode ? '-replace' : ''}',
+                                                  ),
+                                                  onConfirm: () {
+                                                    setState(() {
+                                                      _stickerBrowserOpen =
+                                                          false;
+                                                      _stickerReplaceMode =
+                                                          false;
+                                                    });
+                                                  },
+                                                  onStickerSelected:
+                                                      _onStickerPicked,
+                                                  initialCategory:
+                                                      _stickerSelected ==
+                                                              EditorStickerAction
+                                                                  .emoji
+                                                          ? sticker_model
+                                                              .StickerCategory
+                                                              .emoji
+                                                          : _stickerSelected ==
+                                                                  EditorStickerAction
+                                                                      .gif
+                                                              ? sticker_model
+                                                                  .StickerCategory
+                                                                  .gif
+                                                              : sticker_model
+                                                                  .StickerCategory
+                                                                  .trending,
+                                                )
+                                              : EditorDockColumn(
+                                                  panel: Builder(
+                                                    builder: (context) {
+                                                      final selectedStickerId =
+                                                          ref.watch(
+                                                        selectedStickerLayerIdProvider(
+                                                          project.id,
+                                                        ),
+                                                      );
+                                                      final liveSticker =
+                                                          ref.watch(
+                                                        liveStickerTimelineLayerProvider,
+                                                      );
+                                                      final selectedLayer =
+                                                          (liveSticker !=
+                                                                      null &&
+                                                                  liveSticker
+                                                                          .id ==
+                                                                      selectedStickerId)
+                                                              ? liveSticker
+                                                              : _stickerLayerById(
+                                                                  project,
+                                                                  selectedStickerId,
+                                                                );
+                                                      return EditorStickerControls(
+                                                        onConfirm:
+                                                            _clearToolDrafts,
+                                                        onAction: (action) =>
+                                                            _onStickerAction(
+                                                          action,
+                                                          project,
+                                                        ),
+                                                        selected:
+                                                            _stickerSelected,
+                                                        timelineTrimMode:
+                                                            _stickerTimelineTrimMode,
+                                                        compact: true,
+                                                        selectedStickerLayerId:
+                                                            selectedStickerId,
+                                                        selectedLayer:
+                                                            selectedLayer,
+                                                        onEditSticker:
+                                                            selectedStickerId !=
+                                                                    null
+                                                                ? _editSelectedStickerLayer
+                                                                : null,
+                                                        onDeleteSticker:
+                                                            selectedStickerId !=
+                                                                    null
+                                                                ? _deleteSelectedStickerLayer
+                                                                : null,
+                                                        onDuplicateSticker:
+                                                            selectedStickerId !=
+                                                                    null
+                                                                ? _duplicateSelectedStickerLayer
+                                                                : null,
+                                                      );
+                                                    },
+                                                  ),
+                                                  timeline: EditorTimelineDock(
+                                                    projectId: project.id,
+                                                    clips: clips,
+                                                    audioTracks:
+                                                        project.audioTracks,
+                                                    textLayers:
+                                                        project.textLayers,
+                                                    stickerLayers:
+                                                        project.stickerLayers,
+                                                    isAdding: isImporting,
+                                                    onAddMedia: _importVideos,
+                                                    onSelectOriginalAudio:
+                                                        _onSelectOriginalAudio,
+                                                    onVideoClipTap:
+                                                        _onVideoClipTap,
+                                                    showAudioLanes:
+                                                        showTimelineAudio,
+                                                    textTrimMode: false,
+                                                    stickerTrimMode:
+                                                        _stickerTimelineTrimMode,
+                                                  ),
+                                                ),
+                                )
+                          : pipMode
+                              ? Builder(
+                                  key: const ValueKey('pip-dock'),
+                                  builder: (context) {
+                                    final selectedPipLayer = () {
+                                      final id = ref.watch(
+                                        selectedPipLayerIdProvider(
+                                          project.id,
+                                        ),
+                                      );
+                                      if (id == null) return null;
+                                      for (final layer in project.pipLayers) {
+                                        if (layer.id == id) return layer;
+                                      }
+                                      return null;
+                                    }();
+                                    return EditorDockColumn(
+                                      expandPanel: selectedPipLayer != null,
+                                      panelFlex: selectedPipLayer != null ? 3 : 2,
+                                      timelineFlex:
+                                          selectedPipLayer != null ? 2 : 3,
+                                      panel: EditorPipPanel(
+                                        isAdding: isImporting,
+                                        selectedLayer: selectedPipLayer,
+                                        onConfirm: _clearToolDrafts,
+                                        onAddPipVideo: () async {
+                                          final playback = ref
+                                              .read(editorPlaybackProvider);
+                                          final timelineMs = playback.isReady
+                                              ? playback
+                                                  .position.inMilliseconds
+                                              : 0;
+                                          await ref
+                                              .read(
+                                                editorActionProvider.notifier,
+                                              )
+                                              .addPipLayer(
+                                                projectId: widget.projectId,
+                                                timelineStartMs: timelineMs,
+                                                context: context,
+                                              );
+                                        },
+                                        onAddPipImage: () async {
+                                          final playback = ref
+                                              .read(editorPlaybackProvider);
+                                          final timelineMs = playback.isReady
+                                              ? playback
+                                                  .position.inMilliseconds
+                                              : 0;
+                                          await ref
+                                              .read(
+                                                editorActionProvider.notifier,
+                                              )
+                                              .addPipImageLayer(
+                                                projectId: widget.projectId,
+                                                timelineStartMs: timelineMs,
+                                                context: context,
+                                              );
+                                        },
+                                        onChanged: (layer) {
+                                          unawaited(
+                                            ref
+                                                .read(
+                                                  editorActionProvider
+                                                      .notifier,
+                                                )
+                                                .updatePipLayer(
+                                                  projectId: widget.projectId,
+                                                  layer: layer,
+                                                ),
+                                          );
+                                        },
+                                        onBringToFront: () => unawaited(
+                                          _reorderSelectedPip(
+                                            OverlayOrderOp.bringToFront,
+                                          ),
+                                        ),
+                                        onBringForward: () => unawaited(
+                                          _reorderSelectedPip(
+                                            OverlayOrderOp.bringForward,
+                                          ),
+                                        ),
+                                        onSendBackward: () => unawaited(
+                                          _reorderSelectedPip(
+                                            OverlayOrderOp.sendBackward,
+                                          ),
+                                        ),
+                                        onSendToBack: () => unawaited(
+                                          _reorderSelectedPip(
+                                            OverlayOrderOp.sendToBack,
+                                          ),
+                                        ),
+                                        onDelete: () async {
+                                          final id = ref.read(
+                                            selectedPipLayerIdProvider(
+                                              project.id,
                                             ),
                                           );
-                                        }
-                                      },
-                                    ),
-                                    EditorTimelineDock(
-                                      projectId: project.id,
-                                      clips: clips,
-                                      audioTracks: project.audioTracks,
-                                      textLayers: project.textLayers,
-                                      stickerLayers: project.stickerLayers,
-                                      isAdding: isImporting,
-                                      onAddMedia: _importVideos,
-                                      onSelectOriginalAudio:
-                                          _onSelectOriginalAudio,
-                                      onVideoClipTap: _onVideoClipTap,
-                                      showAudioLanes: true,
-                                      textTrimMode: false,
-                                    ),
-                                  ],
+                                          if (id == null) return;
+                                          final ok = await ref
+                                              .read(
+                                                editorActionProvider.notifier,
+                                              )
+                                              .deletePipLayer(
+                                                projectId: widget.projectId,
+                                                layerId: id,
+                                              );
+                                          if (!mounted) return;
+                                          if (ok) {
+                                            ref
+                                                .read(
+                                                  selectedPipLayerIdProvider(
+                                                    project.id,
+                                                  ).notifier,
+                                                )
+                                                .state = null;
+                                            ScaffoldMessenger.of(context)
+                                                .showSnackBar(
+                                              const SnackBar(
+                                                content: Text('PIP deleted'),
+                                              ),
+                                            );
+                                          } else {
+                                            ScaffoldMessenger.of(context)
+                                                .showSnackBar(
+                                              const SnackBar(
+                                                content: Text(
+                                                  'Could not delete PIP',
+                                                ),
+                                              ),
+                                            );
+                                          }
+                                        },
+                                      ),
+                                      timeline: EditorTimelineDock(
+                                        projectId: project.id,
+                                        clips: clips,
+                                        audioTracks: project.audioTracks,
+                                        textLayers: project.textLayers,
+                                        stickerLayers: project.stickerLayers,
+                                        isAdding: isImporting,
+                                        onAddMedia: _importVideos,
+                                        onSelectOriginalAudio:
+                                            _onSelectOriginalAudio,
+                                        onVideoClipTap: _onVideoClipTap,
+                                        showAudioLanes: showTimelineAudio,
+                                        textTrimMode: false,
+                                      ),
+                                    );
+                                  },
                                 )
                           : textMode
                               ? Column(
                                   key: const ValueKey('text-dock'),
                                   mainAxisSize: MainAxisSize.min,
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
                                   children: [
                                     if (_textStyleOpen)
                                       _textStyleDock(project: project)
                                     else if (_textTransformOpen)
                                       _textTransformDock(project: project)
                                     else if (_textAnimationOpen)
-                                      _textAnimationDock(project: project)
+                                      Expanded(
+                                        child: _textAnimationDock(
+                                          project: project,
+                                        ),
+                                      )
                                     else
                                       EditorTextPanel(
                                         onConfirm: _clearToolDrafts,
@@ -3328,23 +3974,29 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                                                 ? _duplicateSelectedTextLayer
                                                 : null,
                                       ),
-                                    EditorTimelineDock(
-                                      projectId: project.id,
-                                      clips: clips,
-                                      audioTracks: project.audioTracks,
-                                      textLayers: project.textLayers,
-                                      stickerLayers: project.stickerLayers,
-                                      isAdding: isImporting,
-                                      onAddMedia: _importVideos,
-                                      onSelectOriginalAudio: _onSelectOriginalAudio,
-                                      onVideoClipTap: _onVideoClipTap,
-                                      showAudioLanes: true,
-                                      textTrimMode: _textTimelineTrimMode,
-                                    ),
+                                    if (!textSubPanelOpen)
+                                      Flexible(
+                                        fit: FlexFit.loose,
+                                        child: EditorTimelineDock(
+                                        projectId: project.id,
+                                        clips: clips,
+                                        audioTracks: project.audioTracks,
+                                        textLayers: project.textLayers,
+                                        stickerLayers: project.stickerLayers,
+                                        isAdding: isImporting,
+                                        onAddMedia: _importVideos,
+                                        onSelectOriginalAudio:
+                                            _onSelectOriginalAudio,
+                                        onVideoClipTap: _onVideoClipTap,
+                                        showAudioLanes: showTimelineAudio,
+                                        textTrimMode: _textTimelineTrimMode,
+                                      ),
+                                      ),
                                   ],
                                 )
                           : filterMode
-                              ? EditorFilterPanel(
+                              ? SizedBox.expand(
+                                  child: EditorFilterPanel(
                                   key: ValueKey(
                                     'filter-panel-${clips.isEmpty ? 'none' : clips[safeIndex].id}',
                                   ),
@@ -3383,9 +4035,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                                     }
                                     _clearToolDrafts();
                                   },
+                                ),
                                 )
                           : effectMode
-                              ? EditorEffectsPanel(
+                              ? SizedBox.expand(
+                                  child: EditorEffectsPanel(
                                   key: const ValueKey('effect-panel'),
                                   committedId: project.look.visualEffect,
                                   onPreview: (id) {
@@ -3411,6 +4065,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                                     );
                                     _clearToolDrafts();
                                   },
+                                ),
                                 )
                           : transitionMode && clips.length >= 2
                               ? Builder(
@@ -3513,6 +4168,31 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                                     );
                                   },
                                 )
+                          : aiMode
+                              ? EditorAiPanel(
+                                  key: const ValueKey('ai-panel'),
+                                  languageCode: _aiLanguage,
+                                  onLanguageChanged: (code) =>
+                                      setState(() => _aiLanguage = code),
+                                  captionStyle: _captionStyle,
+                                  onCaptionStyleChanged: (style) => unawaited(
+                                    _onCaptionStyleChanged(style),
+                                  ),
+                                  onClearCaptions: () =>
+                                      unawaited(_onClearCaptions()),
+                                  captionCount: project.textLayers
+                                      .where((layer) => layer.isCaption)
+                                      .length,
+                                  busyAction: _aiBusy,
+                                  progress: _aiProgress,
+                                  statusMessage: _aiStatus,
+                                  errorMessage: _aiError,
+                                  canAiCut: clips.isNotEmpty,
+                                  onConfirm: _clearToolDrafts,
+                                  onAction: (action) => unawaited(
+                                    _onAiAction(action, project),
+                                  ),
+                                )
                           : cropMode && _cropDraft != null
                               ? EditorCropPanel(
                                   key: const ValueKey('crop-panel'),
@@ -3524,14 +4204,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                               : Column(
                                   key: const ValueKey('editor-dock'),
                                   mainAxisSize: MainAxisSize.min,
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
                                   children: [
-                                    EditorPlaybackBar(
-                                      onSplit: clips.isEmpty
-                                          ? null
-                                          : () => unawaited(
-                                                _splitAtPlayhead(project),
-                                              ),
-                                    ),
                                     EditorToolBar(
                                       speedEnabled: selectedAudio != null ||
                                           clips.isNotEmpty,
@@ -3543,24 +4217,30 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                                       ),
                                     ),
                                     const Divider(height: 1),
-                                    EditorTimelineDock(
-                                      projectId: project.id,
-                                      clips: clips,
-                                      audioTracks: project.audioTracks,
-                                      textLayers: project.textLayers,
-                                      stickerLayers: project.stickerLayers,
-                                      isAdding: isImporting,
-                                      onAddMedia: _importVideos,
-                                      onSelectOriginalAudio: _onSelectOriginalAudio,
-                                      onVideoClipTap: _onVideoClipTap,
-                                      showAudioLanes: true,
-                                      textTrimMode: _textTimelineTrimMode,
+                                    Flexible(
+                                      fit: FlexFit.loose,
+                                      child: EditorTimelineDock(
+                                        projectId: project.id,
+                                        clips: clips,
+                                        audioTracks: project.audioTracks,
+                                        textLayers: project.textLayers,
+                                        stickerLayers: project.stickerLayers,
+                                        isAdding: isImporting,
+                                        onAddMedia: _importVideos,
+                                        onSelectOriginalAudio:
+                                            _onSelectOriginalAudio,
+                                        onVideoClipTap: _onVideoClipTap,
+                                        showAudioLanes: showTimelineAudio,
+                                        textTrimMode: _textTimelineTrimMode,
+                                      ),
                                     ),
                                   ],
                                 ),
                 ),
-                ),
-                ),
+                  ),
+                    ),
+                  ),
+                ],
               ],
             );
               },

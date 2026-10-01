@@ -32,8 +32,8 @@ $nAnswers = ("n`n" * 20)
 $nAnswers | flutterfire configure `
   --project=flutter_starter_kit `
   --platforms=android,ios,web `
-  --android-package-name=com.example.flutter_starter_kit `
-  --ios-bundle-id=com.example.flutterStarterKit `
+  --android-package-name=com.clipkit.editor `
+  --ios-bundle-id=com.clipkit.editor `
   --overwrite-firebase-options
 
 Write-Host ''

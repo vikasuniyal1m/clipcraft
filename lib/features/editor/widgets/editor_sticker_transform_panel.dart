@@ -37,8 +37,9 @@ class EditorStickerTransformPanel extends StatelessWidget {
       title: 'Sticker Transform',
       onBack: onBack,
       onConfirm: onConfirm,
-      height: 320,
+      height: null,
       child: SingleChildScrollView(
+        physics: const ClampingScrollPhysics(),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
           child: Column(

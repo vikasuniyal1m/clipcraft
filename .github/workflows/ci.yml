@@ -63,7 +63,7 @@ jobs:
               appId: '1:0:ios:ci',
               messagingSenderId: '0',
               projectId: 'ci',
-              iosBundleId: 'com.example.ci',
+              iosBundleId: 'com.clipkit.editor.ci',
             );
           }
           EOF

@@ -10,6 +10,7 @@ import 'editor_tool_panel_shell.dart';
 enum EditorVideoClipAction {
   reverse,
   rotate,
+  cutout,
   split,
   duplicate,
   delete,
@@ -25,6 +26,8 @@ class EditorVideoClipPanel extends StatelessWidget {
     this.reversed = false,
     this.reverseBusy = false,
     this.rotateSelected = false,
+    this.cutoutSelected = false,
+    this.cutoutActive = false,
   });
 
   final VoidCallback onConfirm;
@@ -41,6 +44,12 @@ class EditorVideoClipPanel extends StatelessWidget {
 
   /// Highlight Rotate when its subpanel is open.
   final bool rotateSelected;
+
+  /// Highlight Cutout when its subpanel is open.
+  final bool cutoutSelected;
+
+  /// Whether the clip already has background removal turned on.
+  final bool cutoutActive;
 
   @override
   Widget build(BuildContext context) {
@@ -68,6 +77,14 @@ class EditorVideoClipPanel extends StatelessWidget {
         color: home.actionPhotoColor,
         enabled: true,
         selected: rotateSelected,
+      ),
+      (
+        id: EditorVideoClipAction.cutout,
+        label: cutoutActive ? 'Cutout on' : 'Cutout',
+        icon: Icons.auto_fix_high_rounded,
+        color: home.actionCollageColor,
+        enabled: true,
+        selected: cutoutSelected || cutoutActive,
       ),
       (
         id: EditorVideoClipAction.split,

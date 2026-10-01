@@ -166,7 +166,7 @@ extension TextAnimationTypeExtension on TextAnimationType {
 }
 
 /// Text animation panel widget.
-class EditorTextAnimationPanel extends ConsumerWidget {
+class EditorTextAnimationPanel extends ConsumerStatefulWidget {
   const EditorTextAnimationPanel({
     super.key,
     required this.onConfirm,
@@ -204,62 +204,110 @@ class EditorTextAnimationPanel extends ConsumerWidget {
   final int loopAnimationDurationMs;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<EditorTextAnimationPanel> createState() =>
+      _EditorTextAnimationPanelState();
+}
+
+enum _AnimTab { inAnim, outAnim, loop }
+
+class _EditorTextAnimationPanelState
+    extends ConsumerState<EditorTextAnimationPanel> {
+  _AnimTab _tab = _AnimTab.inAnim;
+
+  @override
+  Widget build(BuildContext context) {
     final home = context.editorHomeTheme;
 
     return EditorToolPanelShell(
-      title: title,
-      onBack: onBack,
-      onConfirm: onConfirm,
-      height: 380,
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Tap an effect to preview above. ✓ saves. None clears all.',
-              style: TextStyle(
-                color: home.actionLabelColor,
-                fontSize: 11,
-              ),
+      title: widget.title,
+      onBack: widget.onBack,
+      onConfirm: widget.onConfirm,
+      height: null,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(
+            height: 28,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              itemCount: _AnimTab.values.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 6),
+              itemBuilder: (context, index) {
+                final tab = _AnimTab.values[index];
+                return _tabChip(
+                  switch (tab) {
+                    _AnimTab.inAnim => 'In',
+                    _AnimTab.outAnim => 'Out',
+                    _AnimTab.loop => 'Loop',
+                  },
+                  tab,
+                  home,
+                );
+              },
             ),
-            const SizedBox(height: 10),
-            _AnimationSection(
-              title: 'IN ANIMATION',
-              animations: inAnimations,
-              selectedAnimation:
-                  TextAnimationTypeExtension.fromValue(inAnimation),
-              durationMs: inAnimationDurationMs,
-              onAnimationChange: (type) => onInAnimationChange(type.value),
-              onDurationChange: onInDurationChange,
-              home: home,
+          ),
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(10, 2, 10, 4),
+              child: SingleChildScrollView(
+                physics: const ClampingScrollPhysics(),
+                child: switch (_tab) {
+                _AnimTab.inAnim => _AnimationSection(
+                    title: 'In',
+                    animations: inAnimations,
+                    selectedAnimation: TextAnimationTypeExtension.fromValue(
+                      widget.inAnimation,
+                    ),
+                    durationMs: widget.inAnimationDurationMs,
+                    onAnimationChange: (t) =>
+                        widget.onInAnimationChange(t.value),
+                    onDurationChange: widget.onInDurationChange,
+                    home: home,
+                  ),
+                _AnimTab.outAnim => _AnimationSection(
+                    title: 'Out',
+                    animations: outAnimations,
+                    selectedAnimation: TextAnimationTypeExtension.fromValue(
+                      widget.outAnimation,
+                    ),
+                    durationMs: widget.outAnimationDurationMs,
+                    onAnimationChange: (t) =>
+                        widget.onOutAnimationChange(t.value),
+                    onDurationChange: widget.onOutDurationChange,
+                    home: home,
+                  ),
+                _AnimTab.loop => _AnimationSection(
+                    title: 'Loop',
+                    animations: loopAnimations,
+                    selectedAnimation: TextAnimationTypeExtension.fromValue(
+                      widget.loopAnimation,
+                    ),
+                    durationMs: widget.loopAnimationDurationMs,
+                    onAnimationChange: (t) =>
+                        widget.onLoopAnimationChange(t.value),
+                    onDurationChange: widget.onLoopDurationChange,
+                    home: home,
+                  ),
+              },
             ),
-            const SizedBox(height: 16),
-            _AnimationSection(
-              title: 'OUT ANIMATION',
-              animations: outAnimations,
-              selectedAnimation:
-                  TextAnimationTypeExtension.fromValue(outAnimation),
-              durationMs: outAnimationDurationMs,
-              onAnimationChange: (type) => onOutAnimationChange(type.value),
-              onDurationChange: onOutDurationChange,
-              home: home,
             ),
-            const SizedBox(height: 16),
-            _AnimationSection(
-              title: 'LOOP / EMPHASIS',
-              animations: loopAnimations,
-              selectedAnimation:
-                  TextAnimationTypeExtension.fromValue(loopAnimation),
-              durationMs: loopAnimationDurationMs,
-              onAnimationChange: (type) => onLoopAnimationChange(type.value),
-              onDurationChange: onLoopDurationChange,
-              home: home,
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
+    );
+  }
+
+  Widget _tabChip(String label, _AnimTab tab, EditorHomeTheme home) {
+    final selected = _tab == tab;
+    return ChoiceChip(
+      label: Text(label, style: const TextStyle(fontSize: 10)),
+      selected: selected,
+      onSelected: (_) => setState(() => _tab = tab),
+      visualDensity: VisualDensity.compact,
+      padding: const EdgeInsets.symmetric(horizontal: 2),
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      selectedColor: home.linkTextColor.withValues(alpha: 0.22),
     );
   }
 }
@@ -287,32 +335,28 @@ class _AnimationSection extends StatelessWidget {
   Widget build(BuildContext context) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
       children: [
-        Text(
-          title,
-          style: TextStyle(
-            color: home.brandTextColor,
-            fontSize: 12,
-            fontWeight: FontWeight.w700,
-            letterSpacing: 0.5,
+        SizedBox(
+          height: 34,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: animations.length,
+            separatorBuilder: (_, _) => const SizedBox(width: 6),
+            itemBuilder: (context, index) {
+              final animation = animations[index];
+              final isSelected = animation == selectedAnimation;
+              return _AnimationChip(
+                label: animation.label,
+                icon: animation.icon,
+                isSelected: isSelected,
+                onTap: () => onAnimationChange(animation),
+                home: home,
+              );
+            },
           ),
         ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: animations.map((animation) {
-            final isSelected = animation == selectedAnimation;
-            return _AnimationChip(
-              label: animation.label,
-              icon: animation.icon,
-              isSelected: isSelected,
-              onTap: () => onAnimationChange(animation),
-              home: home,
-            );
-          }).toList(),
-        ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 6),
         _DurationSlider(
           durationMs: durationMs,
           onChanged: onDurationChange,
@@ -344,7 +388,7 @@ class _AnimationChip extends StatelessWidget {
       onTap: onTap,
       borderRadius: BorderRadius.circular(20),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(
           color: isSelected ? home.linkTextColor : home.createCardColor,
           borderRadius: BorderRadius.circular(20),
@@ -390,49 +434,36 @@ class _DurationSlider extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    return Row(
       children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Text(
-              'Duration',
-              style: TextStyle(
-                color: home.actionLabelColor,
-                fontSize: 11,
-                fontWeight: FontWeight.w500,
-              ),
+        SizedBox(
+          width: 52,
+          child: Text(
+            '${durationMs}ms',
+            style: TextStyle(
+              color: home.brandTextColor,
+              fontSize: 10,
+              fontWeight: FontWeight.w700,
             ),
-            Text(
-              '${durationMs}ms',
-              style: TextStyle(
-                color: home.brandTextColor,
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
-                fontFeatures: const [FontFeature.tabularFigures()],
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 4),
-        SliderTheme(
-          data: SliderThemeData(
-            trackHeight: 4,
-            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 8),
-            overlayShape: const RoundSliderOverlayShape(overlayRadius: 16),
-            activeTrackColor: home.linkTextColor,
-            inactiveTrackColor: home.cardShadowColor.withValues(alpha: 0.3),
-            thumbColor: home.linkTextColor,
-            overlayColor: home.linkTextColor.withValues(alpha: 0.2),
           ),
-          child: Slider(
-            value: durationMs.toDouble(),
-            min: 100,
-            max: 2000,
-            divisions: 19,
-            label: '${durationMs}ms',
-            onChanged: (value) => onChanged(value.round()),
+        ),
+        Expanded(
+          child: SliderTheme(
+            data: SliderThemeData(
+              trackHeight: 3,
+              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+              overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+              activeTrackColor: home.linkTextColor,
+              inactiveTrackColor: home.cardShadowColor.withValues(alpha: 0.3),
+              thumbColor: home.linkTextColor,
+            ),
+            child: Slider(
+              value: durationMs.toDouble(),
+              min: 100,
+              max: 2000,
+              divisions: 19,
+              onChanged: (value) => onChanged(value.round()),
+            ),
           ),
         ),
       ],

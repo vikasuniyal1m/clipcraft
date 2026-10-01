@@ -1,0 +1,300 @@
+// AI tools strip — Auto Caption and AI Cut.
+
+import 'package:flutter/material.dart';
+
+import '../../../core/theme/editor_home_theme.dart';
+import '../models/caption_cue.dart';
+import 'editor_tool_action_tile.dart';
+import 'editor_tool_panel_shell.dart';
+
+/// Actions offered by the AI tool.
+enum EditorAiAction {
+  /// Transcribe speech and lay subtitle text layers on the timeline.
+  autoCaption,
+
+  /// Detect silent gaps in the selected clip and cut them out.
+  aiCut,
+}
+
+/// Language choices for Auto Caption. `null` means auto-detect.
+const List<({String? code, String label})> kCaptionLanguages = [
+  (code: null, label: 'Auto'),
+  (code: 'en', label: 'English'),
+  (code: 'hi', label: 'Hindi'),
+  (code: 'es', label: 'Spanish'),
+  (code: 'fr', label: 'French'),
+  (code: 'de', label: 'German'),
+  (code: 'ar', label: 'Arabic'),
+];
+
+/// Inline AI panel under the preview.
+class EditorAiPanel extends StatelessWidget {
+  const EditorAiPanel({
+    super.key,
+    required this.onConfirm,
+    required this.onAction,
+    required this.languageCode,
+    required this.onLanguageChanged,
+    required this.captionStyle,
+    required this.onCaptionStyleChanged,
+    required this.onClearCaptions,
+    this.captionCount = 0,
+    this.busyAction,
+    this.progress = 0,
+    this.statusMessage,
+    this.errorMessage,
+    this.canAiCut = true,
+  });
+
+  final VoidCallback onConfirm;
+  final ValueChanged<EditorAiAction> onAction;
+
+  /// ISO-639-1 hint for Auto Caption, or null for auto-detect.
+  final String? languageCode;
+  final ValueChanged<String?> onLanguageChanged;
+
+  /// Look applied to generated captions.
+  final CaptionStyle captionStyle;
+  final ValueChanged<CaptionStyle> onCaptionStyleChanged;
+
+  /// Deletes every generated caption from the timeline.
+  final VoidCallback onClearCaptions;
+
+  /// How many Auto Caption layers currently sit on the timeline.
+  final int captionCount;
+
+  /// Action currently running, or null when idle.
+  final EditorAiAction? busyAction;
+  final double progress;
+  final String? statusMessage;
+  final String? errorMessage;
+
+  /// False when no clip is selected or the clip cannot be analysed.
+  final bool canAiCut;
+
+  @override
+  Widget build(BuildContext context) {
+    final home = context.editorHomeTheme;
+    final busy = busyAction != null;
+
+    return EditorToolPanelShell(
+      title: 'AI',
+      onConfirm: onConfirm,
+      height: 268,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+        // Status, progress and error lines appear and disappear as a run
+        // proceeds, so let the body scroll instead of overflowing on short
+        // screens.
+        child: SingleChildScrollView(
+          child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _ChipRow(
+              label: 'Language',
+              busy: busy,
+              children: [
+                for (final option in kCaptionLanguages)
+                  _chip(
+                    context,
+                    label: option.label,
+                    selected: option.code == languageCode,
+                    onTap: () => onLanguageChanged(option.code),
+                    busy: busy,
+                  ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            _ChipRow(
+              label: 'Style',
+              busy: busy,
+              children: [
+                for (final style in CaptionStyle.values)
+                  _chip(
+                    context,
+                    label: captionStyleLabel(style),
+                    selected: style == captionStyle,
+                    onTap: () => onCaptionStyleChanged(style),
+                    busy: busy,
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            SizedBox(
+              height: 84,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: EditorToolActionTile(
+                      label: captionCount > 0 ? 'Redo Captions' : 'Auto Caption',
+                      icon: Icons.closed_caption_rounded,
+                      color: home.actionPhotoColor,
+                      iconSize: 42,
+                      showAddBadge: false,
+                      enabled: !busy,
+                      selected: busyAction == EditorAiAction.autoCaption,
+                      onTap: () => onAction(EditorAiAction.autoCaption),
+                    ),
+                  ),
+                  Expanded(
+                    child: EditorToolActionTile(
+                      label: 'AI Cut',
+                      icon: Icons.auto_fix_high_rounded,
+                      color: home.actionCollageColor,
+                      iconSize: 42,
+                      showAddBadge: false,
+                      enabled: !busy && canAiCut,
+                      selected: busyAction == EditorAiAction.aiCut,
+                      onTap: () => onAction(EditorAiAction.aiCut),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (captionCount > 0) ...[
+              const SizedBox(height: 4),
+              Row(
+                children: [
+                  Icon(
+                    Icons.closed_caption_rounded,
+                    size: 14,
+                    color: home.actionLabelColor,
+                  ),
+                  const SizedBox(width: 5),
+                  Expanded(
+                    child: Text(
+                      '$captionCount captions on timeline',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: home.actionLabelColor,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  TextButton.icon(
+                    onPressed: busy ? null : onClearCaptions,
+                    style: TextButton.styleFrom(
+                      foregroundColor: Theme.of(context).colorScheme.error,
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      minimumSize: const Size(0, 32),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    icon: const Icon(Icons.delete_outline_rounded, size: 16),
+                    label: const Text('Clear', style: TextStyle(fontSize: 11)),
+                  ),
+                ],
+              ),
+            ],
+            if (busy) ...[
+              const SizedBox(height: 6),
+              LinearProgressIndicator(
+                value: progress <= 0 ? null : progress.clamp(0.05, 1),
+                color: home.linkTextColor,
+                backgroundColor: home.linkTextColor.withValues(alpha: 0.18),
+              ),
+            ],
+            if (statusMessage != null && statusMessage!.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(
+                statusMessage!,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: home.actionLabelColor,
+                  fontSize: 11,
+                ),
+              ),
+            ],
+            if (errorMessage != null && errorMessage!.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(
+                errorMessage!,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.error,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _chip(
+    BuildContext context, {
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+    required bool busy,
+  }) {
+    final home = context.editorHomeTheme;
+    return ChoiceChip(
+      label: Text(label),
+      selected: selected,
+      onSelected: busy ? null : (_) => onTap(),
+      selectedColor: home.linkTextColor,
+      labelStyle: TextStyle(
+        color: selected ? home.actionIconColor : home.actionLabelColor,
+        fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+        fontSize: 11,
+      ),
+      backgroundColor: home.createCardColor,
+      side: BorderSide.none,
+      visualDensity: VisualDensity.compact,
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    );
+  }
+}
+
+/// Caption label plus a horizontally scrolling row of choice chips.
+class _ChipRow extends StatelessWidget {
+  const _ChipRow({
+    required this.label,
+    required this.children,
+    required this.busy,
+  });
+
+  final String label;
+  final List<Widget> children;
+  final bool busy;
+
+  @override
+  Widget build(BuildContext context) {
+    final home = context.editorHomeTheme;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        SizedBox(
+          width: 58,
+          child: Text(
+            label,
+            style: TextStyle(
+              color: home.actionLabelColor.withValues(alpha: busy ? 0.4 : 0.8),
+              fontSize: 10,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+        Expanded(
+          child: SizedBox(
+            height: 32,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: children.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 6),
+              itemBuilder: (context, index) => Center(child: children[index]),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}

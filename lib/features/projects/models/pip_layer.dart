@@ -2,6 +2,8 @@
 
 import 'dart:math' as math;
 
+import 'chroma_key_state.dart';
+
 /// Shape mask for a PIP window.
 enum PipMask {
   none,
@@ -37,6 +39,7 @@ class PipLayer {
     this.isImage = false,
     this.mask = PipMask.none,
     this.cropInset = 0,
+    this.chromaKey = const ChromaKeyState(),
     this.originalFileName,
     this.thumbnailPath,
   });
@@ -60,6 +63,11 @@ class PipLayer {
       isImage: json['isImage'] as bool? ?? false,
       mask: parsePipMask(json['mask'] as String?),
       cropInset: ((json['cropInset'] as num?)?.toDouble() ?? 0).clamp(0.0, 0.4),
+      chromaKey: ChromaKeyState.fromJson(
+        json['chromaKey'] is Map
+            ? Map<String, dynamic>.from(json['chromaKey'] as Map)
+            : null,
+      ),
       originalFileName: json['originalFileName'] as String?,
       thumbnailPath: json['thumbnailPath'] as String?,
     );
@@ -107,6 +115,9 @@ class PipLayer {
   /// Uniform crop inset (0…0.4) applied to the source before cover-fit.
   final double cropInset;
 
+  /// Colour-key background removal for this overlay, applied on export.
+  final ChromaKeyState chromaKey;
+
   final String? originalFileName;
 
   /// Optional still frame for timeline / static preview.
@@ -145,6 +156,7 @@ class PipLayer {
         'isImage': isImage,
         'mask': mask.name,
         'cropInset': cropInset,
+        if (chromaKey != ChromaKeyState.off) 'chromaKey': chromaKey.toJson(),
         if (originalFileName != null) 'originalFileName': originalFileName,
         if (thumbnailPath != null) 'thumbnailPath': thumbnailPath,
       };
@@ -166,6 +178,7 @@ class PipLayer {
     bool? isImage,
     PipMask? mask,
     double? cropInset,
+    ChromaKeyState? chromaKey,
     String? originalFileName,
     String? thumbnailPath,
   }) {
@@ -186,6 +199,7 @@ class PipLayer {
       isImage: isImage ?? this.isImage,
       mask: mask ?? this.mask,
       cropInset: cropInset ?? this.cropInset,
+      chromaKey: chromaKey ?? this.chromaKey,
       originalFileName: originalFileName ?? this.originalFileName,
       thumbnailPath: thumbnailPath ?? this.thumbnailPath,
     );

@@ -21,6 +21,48 @@ void main() {
     });
   });
 
+  group('timelineTracksHeight', () {
+    test('gives the lanes what they want when the dock is roomy', () {
+      expect(
+        timelineTracksHeight(laneHeight: 120, maxHeight: 300),
+        120,
+      );
+    });
+
+    test('never exceeds the space left by the time label', () {
+      // The 50.4 px dock a tall tool panel leaves behind.
+      final height = timelineTracksHeight(laneHeight: 120, maxHeight: 50.4);
+      expect(height + kTimeLabelBarHeight, lessThanOrEqualTo(50.4));
+    });
+
+    test('shrinks the lanes rather than overflowing a short dock', () {
+      expect(
+        timelineTracksHeight(laneHeight: 120, maxHeight: 50.4),
+        closeTo(32.4, 0.0001),
+      );
+    });
+
+    test('never returns a negative height', () {
+      expect(timelineTracksHeight(laneHeight: 120, maxHeight: 10), 0);
+      expect(timelineTracksHeight(laneHeight: 120, maxHeight: 0), 0);
+    });
+
+    test('uses the full lane height when the dock is unconstrained', () {
+      expect(
+        timelineTracksHeight(laneHeight: 120, maxHeight: double.infinity),
+        120,
+      );
+    });
+
+    // Below the label bar height nothing can fit, so sweep realistic docks.
+    test('total never exceeds any dock tall enough for the label', () {
+      for (var maxH = 20.0; maxH <= 400; maxH += 7.3) {
+        final height = timelineTracksHeight(laneHeight: 120, maxHeight: maxH);
+        expect(height + kTimeLabelBarHeight, lessThanOrEqualTo(maxH + 0.0001));
+      }
+    });
+  });
+
   group('clipSourceAtTimelineMs', () {
     test('maps the playhead into the clip under the needle', () {
       const clips = [

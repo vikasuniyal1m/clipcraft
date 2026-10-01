@@ -1,0 +1,83 @@
+// Converts sandbox media paths between absolute (runtime) and relative (on disk).
+
+import 'package:path/path.dart' as p;
+
+/// Path keys stored in project JSON that point at sandbox media files.
+const _mediaPathKeys = {
+  'sourcePath',
+  'thumbnailPath',
+  'reversedCachePath',
+};
+
+/// Relativizes or resolves media paths inside project JSON documents.
+abstract final class ProjectMediaPaths {
+  /// Stores [absolute] relative to [documentsRoot] when possible.
+  static String toStoredPath(String absolute, String documentsRoot) {
+    if (absolute.isEmpty) return absolute;
+    final normalized = p.normalize(absolute);
+    final root = p.normalize(documentsRoot);
+    if (p.isWithin(root, normalized) || normalized == root) {
+      return p.relative(normalized, from: root);
+    }
+    return absolute;
+  }
+
+  /// Resolves [stored] against [documentsRoot]; keeps legacy absolute paths.
+  static String toAbsolutePath(String stored, String documentsRoot) {
+    if (stored.isEmpty) return stored;
+    if (p.isAbsolute(stored)) return stored;
+    return p.normalize(p.join(documentsRoot, stored));
+  }
+
+  /// Rewrites media paths in [json] to be relative to [documentsRoot].
+  static Map<String, dynamic> relativizeJson(
+    Map<String, dynamic> json,
+    String documentsRoot,
+  ) {
+    return _mapJson(json, (path) => toStoredPath(path, documentsRoot));
+  }
+
+  /// Rewrites media paths in [json] to absolute sandbox paths.
+  static Map<String, dynamic> absolutizeJson(
+    Map<String, dynamic> json,
+    String documentsRoot,
+  ) {
+    return _mapJson(json, (path) => toAbsolutePath(path, documentsRoot));
+  }
+
+  static Map<String, dynamic> _mapJson(
+    Map<String, dynamic> json,
+    String Function(String path) transform,
+  ) {
+    final out = <String, dynamic>{};
+    for (final entry in json.entries) {
+      final value = entry.value;
+      if (_mediaPathKeys.contains(entry.key) && value is String) {
+        out[entry.key] = transform(value);
+      } else if (value is Map) {
+        out[entry.key] = _mapJson(
+          Map<String, dynamic>.from(value),
+          transform,
+        );
+      } else if (value is List) {
+        out[entry.key] = _mapList(value, transform);
+      } else {
+        out[entry.key] = value;
+      }
+    }
+    return out;
+  }
+
+  static List<dynamic> _mapList(
+    List<dynamic> list,
+    String Function(String path) transform,
+  ) {
+    return [
+      for (final item in list)
+        if (item is Map)
+          _mapJson(Map<String, dynamic>.from(item), transform)
+        else
+          item,
+    ];
+  }
+}

@@ -344,63 +344,326 @@ class PreviewLook {
   }
 }
 
-/// Visual effect catalog (temporary live preview).
+/// Visual effect catalog (InShot-style categories + live preview).
 class VisualEffectSpec {
   const VisualEffectSpec({
     required this.id,
     required this.category,
     required this.label,
     required this.color,
+    this.accent = const Color(0xFF7DD3FC),
   });
 
   final String id;
   final String category;
   final String label;
   final Color color;
+  /// Label-bar tint on the thumbnail (InShot-style).
+  final Color accent;
 }
 
+/// InShot-matching category tabs.
 const visualEffectCategories = <String>[
-  'Effects',
   'Basic',
   'Glitch',
+  'Fade',
   'Film',
   'Blur',
-  'Beats/Shake',
-  'Analog',
-  'Split',
-  'Retro',
-  'Lens',
-  'More',
+  'Beats',
 ];
 
 const visualEffectCatalog = <VisualEffectSpec>[
-  // Primary checklist effects
-  VisualEffectSpec(id: 'none', category: 'Effects', label: 'None', color: Color(0xFF9CA3AF)),
-  VisualEffectSpec(id: 'blur', category: 'Effects', label: 'Blur', color: Color(0xFF93C5FD)),
-  VisualEffectSpec(id: 'glitch', category: 'Effects', label: 'Glitch', color: Color(0xFF22D3EE)),
-  VisualEffectSpec(id: 'shake', category: 'Effects', label: 'Shake', color: Color(0xFFF43F5E)),
-  VisualEffectSpec(id: 'flash', category: 'Effects', label: 'Flash', color: Color(0xFFF8FAFC)),
-  VisualEffectSpec(id: 'noise', category: 'Effects', label: 'Noise', color: Color(0xFFA8A29E)),
-  VisualEffectSpec(id: 'rgb', category: 'Effects', label: 'RGB', color: Color(0xFF06B6D4)),
-  VisualEffectSpec(id: 'zoom', category: 'Effects', label: 'Zoom', color: Color(0xFF8B5CF6)),
-  VisualEffectSpec(id: 'distortion', category: 'Effects', label: 'Distort', color: Color(0xFFC084FC)),
-  VisualEffectSpec(id: 'light', category: 'Effects', label: 'Light', color: Color(0xFFFDE68A)),
-  // Legacy / extra
-  VisualEffectSpec(id: 'vivid', category: 'Basic', label: 'Vivid', color: Color(0xFFF97316)),
-  VisualEffectSpec(id: 'scan', category: 'Glitch', label: 'Scan', color: Color(0xFF818CF8)),
-  VisualEffectSpec(id: 'grain', category: 'Film', label: 'Grain', color: Color(0xFFA8A29E)),
-  VisualEffectSpec(id: 'glass', category: 'Blur', label: 'Frost', color: Color(0xFF67E8F9)),
-  VisualEffectSpec(id: 'vibrate', category: 'Beats/Shake', label: 'Pulse', color: Color(0xFFE879F9)),
-  VisualEffectSpec(id: 'vhs', category: 'Analog', label: 'VHS', color: Color(0xFFFB7185)),
-  VisualEffectSpec(id: 'mirror', category: 'Split', label: 'Mirror', color: Color(0xFF34D399)),
-  VisualEffectSpec(id: 'sepia', category: 'Retro', label: 'Sepia', color: Color(0xFFD97706)),
-  VisualEffectSpec(id: 'polaroid', category: 'Retro', label: 'Polaroid', color: Color(0xFFFBBF24)),
-  VisualEffectSpec(id: 'flare', category: 'Lens', label: 'Flare', color: Color(0xFFFDE68A)),
-  VisualEffectSpec(id: 'sparkle', category: 'More', label: 'Sparkle', color: Color(0xFFF472B6)),
-  VisualEffectSpec(id: 'net', category: 'More', label: 'Mesh', color: Color(0xFFA3E635)),
-  VisualEffectSpec(id: 'pop', category: 'More', label: 'Pop', color: Color(0xFFFB923C)),
-  VisualEffectSpec(id: 'confetti', category: 'More', label: 'Glow', color: Color(0xFFFACC15)),
-  VisualEffectSpec(id: 'warp', category: 'More', label: 'Warp', color: Color(0xFFC084FC)),
+  // —— Basic (motion / zoom) ——
+  VisualEffectSpec(
+    id: 'none',
+    category: 'Basic',
+    label: 'ORIGINAL',
+    color: Color(0xFF6B7280),
+    accent: Color(0xFF9CA3AF),
+  ),
+  VisualEffectSpec(
+    id: 'slow_zoom',
+    category: 'Basic',
+    label: 'SLOW ZOOM',
+    color: Color(0xFF2563EB),
+    accent: Color(0xFF7DD3FC),
+  ),
+  VisualEffectSpec(
+    id: 'jump_zoom',
+    category: 'Basic',
+    label: 'JUMP ZOOM',
+    color: Color(0xFF1D4ED8),
+    accent: Color(0xFF7DD3FC),
+  ),
+  VisualEffectSpec(
+    id: 'zoom_out',
+    category: 'Basic',
+    label: 'ZOOM OUT',
+    color: Color(0xFF3B82F6),
+    accent: Color(0xFF7DD3FC),
+  ),
+  VisualEffectSpec(
+    id: 'tremble',
+    category: 'Basic',
+    label: 'TREMBLE',
+    color: Color(0xFF0EA5E9),
+    accent: Color(0xFF7DD3FC),
+  ),
+  VisualEffectSpec(
+    id: 'thrill',
+    category: 'Basic',
+    label: 'THRILL',
+    color: Color(0xFF6366F1),
+    accent: Color(0xFFA5B4FC),
+  ),
+  VisualEffectSpec(
+    id: 'zoom',
+    category: 'Basic',
+    label: 'ZOOM IN',
+    color: Color(0xFF8B5CF6),
+    accent: Color(0xFFC4B5FD),
+  ),
+  VisualEffectSpec(
+    id: 'flash',
+    category: 'Basic',
+    label: 'FLASH',
+    color: Color(0xFFF8FAFC),
+    accent: Color(0xFFE2E8F0),
+  ),
+  VisualEffectSpec(
+    id: 'vivid',
+    category: 'Basic',
+    label: 'VIVID',
+    color: Color(0xFFF97316),
+    accent: Color(0xFFFDBA74),
+  ),
+  VisualEffectSpec(
+    id: 'pop',
+    category: 'Basic',
+    label: 'POP',
+    color: Color(0xFFFB923C),
+    accent: Color(0xFFFED7AA),
+  ),
+
+  // —— Glitch ——
+  VisualEffectSpec(
+    id: 'glitch',
+    category: 'Glitch',
+    label: 'GLITCH',
+    color: Color(0xFF22D3EE),
+    accent: Color(0xFF67E8F9),
+  ),
+  VisualEffectSpec(
+    id: 'rgb',
+    category: 'Glitch',
+    label: 'RGB SHIFT',
+    color: Color(0xFF06B6D4),
+    accent: Color(0xFF22D3EE),
+  ),
+  VisualEffectSpec(
+    id: 'scan',
+    category: 'Glitch',
+    label: 'SCAN',
+    color: Color(0xFF818CF8),
+    accent: Color(0xFFA5B4FC),
+  ),
+  VisualEffectSpec(
+    id: 'vhs',
+    category: 'Glitch',
+    label: 'VHS',
+    color: Color(0xFFFB7185),
+    accent: Color(0xFFFDA4AF),
+  ),
+  VisualEffectSpec(
+    id: 'warp',
+    category: 'Glitch',
+    label: 'WARP',
+    color: Color(0xFFC084FC),
+    accent: Color(0xFFD8B4FE),
+  ),
+  VisualEffectSpec(
+    id: 'distortion',
+    category: 'Glitch',
+    label: 'DISTORT',
+    color: Color(0xFFA855F7),
+    accent: Color(0xFFC084FC),
+  ),
+  VisualEffectSpec(
+    id: 'net',
+    category: 'Glitch',
+    label: 'MESH',
+    color: Color(0xFFA3E635),
+    accent: Color(0xFFBEF264),
+  ),
+
+  // —— Fade ——
+  VisualEffectSpec(
+    id: 'fade_in',
+    category: 'Fade',
+    label: 'FADE IN',
+    color: Color(0xFF64748B),
+    accent: Color(0xFF94A3B8),
+  ),
+  VisualEffectSpec(
+    id: 'fade_out',
+    category: 'Fade',
+    label: 'FADE OUT',
+    color: Color(0xFF475569),
+    accent: Color(0xFF94A3B8),
+  ),
+  VisualEffectSpec(
+    id: 'fade_blink',
+    category: 'Fade',
+    label: 'BLINK',
+    color: Color(0xFF94A3B8),
+    accent: Color(0xFFCBD5E1),
+  ),
+  VisualEffectSpec(
+    id: 'light',
+    category: 'Fade',
+    label: 'LIGHT UP',
+    color: Color(0xFFFDE68A),
+    accent: Color(0xFFFEF08A),
+  ),
+  VisualEffectSpec(
+    id: 'flare',
+    category: 'Fade',
+    label: 'FLARE',
+    color: Color(0xFFFBBF24),
+    accent: Color(0xFFFDE68A),
+  ),
+  VisualEffectSpec(
+    id: 'sparkle',
+    category: 'Fade',
+    label: 'SPARKLE',
+    color: Color(0xFFF472B6),
+    accent: Color(0xFFF9A8D4),
+  ),
+  VisualEffectSpec(
+    id: 'confetti',
+    category: 'Fade',
+    label: 'GLOW',
+    color: Color(0xFFFACC15),
+    accent: Color(0xFFFDE047),
+  ),
+
+  // —— Film ——
+  VisualEffectSpec(
+    id: 'grain',
+    category: 'Film',
+    label: 'GRAIN',
+    color: Color(0xFFA8A29E),
+    accent: Color(0xFFD6D3D1),
+  ),
+  VisualEffectSpec(
+    id: 'noise',
+    category: 'Film',
+    label: 'NOISE',
+    color: Color(0xFF78716C),
+    accent: Color(0xFFA8A29E),
+  ),
+  VisualEffectSpec(
+    id: 'sepia',
+    category: 'Film',
+    label: 'SEPIA',
+    color: Color(0xFFD97706),
+    accent: Color(0xFFFBBF24),
+  ),
+  VisualEffectSpec(
+    id: 'polaroid',
+    category: 'Film',
+    label: 'POLAROID',
+    color: Color(0xFFFBBF24),
+    accent: Color(0xFFFDE68A),
+  ),
+  VisualEffectSpec(
+    id: 'cinema',
+    category: 'Film',
+    label: 'CINEMA',
+    color: Color(0xFF1E3A8A),
+    accent: Color(0xFF93C5FD),
+  ),
+  VisualEffectSpec(
+    id: 'vintage',
+    category: 'Film',
+    label: 'VINTAGE',
+    color: Color(0xFF92400E),
+    accent: Color(0xFFF59E0B),
+  ),
+
+  // —— Blur ——
+  VisualEffectSpec(
+    id: 'blur',
+    category: 'Blur',
+    label: 'BLUR',
+    color: Color(0xFF93C5FD),
+    accent: Color(0xFFBFDBFE),
+  ),
+  VisualEffectSpec(
+    id: 'glass',
+    category: 'Blur',
+    label: 'FROST',
+    color: Color(0xFF67E8F9),
+    accent: Color(0xFFA5F3FC),
+  ),
+  VisualEffectSpec(
+    id: 'soft_blur',
+    category: 'Blur',
+    label: 'SOFT',
+    color: Color(0xFFBAE6FD),
+    accent: Color(0xFFE0F2FE),
+  ),
+  VisualEffectSpec(
+    id: 'motion_blur',
+    category: 'Blur',
+    label: 'MOTION',
+    color: Color(0xFF38BDF8),
+    accent: Color(0xFF7DD3FC),
+  ),
+  VisualEffectSpec(
+    id: 'radial_blur',
+    category: 'Blur',
+    label: 'RADIAL',
+    color: Color(0xFF0EA5E9),
+    accent: Color(0xFF38BDF8),
+  ),
+
+  // —— Beats ——
+  VisualEffectSpec(
+    id: 'shake',
+    category: 'Beats',
+    label: 'SHAKE',
+    color: Color(0xFFF43F5E),
+    accent: Color(0xFFFB7185),
+  ),
+  VisualEffectSpec(
+    id: 'vibrate',
+    category: 'Beats',
+    label: 'PULSE',
+    color: Color(0xFFE879F9),
+    accent: Color(0xFFF0ABFC),
+  ),
+  VisualEffectSpec(
+    id: 'beat_zoom',
+    category: 'Beats',
+    label: 'BEAT ZOOM',
+    color: Color(0xFFEC4899),
+    accent: Color(0xFFF9A8D4),
+  ),
+  VisualEffectSpec(
+    id: 'bounce',
+    category: 'Beats',
+    label: 'BOUNCE',
+    color: Color(0xFFF472B6),
+    accent: Color(0xFFFBCFE8),
+  ),
+  VisualEffectSpec(
+    id: 'mirror',
+    category: 'Beats',
+    label: 'MIRROR',
+    color: Color(0xFF34D399),
+    accent: Color(0xFF6EE7B7),
+  ),
 ];
 
 const filterPresetNames = <String>[

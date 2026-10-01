@@ -9,6 +9,7 @@ import '../../../core/widgets/custom_button.dart';
 import '../../projects/models/editor_project.dart';
 import '../models/export_settings.dart';
 import '../providers/export_action_provider.dart';
+import '../utils/export_honesty.dart';
 
 /// Opens the export sheet for [project].
 Future<void> showEditorExportSheet({
@@ -47,6 +48,7 @@ class _ExportSheetBodyState extends ConsumerState<_ExportSheetBody> {
   }
 
   Future<void> _startExport() async {
+    if (exportBlockedByHonesty(widget.project)) return;
     await ref.read(exportActionProvider.notifier).exportProject(
           projectId: widget.project.id,
           settings: ExportSettings(resolution: _resolution),
@@ -62,8 +64,8 @@ class _ExportSheetBodyState extends ConsumerState<_ExportSheetBody> {
     final theme = Theme.of(context);
     final exportState = ref.watch(exportActionProvider);
     final (outW, outH) = _resolution.outputSize(widget.project.canvas);
-    final gifCount =
-        widget.project.stickerLayers.where((l) => l.isGif).length;
+    final honestyWarnings = analyzeExportHonesty(widget.project);
+    final exportBlocked = exportBlockedByHonesty(widget.project);
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -71,36 +73,56 @@ class _ExportSheetBodyState extends ConsumerState<_ExportSheetBody> {
       children: [
         Text('Export video', style: theme.textTheme.titleLarge),
         const SizedBox(height: AppConstants.compactPadding),
-        if (gifCount > 0)
+        for (final warning in honestyWarnings) ...[
           Container(
+            margin: const EdgeInsets.only(bottom: 8),
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
-              color: theme.colorScheme.primaryContainer.withValues(alpha: 0.35),
+              color: switch (warning.severity) {
+                ExportWarningSeverity.blocking =>
+                  theme.colorScheme.errorContainer.withValues(alpha: 0.45),
+                ExportWarningSeverity.warning =>
+                  theme.colorScheme.tertiaryContainer.withValues(alpha: 0.35),
+                ExportWarningSeverity.info =>
+                  theme.colorScheme.primaryContainer.withValues(alpha: 0.35),
+              },
               borderRadius: BorderRadius.circular(8),
               border: Border.all(
-                color: theme.colorScheme.primary.withValues(alpha: 0.35),
+                color: switch (warning.severity) {
+                  ExportWarningSeverity.blocking => theme.colorScheme.error,
+                  ExportWarningSeverity.warning => theme.colorScheme.tertiary,
+                  ExportWarningSeverity.info => theme.colorScheme.primary,
+                }.withValues(alpha: 0.35),
                 width: 1,
               ),
             ),
             child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Icon(
-                  Icons.gif_box_rounded,
-                  color: theme.colorScheme.primary,
+                  switch (warning.severity) {
+                    ExportWarningSeverity.blocking => Icons.block_rounded,
+                    ExportWarningSeverity.warning => Icons.warning_amber_rounded,
+                    ExportWarningSeverity.info => Icons.info_outline_rounded,
+                  },
+                  color: switch (warning.severity) {
+                    ExportWarningSeverity.blocking => theme.colorScheme.error,
+                    ExportWarningSeverity.warning => theme.colorScheme.tertiary,
+                    ExportWarningSeverity.info => theme.colorScheme.primary,
+                  },
                   size: 20,
                 ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    gifCount == 1
-                        ? '1 animated GIF sticker will be included in the export.'
-                        : '$gifCount animated GIF stickers will be included in the export.',
+                    warning.message,
                     style: theme.textTheme.bodySmall,
                   ),
                 ),
               ],
             ),
           ),
+        ],
         const SizedBox(height: AppConstants.compactPadding),
         Text('Resolution', style: theme.textTheme.titleSmall),
         const SizedBox(height: 8),
@@ -128,8 +150,8 @@ class _ExportSheetBodyState extends ConsumerState<_ExportSheetBody> {
         const SizedBox(height: AppConstants.defaultPadding),
         switch (exportState) {
           ExportUiIdle() => CustomButton(
-              label: 'Export MP4',
-              onPressed: _startExport,
+              label: exportBlocked ? 'Fix preview-only effects' : 'Export MP4',
+              onPressed: exportBlocked ? null : _startExport,
             ),
           ExportUiRunning(:final progress, :final stage) => Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,

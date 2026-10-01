@@ -26,12 +26,25 @@ import '../providers/editor_action_provider.dart';
 import '../providers/editor_playback_provider.dart';
 import '../providers/editor_provider.dart';
 import '../../projects/providers/projects_provider.dart';
+import '../utils/clip_continuity.dart';
 import '../utils/speed_curve.dart';
 import '../utils/text_fonts.dart';
 import '../utils/timeline_layout.dart';
 import 'editor_crop_panel.dart';
 import 'playhead_synced_gif.dart';
 import 'sticker_blend_layer.dart';
+
+/// What happened when the playhead reached the end of a clip.
+enum _AdvanceOutcome {
+  /// Still on this clip — either nothing follows, or the sequence is stopped.
+  none,
+
+  /// A different decoder took over; the caller must pause the old one.
+  handedOff,
+
+  /// The same decoder kept running across a plain cut. Do not pause it.
+  continued,
+}
 
 /// Plays [clip] inside the project canvas (controls live in [EditorPlaybackBar]).
 class EditorVideoPreview extends ConsumerStatefulWidget {
@@ -86,6 +99,14 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
 
   /// Clip id warmed in [_nextController] for seamless promote / soft dissolve.
   String? _nextBoundClipId;
+
+  /// Clip id already rewound to its in-point in [_nextController]. Seeks are
+  /// issued once per warmup: re-seeking every tick flushes the decoder and
+  /// the audio track, which starves the clip that is actually on screen.
+  String? _nextPrimedClipId;
+
+  /// Clip id we already asked [_nextController] to start playing.
+  String? _nextPlayingClipId;
 
   /// Soft hard-cut blend window when no export transition is set (ms).
   static const int _kSoftCutMs = 280;
@@ -378,10 +399,25 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
   Future<void> _initNextController(VideoClip? next) async {
     final gen = ++_nextControllerGen;
 
+    // A continuous cut is handled by the running decoder, so warming a second
+    // one only burns a codec instance and stalls the clip that is on screen.
+    if (next != null && clipsAreContinuous(current: widget.clip, next: next)) {
+      final old = _nextController;
+      _nextController = null;
+      _nextBoundClipId = null;
+      _nextPrimedClipId = null;
+      _nextPlayingClipId = null;
+      if (old != null) unawaited(old.dispose());
+      if (_isActiveNextControllerGen(gen) && mounted) setState(() {});
+      return;
+    }
+
     if (next == null) {
       final old = _nextController;
       _nextController = null;
       _nextBoundClipId = null;
+      _nextPrimedClipId = null;
+      _nextPlayingClipId = null;
       if (old != null) unawaited(old.dispose());
       if (_isActiveNextControllerGen(gen) && mounted) setState(() {});
       return;
@@ -400,6 +436,8 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
       final old = _nextController;
       _nextController = null;
       _nextBoundClipId = null;
+      _nextPrimedClipId = null;
+      _nextPlayingClipId = null;
       if (old != null) unawaited(old.dispose());
       return;
     }
@@ -433,6 +471,9 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
       final old = _nextController;
       _nextController = controller;
       _nextBoundClipId = next.id;
+      // Warmup already parked the decoder on the in-point.
+      _nextPrimedClipId = next.id;
+      _nextPlayingClipId = null;
       if (old != null) unawaited(old.dispose());
       if (mounted) setState(() {});
     } catch (_) {
@@ -452,6 +493,8 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
     if (identical(_nextController, incoming)) {
       _nextController = null;
       _nextBoundClipId = null;
+      _nextPrimedClipId = null;
+      _nextPlayingClipId = null;
     }
 
     var startMs = nextClip.playsReversedBake ? 0 : nextClip.trimStartMs;
@@ -518,24 +561,34 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
     if (mounted) setState(() {});
   }
 
-  bool _tryAdvanceToNextClip() {
-    if (_advancing) return true;
+  _AdvanceOutcome _tryAdvanceToNextClip() {
+    if (_advancing) return _AdvanceOutcome.handedOff;
     // Decoder must belong to the clip currently shown — critical after reverse.
     if (_boundClipId == null || _boundClipId != widget.clip.id) {
-      return false;
+      return _AdvanceOutcome.none;
     }
     if (!ref.read(editorPlaybackProvider.notifier).sequencePlaying) {
-      return false;
+      return _AdvanceOutcome.none;
     }
     final clips = widget.project.videoClips;
     final current = clips.indexWhere((c) => c.id == widget.clip.id);
     final next = nextVideoClipIndex(clips: clips, currentIndex: current);
     if (next == null) {
       ref.read(editorPlaybackProvider.notifier).markSequenceStopped();
-      return false;
+      return _AdvanceOutcome.none;
     }
     final nextClip = clips[next];
     final playback = ref.read(editorPlaybackProvider.notifier);
+
+    // A plain cut inside one media file: run straight through it. Tearing the
+    // decoder down and building another one per piece is what stalls playback
+    // after Cut on beat, where pieces can be a few hundred milliseconds long.
+    if (clipsAreContinuous(current: widget.clip, next: nextClip)) {
+      _adoptContinuousClip(nextClip);
+      ref.read(selectedClipIndexProvider(widget.project.id).notifier).state =
+          next;
+      return _AdvanceOutcome.continued;
+    }
     // After a dissolve window the next clip was already shown for [window] ms —
     // resume there so the handoff does not jump back to the in-point.
     if (widget.clip.hasExportTransition) {
@@ -587,7 +640,35 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
 
     ref.read(selectedClipIndexProvider(widget.project.id).notifier).state =
         next;
-    return true;
+    return _AdvanceOutcome.handedOff;
+  }
+
+  /// Moves the trim window onto [nextClip] without touching the decoder.
+  ///
+  /// Only valid when [clipsAreContinuous] holds, i.e. the player is already
+  /// decoding exactly the frames [nextClip] wants next.
+  void _adoptContinuousClip(VideoClip nextClip) {
+    final controller = _controller;
+    if (controller == null) return;
+
+    _boundClipId = nextClip.id;
+    _trimStartMs = nextClip.trimStartMs;
+    _trimEndMs = nextClip.effectiveTrimEndMs;
+    _advancing = false;
+    _initError = null;
+
+    final playback = ref.read(editorPlaybackProvider.notifier);
+    playback.setNextClipResumeSourceMs(null);
+    unawaited(
+      playback.bind(
+        controller: controller,
+        trimStartMs: _trimStartMs,
+        trimEndMs: _trimEndMs,
+        clipId: nextClip.id,
+        timelineStartMs: nextClip.timelineStartMs,
+        playbackSpeed: videoClipSpeedFactor(nextClip),
+      ),
+    );
   }
 
   void _applyTrimBounds(({int startMs, int endMs}) trim) {
@@ -598,7 +679,9 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
     if (_boundClipId != widget.clip.id) return;
     final pos = controller.value.position.inMilliseconds;
     if (pos >= _trimEndMs) {
-      if (_tryAdvanceToNextClip()) {
+      final outcome = _tryAdvanceToNextClip();
+      if (outcome == _AdvanceOutcome.continued) return;
+      if (outcome == _AdvanceOutcome.handedOff) {
         unawaited(controller.pause());
         return;
       }
@@ -635,7 +718,9 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
     final atClipEnd = endMs > 80 && positionMs >= endMs - 60;
 
     if (playing && atClipEnd) {
-      if (_tryAdvanceToNextClip()) {
+      final outcome = _tryAdvanceToNextClip();
+      if (outcome == _AdvanceOutcome.continued) return;
+      if (outcome == _AdvanceOutcome.handedOff) {
         unawaited(controller.pause());
         return;
       }
@@ -707,9 +792,8 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
     }
     final nextIn = next.playsReversedBake ? 0 : next.trimStartMs;
     if (positionMs < start) {
-      final atStart =
-          (incoming.value.position.inMilliseconds - nextIn).abs() < 40;
-      if (!atStart) {
+      if (_nextPrimedClipId != next.id) {
+        _nextPrimedClipId = next.id;
         unawaited(incoming.seekTo(Duration(milliseconds: nextIn)));
       }
       if (incoming.value.isPlaying) {
@@ -717,8 +801,12 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
       }
       return;
     }
-    if (!incoming.value.isPlaying) {
-      unawaited(incoming.seekTo(Duration(milliseconds: nextIn)));
+    if (_nextPlayingClipId != next.id) {
+      _nextPlayingClipId = next.id;
+      if (_nextPrimedClipId != next.id) {
+        _nextPrimedClipId = next.id;
+        unawaited(incoming.seekTo(Duration(milliseconds: nextIn)));
+      }
       unawaited(incoming.play());
     }
   }
@@ -1145,10 +1233,17 @@ class _LookPreviewState extends State<_LookPreview>
     return switch (id) {
       'shake' ||
       'vibrate' ||
+      'tremble' ||
+      'thrill' ||
+      'bounce' ||
       'flash' ||
       'noise' ||
       'grain' ||
       'zoom' ||
+      'slow_zoom' ||
+      'jump_zoom' ||
+      'zoom_out' ||
+      'beat_zoom' ||
       'rgb' ||
       'glitch' ||
       'distortion' ||
@@ -1157,7 +1252,12 @@ class _LookPreviewState extends State<_LookPreview>
       'light' ||
       'flare' ||
       'sparkle' ||
-      'confetti' =>
+      'confetti' ||
+      'fade_in' ||
+      'fade_out' ||
+      'fade_blink' ||
+      'motion_blur' ||
+      'radial_blur' =>
         true,
       _ => false,
     };
@@ -1250,9 +1350,26 @@ class _LookPreviewState extends State<_LookPreview>
     switch (effectId) {
       case 'blur':
       case 'glass':
+      case 'soft_blur':
+        final sigma = effectId == 'soft_blur' ? 1.4 : 2.4;
         return ImageFiltered(
-          imageFilter: ImageFilter.blur(sigmaX: 2.4, sigmaY: 2.4),
+          imageFilter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
           child: framed,
+        );
+      case 'motion_blur':
+        return ImageFiltered(
+          imageFilter: ImageFilter.blur(sigmaX: 3.2 + 2 * t, sigmaY: 0.4),
+          child: framed,
+        );
+      case 'radial_blur':
+        return ClipRect(
+          child: Transform.scale(
+            scale: 1.0 + 0.06 * t,
+            child: ImageFiltered(
+              imageFilter: ImageFilter.blur(sigmaX: 1.8, sigmaY: 1.8),
+              child: framed,
+            ),
+          ),
         );
       case 'glitch':
       case 'rgb':
@@ -1271,6 +1388,7 @@ class _LookPreviewState extends State<_LookPreview>
         );
       case 'sepia':
       case 'vhs':
+      case 'vintage':
         return ColorFiltered(
           colorFilter: const ColorFilter.matrix(<double>[
             0.39, 0.77, 0.19, 0, 0,
@@ -1280,14 +1398,37 @@ class _LookPreviewState extends State<_LookPreview>
           ]),
           child: framed,
         );
+      case 'cinema':
+        return ColorFiltered(
+          colorFilter: const ColorFilter.matrix(<double>[
+            1.05, 0, 0, 0, -8,
+            0, 1.0, 0, 0, -6,
+            0, 0, 1.15, 0, 4,
+            0, 0, 0, 1, 0,
+          ]),
+          child: framed,
+        );
       case 'shake':
       case 'vibrate':
-        final amp = effectId == 'vibrate' ? 2.5 : 5.0;
+      case 'tremble':
+      case 'thrill':
+        final amp = switch (effectId) {
+          'vibrate' => 2.5,
+          'tremble' => 3.5,
+          'thrill' => 7.0,
+          _ => 5.0,
+        };
+        final freq = effectId == 'thrill' ? 4.0 : 2.0;
         return Transform.translate(
           offset: Offset(
-            math.sin(t * math.pi * 2) * amp,
-            math.cos(t * math.pi * 2) * amp * 0.6,
+            math.sin(t * math.pi * freq) * amp,
+            math.cos(t * math.pi * freq) * amp * 0.6,
           ),
+          child: framed,
+        );
+      case 'bounce':
+        return Transform.translate(
+          offset: Offset(0, -math.sin(t * math.pi * 2).abs() * 8),
           child: framed,
         );
       case 'flash':
@@ -1328,12 +1469,48 @@ class _LookPreviewState extends State<_LookPreview>
           ],
         );
       case 'zoom':
-        final scale = 1.0 + 0.12 * t;
+      case 'slow_zoom':
+        final scale = effectId == 'slow_zoom'
+            ? 1.0 + 0.08 * t
+            : 1.0 + 0.12 * t;
         return ClipRect(
           child: Transform.scale(
             scale: scale,
             child: framed,
           ),
+        );
+      case 'jump_zoom':
+      case 'beat_zoom':
+        final pulse = (math.sin(t * math.pi * 4).abs());
+        return ClipRect(
+          child: Transform.scale(
+            scale: 1.0 + 0.18 * pulse,
+            child: framed,
+          ),
+        );
+      case 'zoom_out':
+        final scale = 1.18 - 0.12 * t;
+        return ClipRect(
+          child: Transform.scale(
+            scale: scale,
+            child: framed,
+          ),
+        );
+      case 'fade_in':
+        return Opacity(
+          opacity: (0.15 + 0.85 * t).clamp(0.0, 1.0),
+          child: framed,
+        );
+      case 'fade_out':
+        return Opacity(
+          opacity: (1.0 - 0.85 * t).clamp(0.0, 1.0),
+          child: framed,
+        );
+      case 'fade_blink':
+        final blink = (math.sin(t * math.pi * 6) + 1) / 2;
+        return Opacity(
+          opacity: 0.35 + 0.65 * blink,
+          child: framed,
         );
       case 'distortion':
       case 'warp':
@@ -1617,12 +1794,27 @@ class _TextOverlay extends ConsumerWidget {
                       EditorTool.text;
                 },
                 onUpdateLayer: (updatedLayer) {
-                  ref
-                      .read(editorActionProvider.notifier)
-                      .updateTextLayerComplete(
-                        projectId: project.id,
-                        layer: updatedLayer,
-                      );
+                  final live = ref.read(liveTextLayerProvider);
+                  if (live != null && live.id != updatedLayer.id) {
+                    unawaited(
+                      ref
+                          .read(editorActionProvider.notifier)
+                          .updateTextLayerComplete(
+                            projectId: project.id,
+                            layer: live,
+                          ),
+                    );
+                  }
+                  ref.read(liveTextLayerProvider.notifier).state =
+                      updatedLayer;
+                  unawaited(
+                    ref
+                        .read(editorActionProvider.notifier)
+                        .updateTextLayerComplete(
+                          projectId: project.id,
+                          layer: updatedLayer,
+                        ),
+                  );
                 },
                 playbackPositionMs: playbackPositionMs,
               ),
@@ -2609,7 +2801,8 @@ class _TransformableTextLayerState
                 behavior: HitTestBehavior.opaque,
                 onTap: widget.onTap,
                 onScaleStart: (details) {
-                  if (!widget.isSelected) return;
+                  // Select on drag start (same as stickers) so first gesture moves.
+                  widget.onTap();
                   setState(() {
                     _dragLayer = layer;
                     _initialPosition = Offset(layer.x, layer.y);
@@ -2619,10 +2812,10 @@ class _TransformableTextLayerState
                   });
                 },
                 onScaleUpdate: (details) {
-                  if (!widget.isSelected) return;
+                  if (_dragLayer == null) return;
                   final delta = details.focalPoint - _startDragPosition;
                   setState(() {
-                    _dragLayer = widget.layer.copyWith(
+                    _dragLayer = _dragLayer!.copyWith(
                       x: (_initialPosition.dx + delta.dx / halfW)
                           .clamp(-1.0, 1.0),
                       y: (_initialPosition.dy + delta.dy / halfH)

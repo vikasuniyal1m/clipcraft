@@ -19,6 +19,38 @@ void main() {
       expect(peaks.any((p) => p > 0.5), isTrue);
     });
 
+    test('isUsable is true for peaks with a known duration', () {
+      final peaks = WaveformPeaks(
+        peaks: Float32List.fromList([0.1, 0.9]),
+        durationMs: 2000,
+        samplesPerSecond: 1,
+      );
+      expect(peaks.isUsable, isTrue);
+    });
+
+    test('isUsable is false when the source reported no duration', () {
+      // What the native generator hands back for a container whose track
+      // format carries no duration key.
+      final peaks = WaveformPeaks(
+        peaks: Float32List.fromList([0.1, 0.9]),
+        durationMs: 0,
+        samplesPerSecond: 1,
+      );
+      expect(peaks.isUsable, isFalse);
+    });
+
+    test('isUsable is false without samples or a sample rate', () {
+      expect(WaveformPeaks.empty.isUsable, isFalse);
+      expect(
+        WaveformPeaks(
+          peaks: Float32List.fromList([0.1]),
+          durationMs: 1000,
+          samplesPerSecond: 0,
+        ).isUsable,
+        isFalse,
+      );
+    });
+
     test('sliceWaveformPeaks respects trim window', () {
       final source = WaveformPeaks(
         peaks: Float32List.fromList([0.1, 0.2, 0.9, 0.8, 0.1]),

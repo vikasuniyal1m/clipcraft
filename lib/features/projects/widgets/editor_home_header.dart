@@ -31,18 +31,6 @@ class EditorHomeHeader extends StatelessWidget {
             ),
           ),
           IconButton(
-            tooltip: 'Pro',
-            onPressed: () {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Pro features coming soon')),
-              );
-            },
-            icon: Icon(
-              Icons.workspace_premium,
-              color: home.proIconColor,
-            ),
-          ),
-          IconButton(
             tooltip: 'Settings',
             onPressed: () => context.push(AppRoutes.settings),
             icon: Icon(Icons.settings, color: home.brandTextColor),

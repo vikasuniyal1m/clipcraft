@@ -20,18 +20,36 @@ Widget _sheetScaffold({
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-            child: Text(
-              title,
-              style: TextStyle(
-                color: home.brandTextColor,
-                fontSize: 16,
-                fontWeight: FontWeight.w700,
-              ),
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+            child: Column(
+              children: [
+                Container(
+                  width: 36,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: home.actionLabelColor.withValues(alpha: 0.35),
+                    borderRadius: BorderRadius.circular(99),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    title,
+                    style: TextStyle(
+                      color: home.brandTextColor,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
+          const SizedBox(height: 8),
           Expanded(
             child: ListView.builder(
+              padding: const EdgeInsets.only(bottom: 12),
               itemCount: itemCount,
               itemBuilder: itemBuilder,
             ),
@@ -47,6 +65,7 @@ Future<String?> showEditorTextFontsSheet(BuildContext context) {
   final home = context.editorHomeTheme;
   return showModalBottomSheet<String>(
     context: context,
+    isScrollControlled: true,
     backgroundColor: home.createCardColor,
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
@@ -84,6 +103,7 @@ Future<TextStyleSnapshot?> showEditorRecentStylesSheet(
   final home = context.editorHomeTheme;
   return showModalBottomSheet<TextStyleSnapshot>(
     context: context,
+    isScrollControlled: true,
     backgroundColor: home.createCardColor,
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
@@ -139,6 +159,7 @@ Future<TextStyleSnapshot?> showEditorTextTemplatesSheet(BuildContext context) {
   final home = context.editorHomeTheme;
   return showModalBottomSheet<TextStyleSnapshot>(
     context: context,
+    isScrollControlled: true,
     backgroundColor: home.createCardColor,
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(16)),

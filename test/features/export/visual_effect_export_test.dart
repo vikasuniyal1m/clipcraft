@@ -152,12 +152,34 @@ void main() {
       );
       expect(data.blur, isNull);
     });
-    test('panel defaults to Effects category', () {
-      expect(visualEffectCategories.first, 'Effects');
-      expect(
-        visualEffectCatalog.where((e) => e.category == 'Effects').length,
-        greaterThanOrEqualTo(10),
-      );
+    test('panel opens on the first category tab', () {
+      // EditorEffectsPanel seeds its selected tab from the first category, so
+      // this is what the user sees before touching anything.
+      expect(visualEffectCategories.first, 'Basic');
+    });
+
+    test('every category tab has effects behind it', () {
+      for (final category in visualEffectCategories) {
+        expect(
+          visualEffectCatalog.where((e) => e.category == category),
+          isNotEmpty,
+          reason: 'empty tab: $category',
+        );
+      }
+    });
+
+    test('no effect hides in a category with no tab', () {
+      final tabs = visualEffectCategories.toSet();
+      for (final effect in visualEffectCatalog) {
+        expect(
+          tabs.contains(effect.category),
+          isTrue,
+          reason: '${effect.id} is in "${effect.category}", which has no tab',
+        );
+      }
+    });
+
+    test('catalog keeps the effects the exporter maps', () {
       final ids = visualEffectCatalog.map((e) => e.id).toSet();
       for (final id in [
         'flash',
@@ -172,6 +194,11 @@ void main() {
       ]) {
         expect(ids.contains(id), isTrue, reason: 'missing $id');
       }
+    });
+
+    test('effect ids are unique', () {
+      final ids = visualEffectCatalog.map((e) => e.id).toList();
+      expect(ids.length, ids.toSet().length);
     });
   });
 }

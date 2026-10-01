@@ -16,39 +16,72 @@ class WaveformRepository {
   WaveformRepository();
 
   final Map<String, WaveformPeaks> _cache = {};
+  final Map<String, Future<WaveformPeaks>> _inFlight = {};
+
+  /// Gives up on the native generator after this and falls back to FFmpeg.
+  ///
+  /// The Android generator runs on its own thread and can die there without
+  /// ever answering — it throws while reading the track format, before any
+  /// decoding starts. So a failure shows up as silence on the channel, and the
+  /// only way to notice is to stop waiting. Kept short because a working
+  /// generator answers quickly; a stalled one blocks the whole waveform UI.
+  static const _pveTimeout = Duration(seconds: 8);
+
+  /// Upper bound on the FFmpeg fallback decode.
+  static const _ffmpegTimeout = Duration(seconds: 45);
 
   /// Returns cached or freshly generated peaks for [sourcePath].
-  Future<WaveformPeaks> loadPeaks(String sourcePath) async {
+  ///
+  /// Concurrent calls for the same path share one decode.
+  Future<WaveformPeaks> loadPeaks(String sourcePath) {
     final path = sourcePath.trim();
     if (path.isEmpty) {
-      return WaveformPeaks.empty;
+      return Future.value(WaveformPeaks.empty);
     }
 
     final cached = _cache[path];
-    if (cached != null) return cached;
+    if (cached != null) return Future.value(cached);
 
-    WaveformPeaks result;
-    try {
-      if (_pveWaveformSupported) {
-        result = await _loadWithPve(path);
-      } else {
-        result = await _loadWithFfmpeg(path);
-      }
-    } catch (_) {
-      try {
-        result = await _loadWithFfmpeg(path);
-      } catch (_) {
-        result = WaveformPeaks.empty;
-      }
-    }
-
-    if (result.peaks.isNotEmpty) {
-      _cache[path] = result;
-    }
-    return result;
+    return _inFlight.putIfAbsent(
+      path,
+      () => _generate(path).whenComplete(() => _inFlight.remove(path)),
+    );
   }
 
-  void clearCache() => _cache.clear();
+  Future<WaveformPeaks> _generate(String path) async {
+    if (_pveWaveformSupported) {
+      final native = await _tryPve(path);
+      if (native != null) {
+        _cache[path] = native;
+        return native;
+      }
+    }
+
+    // Only successes are cached, so a source that fails once can be retried.
+    try {
+      final result = await _loadWithFfmpeg(path).timeout(_ffmpegTimeout);
+      if (result.isUsable) _cache[path] = result;
+      return result;
+    } catch (_) {
+      return WaveformPeaks.empty;
+    }
+  }
+
+  /// Native peaks, or null when the generator failed, stalled, or returned
+  /// something unusable — all of which mean we should try FFmpeg instead.
+  Future<WaveformPeaks?> _tryPve(String path) async {
+    try {
+      final result = await _loadWithPve(path).timeout(_pveTimeout);
+      return result.isUsable ? result : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void clearCache() {
+    _cache.clear();
+    _inFlight.clear();
+  }
 
   bool get _pveWaveformSupported =>
       Platform.isAndroid || Platform.isIOS || Platform.isMacOS;

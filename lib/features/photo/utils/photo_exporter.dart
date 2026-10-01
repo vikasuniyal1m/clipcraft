@@ -1,0 +1,135 @@
+// Composites a [PhotoProject] (base image + filter + text/sticker layers)
+// into a single PNG using dart:ui, reusing the same overlay rasterizers the
+// video exporter uses for text/sticker PNGs.
+
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
+import 'package:path_provider/path_provider.dart';
+
+import '../../export/utils/text_layer_rasterizer.dart';
+import '../../projects/models/filter_catalog.dart';
+import '../models/photo_project.dart';
+
+/// Renders [project] to a PNG file and returns its path.
+Future<String> exportPhotoProject(PhotoProject project) async {
+  final sourceBytes = await File(project.imagePath).readAsBytes();
+  final sourceCodec = await ui.instantiateImageCodec(sourceBytes);
+  final sourceFrame = await sourceCodec.getNextFrame();
+  final sourceImage = sourceFrame.image;
+
+  final width = sourceImage.width;
+  final height = sourceImage.height;
+
+  final recorder = ui.PictureRecorder();
+  final canvas = ui.Canvas(
+    recorder,
+    ui.Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble()),
+  );
+
+  final look = project.filter.toPreviewLook(
+    filterPresetName: FilterCatalog.presetNameForId(project.filter.filterId),
+  );
+  final paint = ui.Paint()
+    ..colorFilter = ui.ColorFilter.matrix(look.colorMatrix());
+  canvas.drawImageRect(
+    sourceImage,
+    ui.Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble()),
+    ui.Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble()),
+    paint,
+  );
+  sourceImage.dispose();
+
+  for (final sticker in project.stickerLayers) {
+    final overlay = sticker.isEmoji
+        ? await rasterizeEmojiSticker(
+            layer: sticker,
+            outputWidth: width,
+            outputHeight: height,
+          )
+        : await rasterizeImageSticker(
+            layer: sticker,
+            outputWidth: width,
+            outputHeight: height,
+          );
+    if (overlay == null) continue;
+    await _drawOverlay(
+      canvas: canvas,
+      overlay: overlay,
+      x: sticker.x,
+      y: sticker.y,
+      rotationDegrees: sticker.rotation,
+      canvasWidth: width,
+      canvasHeight: height,
+    );
+  }
+
+  for (final text in project.textLayers) {
+    final overlay = await rasterizeTextLayer(
+      layer: text,
+      outputWidth: width,
+      outputHeight: height,
+      canvasWidth: width,
+      canvasHeight: height,
+    );
+    if (overlay == null) continue;
+    await _drawOverlay(
+      canvas: canvas,
+      overlay: overlay,
+      x: text.x,
+      y: text.y,
+      rotationDegrees: text.rotation,
+      canvasWidth: width,
+      canvasHeight: height,
+    );
+  }
+
+  final picture = recorder.endRecording();
+  final finalImage = await picture.toImage(width, height);
+  final byteData =
+      await finalImage.toByteData(format: ui.ImageByteFormat.png);
+  finalImage.dispose();
+  picture.dispose();
+
+  if (byteData == null) {
+    throw StateError('Failed to encode exported photo to PNG.');
+  }
+
+  final dir = await getTemporaryDirectory();
+  final outPath =
+      '${dir.path}/clipkit_photo_${DateTime.now().millisecondsSinceEpoch}.png';
+  final file = File(outPath);
+  await file.writeAsBytes(byteData.buffer.asUint8List());
+  return outPath;
+}
+
+/// Draws a rasterized overlay centered at normalized ([x],[y]) in -1..1
+/// space (matches [TextLayer]/[StickerLayer] position convention used by
+/// the video export pipeline).
+Future<void> _drawOverlay({
+  required ui.Canvas canvas,
+  required RasterizedOverlay overlay,
+  required double x,
+  required double y,
+  required int rotationDegrees,
+  required int canvasWidth,
+  required int canvasHeight,
+}) async {
+  final codec = await ui.instantiateImageCodec(overlay.pngBytes);
+  final frame = await codec.getNextFrame();
+  final image = frame.image;
+
+  final centerX = (x + 1) / 2 * canvasWidth;
+  final centerY = (y + 1) / 2 * canvasHeight;
+
+  canvas.save();
+  canvas.translate(centerX, centerY);
+  if (rotationDegrees != 0) {
+    canvas.rotate(rotationDegrees * math.pi / 180);
+  }
+  canvas.translate(-image.width / 2, -image.height / 2);
+  canvas.drawImage(image, ui.Offset.zero, ui.Paint());
+  canvas.restore();
+  image.dispose();
+}

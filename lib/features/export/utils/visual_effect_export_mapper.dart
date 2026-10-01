@@ -9,12 +9,24 @@ const kPreviewBlurGlassSigma = 2.4;
 const kPreviewOnlyVisualEffects = <String>{
   'shake',
   'vibrate',
+  'tremble',
+  'thrill',
+  'bounce',
   'scan',
   'mirror',
   'polaroid',
   'sparkle',
   'net',
   'confetti',
+  'fade_in',
+  'fade_out',
+  'fade_blink',
+  'slow_zoom',
+  'jump_zoom',
+  'zoom_out',
+  'beat_zoom',
+  'motion_blur',
+  'radial_blur',
 };
 
 /// Whether [effectId] is preview-only (motion / overlay FX without export path).
@@ -32,7 +44,7 @@ bool previewLookHasExportBlur(PreviewLook look) =>
 /// Preview blur sigma for [look], or null when no blur effect is active.
 double? mapPreviewLookBlurSigma(PreviewLook look) {
   return switch (look.visualEffect) {
-    'blur' || 'glass' => kPreviewBlurGlassSigma,
+    'blur' || 'glass' || 'soft_blur' => kPreviewBlurGlassSigma,
     _ => null,
   };
 }
@@ -50,25 +62,29 @@ String? ffmpegVisualEffectFilterSuffix(PreviewLook look) {
   if (id == null || id.isEmpty || id == 'none') return null;
 
   return switch (id) {
-    'blur' || 'glass' =>
+    'blur' || 'glass' || 'soft_blur' =>
       'gblur=sigma=${kPreviewBlurGlassSigma.toStringAsFixed(2)}',
     'noise' || 'grain' => 'noise=alls=18:allf=t+u',
     'flash' => 'eq=brightness=0.18:saturation=1.05:contrast=1.05',
     'light' || 'flare' => 'eq=brightness=0.1:gamma=1.08:saturation=1.12',
     'rgb' || 'glitch' =>
       'colorchannelmixer=rr=1.15:rg=0.05:rb=0.1:gr=0.05:gg=1:gb=0.05:br=0.1:bg=0.05:bb=1.2',
-    'zoom' => 'scale=iw*1.12:ih*1.12,crop=iw/1.12:ih/1.12',
+    'zoom' || 'slow_zoom' => 'scale=iw*1.12:ih*1.12,crop=iw/1.12:ih/1.12',
+    'zoom_out' => 'scale=iw*0.92:ih*0.92,pad=iw:ih:(ow-iw)/2:(oh-ih)/2:black',
     'distortion' || 'warp' => 'lenscorrection=k1=-0.18:k2=-0.04',
     'vivid' || 'pop' => 'eq=saturation=1.35:contrast=1.1',
-    'sepia' || 'vhs' =>
+    'sepia' || 'vhs' || 'vintage' =>
       'colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131',
+    'cinema' => 'eq=contrast=1.12:saturation=0.92:brightness=-0.04',
     _ => null,
   };
 }
 
 /// Deprecated alias — prefer [ffmpegVisualEffectFilterSuffix].
 String? ffmpegBlurFilterSuffix(PreviewLook look) {
-  if (look.visualEffect == 'blur' || look.visualEffect == 'glass') {
+  if (look.visualEffect == 'blur' ||
+      look.visualEffect == 'glass' ||
+      look.visualEffect == 'soft_blur') {
     return ffmpegVisualEffectFilterSuffix(look);
   }
   return null;

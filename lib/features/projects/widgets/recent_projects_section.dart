@@ -1,5 +1,7 @@
 // Recent projects horizontal strip on the editor home screen.
 
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
@@ -74,6 +76,12 @@ class _RecentProjectCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final home = context.editorHomeTheme;
     final textTheme = Theme.of(context).textTheme;
+    final thumb = project.videoClips.isNotEmpty
+        ? project.videoClips.first.thumbnailPath
+        : null;
+    final thumbFile =
+        thumb != null && thumb.isNotEmpty ? File(thumb) : null;
+    final hasThumb = thumbFile != null && thumbFile.existsSync();
     final clipCount = project.videoClips.length;
 
     return SizedBox(
@@ -88,16 +96,13 @@ class _RecentProjectCard extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Expanded(
-                child: Container(
-                  color: home.pageBackground.withValues(alpha: 0.35),
-                  child: Center(
-                    child: Icon(
-                      Icons.movie_creation_outlined,
-                      size: 36,
-                      color: home.actionVideoColor,
-                    ),
-                  ),
-                ),
+                child: hasThumb
+                    ? Image.file(
+                        thumbFile,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, _, _) => _placeholderIcon(home),
+                      )
+                    : _placeholderIcon(home),
               ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(
@@ -165,6 +170,19 @@ class _RecentProjectCard extends StatelessWidget {
       ),
     );
   }
+}
+
+Widget _placeholderIcon(EditorHomeTheme home) {
+  return ColoredBox(
+    color: home.pageBackground.withValues(alpha: 0.35),
+    child: Center(
+      child: Icon(
+        Icons.movie_creation_outlined,
+        size: 36,
+        color: home.actionVideoColor,
+      ),
+    ),
+  );
 }
 
 enum _ProjectMenuAction { rename, delete }

@@ -1,10 +1,10 @@
-// Compact editor chrome — back, title, undo/redo (visual only), export.
+// Compact editor chrome — back, title, undo/redo, export.
 
 import 'package:flutter/material.dart';
 
 import '../../../core/theme/editor_home_theme.dart';
 
-/// Top bar for [EditorScreen]. Undo/redo stay disabled until history exists.
+/// Top bar for [EditorScreen].
 class EditorTopBar extends StatelessWidget {
   /// Creates the editor top bar.
   const EditorTopBar({
@@ -13,6 +13,12 @@ class EditorTopBar extends StatelessWidget {
     required this.canExport,
     required this.onBack,
     required this.onExport,
+    this.canUndo = false,
+    this.canRedo = false,
+    this.onUndo,
+    this.onRedo,
+    this.immersivePreview = false,
+    this.onToggleImmersivePreview,
   });
 
   /// Visible project title (ellipsized).
@@ -26,6 +32,13 @@ class EditorTopBar extends StatelessWidget {
 
   /// Opens the existing export sheet.
   final VoidCallback onExport;
+
+  final bool canUndo;
+  final bool canRedo;
+  final VoidCallback? onUndo;
+  final VoidCallback? onRedo;
+  final bool immersivePreview;
+  final VoidCallback? onToggleImmersivePreview;
 
   static const double _barHeight = 48;
   static const double _iconExtent = 40;
@@ -74,15 +87,26 @@ class EditorTopBar extends StatelessWidget {
               _barIcon(
                 tooltip: 'Undo',
                 icon: Icons.undo_rounded,
-                color: disabled,
-                onPressed: null,
+                color: canUndo ? _onBar : disabled,
+                onPressed: canUndo ? onUndo : null,
               ),
               _barIcon(
                 tooltip: 'Redo',
                 icon: Icons.redo_rounded,
-                color: disabled,
-                onPressed: null,
+                color: canRedo ? _onBar : disabled,
+                onPressed: canRedo ? onRedo : null,
               ),
+              if (onToggleImmersivePreview != null)
+                _barIcon(
+                  tooltip: immersivePreview
+                      ? 'Exit full preview'
+                      : 'Full preview',
+                  icon: immersivePreview
+                      ? Icons.fullscreen_exit_rounded
+                      : Icons.fullscreen_rounded,
+                  color: _onBar,
+                  onPressed: onToggleImmersivePreview,
+                ),
               TextButton(
                 onPressed: canExport ? onExport : null,
                 style: TextButton.styleFrom(

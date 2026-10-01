@@ -74,7 +74,7 @@ class _EditorFilterPanelState extends State<EditorFilterPanel>
       title: 'Filter',
       onConfirm: widget.onConfirm,
       onBack: widget.onBack,
-      height: 360,
+      height: null,
       child: Column(
         children: [
           TabBar(
@@ -101,8 +101,7 @@ class _EditorFilterPanelState extends State<EditorFilterPanel>
   Widget _filterTab(EditorHomeTheme home) {
     return Column(
       children: [
-        SizedBox(
-          height: 100,
+        Expanded(
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.fromLTRB(10, 8, 10, 4),
@@ -120,6 +119,7 @@ class _EditorFilterPanelState extends State<EditorFilterPanel>
                   child: SizedBox(
                     width: 58,
                     child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         Container(
                           width: 44,
@@ -184,7 +184,7 @@ class _EditorFilterPanelState extends State<EditorFilterPanel>
           ),
         ),
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
           child: Row(
             children: [
               const Text(

@@ -1,4 +1,4 @@
-// Text transform panel — Position, Scale, Rotation, Opacity controls.
+// Text transform panel — compact position / scale / rotation controls.
 
 import 'package:flutter/material.dart';
 
@@ -32,247 +32,134 @@ class EditorTextTransformPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final home = context.editorHomeTheme;
+    final sliderTheme = SliderTheme.of(context).copyWith(
+      activeTrackColor: home.actionVideoColor,
+      inactiveTrackColor: home.actionVideoColor.withValues(alpha: 0.22),
+      thumbColor: home.actionVideoColor,
+      trackHeight: 2.5,
+    );
 
     return EditorToolPanelShell(
       title: 'Transform',
       onBack: onBack,
       onConfirm: onConfirm,
-      height: 320,
+      height: 176,
       child: SingleChildScrollView(
+        physics: const ClampingScrollPhysics(),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _buildSectionHeader('POSITION'),
-              _buildPositionXRow(home, context),
-              const SizedBox(height: 8),
-              _buildPositionYRow(home, context),
-              const SizedBox(height: 16),
-              
-              _buildSectionHeader('SCALE'),
-              _buildScaleRow(home, context),
-              const SizedBox(height: 16),
-              
-              _buildSectionHeader('ROTATION'),
-              _buildRotationRow(home, context),
-              const SizedBox(height: 16),
-              
-              _buildSectionHeader('OPACITY'),
-              _buildOpacityRow(home, context),
-              const SizedBox(height: 8),
-              _buildSnapToCenterButton(home),
-            ],
-          ),
+          children: [
+            _sliderRow(
+              label: 'X',
+              valueLabel: layer.x.toStringAsFixed(2),
+              child: SliderTheme(
+                data: sliderTheme,
+                child: Slider(
+                  value: layer.x,
+                  min: -1,
+                  max: 1,
+                  divisions: 200,
+                  onChanged: onX,
+                ),
+              ),
+            ),
+            _sliderRow(
+              label: 'Y',
+              valueLabel: layer.y.toStringAsFixed(2),
+              child: SliderTheme(
+                data: sliderTheme,
+                child: Slider(
+                  value: layer.y,
+                  min: -1,
+                  max: 1,
+                  divisions: 200,
+                  onChanged: onY,
+                ),
+              ),
+            ),
+            _sliderRow(
+              label: 'Size',
+              valueLabel: '${layer.scale.toStringAsFixed(1)}x',
+              child: SliderTheme(
+                data: sliderTheme,
+                child: Slider(
+                  value: layer.scale,
+                  min: 0.1,
+                  max: 5,
+                  divisions: 49,
+                  onChanged: onScale,
+                ),
+              ),
+            ),
+            Row(
+              children: [
+                Expanded(
+                  child: _sliderRow(
+                    label: 'Rot',
+                    valueLabel: '${layer.rotation}°',
+                    child: SliderTheme(
+                      data: sliderTheme,
+                      child: Slider(
+                        value: layer.rotation.toDouble(),
+                        min: -180,
+                        max: 180,
+                        divisions: 360,
+                        onChanged: (v) => onRotation(v.round()),
+                      ),
+                    ),
+                  ),
+                ),
+                TextButton(
+                  onPressed: () {
+                    onX(0);
+                    onY(0);
+                  },
+                  child: Text(
+                    'Center',
+                    style: TextStyle(
+                      color: home.linkTextColor,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
         ),
       ),
     );
   }
 
-  Widget _buildSectionHeader(String title) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Text(
-        title,
-        style: const TextStyle(
-          fontSize: 11,
-          fontWeight: FontWeight.w600,
-          color: Colors.grey,
-        ),
-      ),
-    );
-  }
-
-  Widget _buildPositionXRow(EditorHomeTheme home, BuildContext context) {
+  Widget _sliderRow({
+    required String label,
+    required String valueLabel,
+    required Widget child,
+  }) {
     return Row(
       children: [
-        Text(
-          'X: ${layer.x.toStringAsFixed(2)}',
-          style: TextStyle(
-            color: home.brandTextColor,
-            fontWeight: FontWeight.w600,
-            fontSize: 14,
-          ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: SliderTheme(
-            data: SliderTheme.of(context).copyWith(
-              activeTrackColor: home.actionVideoColor,
-              inactiveTrackColor: home.actionVideoColor.withValues(alpha: 0.22),
-              thumbColor: home.actionVideoColor,
-              trackHeight: 3,
-            ),
-            child: Slider(
-              value: layer.x,
-              min: -1.0,
-              max: 1.0,
-              divisions: 200,
-              onChanged: onX,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildPositionYRow(EditorHomeTheme home, BuildContext context) {
-    return Row(
-      children: [
-        Text(
-          'Y: ${layer.y.toStringAsFixed(2)}',
-          style: TextStyle(
-            color: home.brandTextColor,
-            fontWeight: FontWeight.w600,
-            fontSize: 14,
-          ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: SliderTheme(
-            data: SliderTheme.of(context).copyWith(
-              activeTrackColor: home.actionVideoColor,
-              inactiveTrackColor: home.actionVideoColor.withValues(alpha: 0.22),
-              thumbColor: home.actionVideoColor,
-              trackHeight: 3,
-            ),
-            child: Slider(
-              value: layer.y,
-              min: -1.0,
-              max: 1.0,
-              divisions: 200,
-              onChanged: onY,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildScaleRow(EditorHomeTheme home, BuildContext context) {
-    return Row(
-      children: [
-        Text(
-          '${layer.scale.toStringAsFixed(1)}x',
-          style: TextStyle(
-            color: home.brandTextColor,
-            fontWeight: FontWeight.w600,
-            fontSize: 14,
-          ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: SliderTheme(
-            data: SliderTheme.of(context).copyWith(
-              activeTrackColor: home.actionVideoColor,
-              inactiveTrackColor: home.actionVideoColor.withValues(alpha: 0.22),
-              thumbColor: home.actionVideoColor,
-              trackHeight: 3,
-            ),
-            child: Slider(
-              value: layer.scale,
-              min: 0.1,
-              max: 5.0,
-              divisions: 49,
-              onChanged: onScale,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildRotationRow(EditorHomeTheme home, BuildContext context) {
-    return Row(
-      children: [
-        Text(
-          '${layer.rotation}°',
-          style: TextStyle(
-            color: home.brandTextColor,
-            fontWeight: FontWeight.w600,
-            fontSize: 14,
-          ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: SliderTheme(
-            data: SliderTheme.of(context).copyWith(
-              activeTrackColor: home.actionVideoColor,
-              inactiveTrackColor: home.actionVideoColor.withValues(alpha: 0.22),
-              thumbColor: home.actionVideoColor,
-              trackHeight: 3,
-            ),
-            child: Slider(
-              value: layer.rotation.toDouble(),
-              min: -180,
-              max: 180,
-              divisions: 360,
-              onChanged: (value) => onRotation(value.round()),
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildOpacityRow(EditorHomeTheme home, BuildContext context) {
-    return Row(
-      children: [
-        Text(
-          '${(layer.opacity * 100).round()}%',
-          style: TextStyle(
-            color: home.brandTextColor,
-            fontWeight: FontWeight.w600,
-            fontSize: 14,
-          ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: SliderTheme(
-            data: SliderTheme.of(context).copyWith(
-              activeTrackColor: home.actionVideoColor,
-              inactiveTrackColor: home.actionVideoColor.withValues(alpha: 0.22),
-              thumbColor: home.actionVideoColor,
-              trackHeight: 3,
-            ),
-            child: Slider(
-              value: layer.opacity,
-              min: 0.0,
-              max: 1.0,
-              divisions: 100,
-              onChanged: onOpacity,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildSnapToCenterButton(EditorHomeTheme home) {
-    return GestureDetector(
-      onTap: () {
-        onX(0.0);
-        onY(0.0);
-      },
-      child: Container(
-        width: double.infinity,
-        padding: const EdgeInsets.symmetric(vertical: 12),
-        decoration: BoxDecoration(
-          color: home.actionVideoColor.withValues(alpha: 0.1),
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: home.actionVideoColor, width: 1),
-        ),
-        child: Center(
+        SizedBox(
+          width: 34,
           child: Text(
-            'Snap to Center',
-            style: TextStyle(
-              color: home.actionVideoColor,
+            label,
+            style: const TextStyle(
+              fontSize: 11,
               fontWeight: FontWeight.w600,
-              fontSize: 14,
+              color: Colors.grey,
             ),
           ),
         ),
-      ),
+        SizedBox(
+          width: 36,
+          child: Text(
+            valueLabel,
+            style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w600),
+          ),
+        ),
+        Expanded(child: child),
+      ],
     );
   }
 }

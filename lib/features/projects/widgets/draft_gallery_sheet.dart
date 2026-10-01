@@ -8,13 +8,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/theme/editor_home_theme.dart';
 import '../../../core/widgets/custom_dialog.dart';
-import '../../../core/widgets/custom_text_field.dart';
 import '../../../core/widgets/empty_state_widget.dart';
 import '../../../core/widgets/loading_indicator.dart';
 import '../models/editor_project.dart';
 import '../providers/project_action_provider.dart';
 import '../providers/projects_provider.dart';
 import 'draft_menu.dart';
+import 'rename_draft_dialog.dart';
 
 /// Full draft gallery opened from the Video entry sheet.
 class DraftGallerySheet extends ConsumerWidget {
@@ -135,32 +135,10 @@ class _DraftTileState extends ConsumerState<_DraftTile> {
   }
 
   Future<void> _rename() async {
-    final controller = TextEditingController(text: widget.project.name);
-    final newName = await showDialog<String>(
+    final newName = await showRenameDraftDialog(
       context: context,
-      builder: (dialogContext) {
-        return AlertDialog(
-          title: const Text('Rename draft'),
-          content: CustomTextField(
-            label: 'Name',
-            controller: controller,
-            textInputAction: TextInputAction.done,
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('Cancel'),
-            ),
-            TextButton(
-              onPressed: () =>
-                  Navigator.of(dialogContext).pop(controller.text.trim()),
-              child: const Text('Save'),
-            ),
-          ],
-        );
-      },
+      initialName: widget.project.name,
     );
-    controller.dispose();
     if (newName == null || newName.isEmpty || !mounted) return;
     await ref.read(projectActionProvider.notifier).renameProject(
           id: widget.project.id,

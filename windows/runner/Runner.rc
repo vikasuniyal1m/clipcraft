@@ -89,13 +89,13 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "com.example" "\0"
-            VALUE "FileDescription", "flutter_starter_kit" "\0"
+            VALUE "CompanyName", "com.clipkit" "\0"
+            VALUE "FileDescription", "ClipKit Editor" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "flutter_starter_kit" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 com.example. All rights reserved." "\0"
-            VALUE "OriginalFilename", "flutter_starter_kit.exe" "\0"
-            VALUE "ProductName", "flutter_starter_kit" "\0"
+            VALUE "InternalName", "clipkit_editor" "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 com.clipkit. All rights reserved." "\0"
+            VALUE "OriginalFilename", "clipkit_editor.exe" "\0"
+            VALUE "ProductName", "ClipKit Editor" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

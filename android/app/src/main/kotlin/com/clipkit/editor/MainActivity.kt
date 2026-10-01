@@ -1,4 +1,4 @@
-package com.example.flutter_starter_kit
+package com.clipkit.editor
 
 import io.flutter.embedding.android.FlutterActivity
 

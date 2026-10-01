@@ -14,6 +14,7 @@ enum EditorAudioClipAction {
   fade,
   speed,
   tone,
+  beat,
   replace,
   duplicate,
   delete,
@@ -76,6 +77,12 @@ class EditorAudioClipPanel extends StatelessWidget {
         label: 'Tone',
         icon: Icons.graphic_eq_rounded,
         color: home.actionCollageColor,
+      ),
+      (
+        id: EditorAudioClipAction.beat,
+        label: 'Beat',
+        icon: Icons.graphic_eq,
+        color: home.linkTextColor,
       ),
       (
         id: EditorAudioClipAction.replace,

@@ -125,6 +125,26 @@ String formatPreciseDurationMs(int ms) {
 /// Horizontal pixels for one second on the editor timeline.
 const double kTimelinePixelsPerSecond = 56;
 
+/// Height of the playhead / total-duration label under the timeline lanes.
+const double kTimeLabelBarHeight = 18;
+
+/// Height the timeline lanes may occupy inside a dock of [maxHeight].
+///
+/// [laneHeight] is what the lanes want. A tall tool panel can leave less than
+/// that, so whatever remains after the time label is a hard ceiling — shrinking
+/// the lanes is better than overflowing the dock. Pass an infinite [maxHeight]
+/// when the dock is unconstrained.
+double timelineTracksHeight({
+  required double laneHeight,
+  required double maxHeight,
+  double timeLabelHeight = kTimeLabelBarHeight,
+}) {
+  if (!maxHeight.isFinite) return laneHeight;
+  final available = maxHeight - timeLabelHeight;
+  if (available <= 0) return 0;
+  return laneHeight < available ? laneHeight : available;
+}
+
 /// Converts a timeline duration to a track width.
 ///
 /// Linear mapping (no min-width clamp) so clip widths always sum to the

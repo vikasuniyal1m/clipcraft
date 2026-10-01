@@ -23,6 +23,7 @@ import '../../editor/utils/reverse_clip_bake.dart';
 import '../../editor/utils/speed_curve.dart';
 import '../models/export_settings.dart';
 import '../utils/audio_fx.dart';
+import '../utils/chroma_key_export.dart';
 import '../utils/clip_crop_export_mapper.dart';
 import '../utils/clip_speed_export.dart';
 import '../utils/ffmpeg_color_matrix_export.dart';
@@ -266,6 +267,9 @@ class FfmpegExportRepository implements IExportRepository {
       height: outputHeight,
       look: look,
     );
+    // Key before scale/pad so the padded background is not keyed along with
+    // the frame, and prepend crop after so the key sees the cropped frame.
+    textFilter = prependClipChromaKeyFilter(textFilter, clip.chromaKey);
     textFilter = prependClipCropToVideoFilter(
       textFilter,
       clipCropExportSpec(clip),
@@ -876,15 +880,23 @@ class FfmpegExportRepository implements IExportRepository {
         '${(h * scaleFactor).round()}:force_original_aspect_ratio=increase,'
         'crop=$w:$h',
       );
+      // Key the overlay right after crop, so the holes are already transparent
+      // before rotate, opacity and the shape mask run on top of them.
+      final keyFilter = buildChromaKeyAlphaFilter(layer.chromaKey);
+      final keyed = keyFilter != null;
+      if (keyed) {
+        chain.write(',$keyFilter');
+      }
       if (rotDeg != 0) {
         final rad = rotDeg * math.pi / 180;
-        chain.write(',rotate=$rad:ow=iw:oh=ih:c=black');
+        // A keyed overlay must not gain black corners from the rotation.
+        chain.write(',rotate=$rad:ow=iw:oh=ih:c=${keyed ? 'none' : 'black'}');
       }
       if (opacity < 0.999) {
         chain.write(
           ',format=rgba,colorchannelmixer=aa=${opacity.toStringAsFixed(3)}',
         );
-      } else if (layer.mask == PipMask.circle) {
+      } else if (layer.mask == PipMask.circle && !keyed) {
         chain.write(',format=rgba');
       }
       chain.write(',setsar=1[$pipLabel]');
@@ -892,10 +904,13 @@ class FfmpegExportRepository implements IExportRepository {
 
       var overlaySrc = pipLabel;
       if (layer.mask == PipMask.circle) {
+        // Outside the circle is always cut; inside keeps whatever alpha the
+        // chroma key left, so the two masks combine instead of fighting.
+        final inside = keyed ? 'alpha(X,Y)' : '255';
         filterParts.add(
           '[$pipLabel]geq='
           "lum='p(X,Y)':"
-          "a='if(lte(hypot(X-W/2,Y-H/2),min(W,H)/2),255,0)'"
+          "a='if(lte(hypot(X-W/2,Y-H/2),min(W,H)/2),$inside,0)'"
           '[$shaped]',
         );
         overlaySrc = shaped;
