@@ -14,6 +14,7 @@ import '../../features/auth/screens/login_screen.dart';
 import '../../features/auth/screens/otp_screen.dart';
 import '../../features/auth/screens/signup_screen.dart';
 import '../../features/editor/screens/editor_screen.dart';
+import '../../features/collage/screens/collage_editor_screen.dart';
 import '../../features/media_gallery/screens/video_media_gallery_screen.dart';
 import '../../features/photo/screens/photo_editor_screen.dart';
 import '../../features/profile/screens/profile_screen.dart';
@@ -51,6 +52,9 @@ abstract final class AppRoutes {
   /// Full-screen single-image photo editor.
   static const photoEditor = '/photo-editor';
 
+  /// Full-screen collage editor.
+  static const collageEditor = '/collage-editor';
+
   /// Subscribe feed screen.
   static const subscribe = '/subscribe';
 
@@ -69,6 +73,7 @@ abstract final class AppRoutes {
     editor,
     videoMediaGallery,
     photoEditor,
+    collageEditor,
     subscribe,
   };
 }
@@ -153,6 +158,12 @@ final goRouterProvider = Provider<GoRouter>((ref) {
         name: 'photoEditor',
         parentNavigatorKey: rootNavigatorKey,
         builder: (context, state) => const PhotoEditorScreen(),
+      ),
+      GoRoute(
+        path: AppRoutes.collageEditor,
+        name: 'collageEditor',
+        parentNavigatorKey: rootNavigatorKey,
+        builder: (context, state) => const CollageEditorScreen(),
       ),
       GoRoute(
         path: AppRoutes.settings,

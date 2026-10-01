@@ -26,7 +26,9 @@ import '../utils/audio_fx.dart';
 import '../utils/chroma_key_export.dart';
 import '../utils/clip_crop_export_mapper.dart';
 import '../utils/clip_speed_export.dart';
+import '../utils/curves_export.dart';
 import '../utils/ffmpeg_color_matrix_export.dart';
+import '../utils/move_animation_export.dart';
 import '../utils/pip_export_mapper.dart';
 import '../utils/pve_color_filter_mapper.dart';
 import '../utils/sticker_overlay_export.dart';
@@ -266,6 +268,7 @@ class FfmpegExportRepository implements IExportRepository {
       width: outputWidth,
       height: outputHeight,
       look: look,
+      durationSec: clip.trimmedSourceDurationMs / 1000,
     );
     // Key before scale/pad so the padded background is not keyed along with
     // the frame, and prepend crop after so the key sees the cropped frame.
@@ -305,6 +308,11 @@ class FfmpegExportRepository implements IExportRepository {
       textFilter,
       exportColorMatrixForClipFilter(clip.filter),
     );
+    // Exact tone curve (preview only approximates this via the matrix above).
+    final curveFx = ffmpegCurvesFilter(clip.filter.curvePoints);
+    if (curveFx != null) {
+      textFilter = '$textFilter,$curveFx';
+    }
 
     final speedAf = buildClipSpeedAudioFilter(speed);
     final reverseAf = buildClipReverseAudioFilter(reversed: clip.reversed);
@@ -375,39 +383,48 @@ class FfmpegExportRepository implements IExportRepository {
     }
     
     // Calculate position (convert normalized -1 to 1 to percentage)
-    final x = ((layer.x + 1) / 2 * 100).round();
-    final y = ((layer.y + 1) / 2 * 100).round();
-    
+    final xPercent = (layer.x + 1) / 2 * 100;
+    final yPercent = (layer.y + 1) / 2 * 100;
+
     // Build drawtext filter
     final fontColor = layer.color.replaceAll('#', '');
     final fontSize = layer.fontSize;
     final text = layer.text.replaceAll("'", "'\\''").replaceAll(":", "\\:");
-    
+
     // Calculate enable expression for timing
     final startTime = (layerStart - clipTimelineStart) / 1000;
     final endTime = (layerEnd - clipTimelineStart) / 1000;
     final enable = "between(t,$startTime,$endTime)";
-    
-    // Build animation filters (simplified for FFmpeg compatibility)
+
+    // Slide/zoom/pop now animate for real (position + font size expressions,
+    // evaluated per frame — same mechanism `enable` already relies on).
+    // 'fade' stays a literal fade filter, applied below.
+    final animatedPos = buildAnimatedDrawtextPosition(
+      baseXPercent: xPercent,
+      baseYPercent: yPercent,
+      baseFontSize: fontSize,
+      inAnimation: layer.inAnimation,
+      inAnimationDurationMs: layer.inAnimationDurationMs,
+      outAnimation: layer.outAnimation,
+      outAnimationDurationMs: layer.outAnimationDurationMs,
+      clipLocalStartSec: startTime,
+      clipLocalEndSec: endTime,
+    );
+    final x = animatedPos.x;
+    final y = animatedPos.y;
+    final fontSizeExpr = animatedPos.fontSizeExpr;
+
     String animationFilter = '';
-    
-    // In animation - fade in
-    if (layer.inAnimation == 'fade' || layer.inAnimation == 'zoom' || layer.inAnimation == 'pop') {
+    if (layer.inAnimation == 'fade') {
       final inDurationSec = layer.inAnimationDurationMs / 1000;
       animationFilter += ',fade=t=in:st=$startTime:d=$inDurationSec:alpha=1';
     }
-    
-    // Out animation - fade out
-    if (layer.outAnimation == 'fade' || layer.outAnimation == 'zoom') {
+    if (layer.outAnimation == 'fade') {
       final outDurationSec = layer.outAnimationDurationMs / 1000;
       final outStartTime = endTime - outDurationSec;
       animationFilter += ',fade=t=out:st=$outStartTime:d=$outDurationSec:alpha=1';
     }
-    
-    // Note: Complex animations (slide, pulse, bounce, shake) require advanced FFmpeg filterchains
-    // This is a basic implementation using fade for compatibility. Full animation support would require complex filterchain parsing.
-    // For slide animations, we use fade as a placeholder since FFmpeg drawtext doesn't support animated positioning easily.
-    
+
     // Basic font settings - using default fonts
     // Note: This is a simplified implementation. In production, implement proper font management.
     // Font path handling may need platform-specific adjustment.
@@ -427,7 +444,8 @@ class FfmpegExportRepository implements IExportRepository {
       alphaFilter = ":alpha=$alpha";
     }
     
-    return "drawtext=text='$text':fontfile='$fontPath':fontsize=$fontSize:fontcolor=$fontColor:x=$x%:y=$y%:enable='$enable'$alphaFilter$animationFilter";
+    final fontSizeParam = fontSizeExpr ?? '$fontSize';
+    return "drawtext=text='$text':fontfile='$fontPath':fontsize=$fontSizeParam:fontcolor=$fontColor:x=$x:y=$y:enable='$enable'$alphaFilter$animationFilter";
   }
 
   String? _buildStickerFilter(StickerLayer layer, VideoClip clip) {
@@ -440,8 +458,8 @@ class FfmpegExportRepository implements IExportRepository {
     if (layerEnd < clipTimelineStart || layerStart > clipTimelineEnd) {
       return null;
     }
-    final x = ((layer.x + 1) / 2 * 100).round();
-    final y = ((layer.y + 1) / 2 * 100).round();
+    final xPercent = (layer.x + 1) / 2 * 100;
+    final yPercent = (layer.y + 1) / 2 * 100;
     final startTime = (layerStart - clipTimelineStart) / 1000;
     final endTime = (layerEnd - clipTimelineStart) / 1000;
     final enable = "between(t,$startTime,$endTime)";
@@ -463,7 +481,20 @@ class FfmpegExportRepository implements IExportRepository {
         ? '*'
         : layer.glyph!.replaceAll("'", "'\\''").replaceAll(':', '\\:');
     final fontSize = (48 * layer.scale).round().clamp(16, 200);
-    return "drawtext=text='$glyph':fontfile='$fontPath':fontsize=$fontSize:fontcolor=FFFFFF:x=$x%:y=$y%:enable='$enable'$alphaFilter";
+
+    final animatedPos = buildAnimatedDrawtextPosition(
+      baseXPercent: xPercent,
+      baseYPercent: yPercent,
+      baseFontSize: fontSize,
+      inAnimation: layer.inAnimation,
+      inAnimationDurationMs: layer.inAnimationDurationMs,
+      outAnimation: layer.outAnimation,
+      outAnimationDurationMs: layer.outAnimationDurationMs,
+      clipLocalStartSec: startTime,
+      clipLocalEndSec: endTime,
+    );
+    final fontSizeParam = animatedPos.fontSizeExpr ?? '$fontSize';
+    return "drawtext=text='$glyph':fontfile='$fontPath':fontsize=$fontSizeParam:fontcolor=FFFFFF:x=${animatedPos.x}:y=${animatedPos.y}:enable='$enable'$alphaFilter";
   }
 
   Future<Result<void>> _mergeSegments({

@@ -1,32 +1,26 @@
 // Maps [PreviewLook.visualEffect] → export backends (PVE blur, FFmpeg filters).
 
+import 'dart:math' as math;
+
 import '../../projects/models/preview_look.dart';
 
 /// Gaussian sigma used in editor preview for blur / frost effects.
 const kPreviewBlurGlassSigma = 2.4;
 
 /// Visual effects that only affect Flutter preview (no export bake yet).
+///
+/// Particle/overlay effects ([sparkle], [net], [confetti]) and the
+/// symmetric [mirror] effect need a branching FFmpeg filtergraph
+/// (`-filter_complex` with `split`/overlay) that the current per-clip
+/// `-vf` chain architecture does not support; [scan] needs a per-frame
+/// procedural overlay with no clean static-filter approximation. Everything
+/// else now bakes into export — see [ffmpegVisualEffectFilterSuffix].
 const kPreviewOnlyVisualEffects = <String>{
-  'shake',
-  'vibrate',
-  'tremble',
-  'thrill',
-  'bounce',
   'scan',
   'mirror',
-  'polaroid',
   'sparkle',
   'net',
   'confetti',
-  'fade_in',
-  'fade_out',
-  'fade_blink',
-  'slow_zoom',
-  'jump_zoom',
-  'zoom_out',
-  'beat_zoom',
-  'motion_blur',
-  'radial_blur',
 };
 
 /// Whether [effectId] is preview-only (motion / overlay FX without export path).
@@ -57,27 +51,142 @@ double? mapPreviewLookToPveBlur(PreviewLook look) {
 }
 
 /// FFmpeg video filter suffix after scale/pad for the active visual effect.
-String? ffmpegVisualEffectFilterSuffix(PreviewLook look) {
+///
+/// [width]/[height] are the already-scaled/padded output frame size; some
+/// effects (shake/bounce/zoom) need them to keep every generated frame
+/// pinned to that exact resolution so concat and overlay stacking downstream
+/// keep working. [durationSec] is the clip's trimmed source duration, used
+/// by time-ramped effects ([fade_out], [slow_zoom]); effects that don't need
+/// it default to a safe constant so callers may omit it for those ids.
+String? ffmpegVisualEffectFilterSuffix(
+  PreviewLook look, {
+  int width = 0,
+  int height = 0,
+  double durationSec = 3.0,
+}) {
   final id = look.visualEffect;
   if (id == null || id.isEmpty || id == 'none') return null;
+  final dur = durationSec > 0.2 ? durationSec : 3.0;
 
-  return switch (id) {
-    'blur' || 'glass' || 'soft_blur' =>
-      'gblur=sigma=${kPreviewBlurGlassSigma.toStringAsFixed(2)}',
-    'noise' || 'grain' => 'noise=alls=18:allf=t+u',
-    'flash' => 'eq=brightness=0.18:saturation=1.05:contrast=1.05',
-    'light' || 'flare' => 'eq=brightness=0.1:gamma=1.08:saturation=1.12',
-    'rgb' || 'glitch' =>
-      'colorchannelmixer=rr=1.15:rg=0.05:rb=0.1:gr=0.05:gg=1:gb=0.05:br=0.1:bg=0.05:bb=1.2',
-    'zoom' || 'slow_zoom' => 'scale=iw*1.12:ih*1.12,crop=iw/1.12:ih/1.12',
-    'zoom_out' => 'scale=iw*0.92:ih*0.92,pad=iw:ih:(ow-iw)/2:(oh-ih)/2:black',
-    'distortion' || 'warp' => 'lenscorrection=k1=-0.18:k2=-0.04',
-    'vivid' || 'pop' => 'eq=saturation=1.35:contrast=1.1',
-    'sepia' || 'vhs' || 'vintage' =>
-      'colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131',
-    'cinema' => 'eq=contrast=1.12:saturation=0.92:brightness=-0.04',
-    _ => null,
-  };
+  switch (id) {
+    case 'blur':
+    case 'glass':
+    case 'soft_blur':
+      return 'gblur=sigma=${kPreviewBlurGlassSigma.toStringAsFixed(2)}';
+    case 'noise':
+    case 'grain':
+      return 'noise=alls=18:allf=t+u';
+    case 'flash':
+      return 'eq=brightness=0.18:saturation=1.05:contrast=1.05';
+    case 'light':
+    case 'flare':
+      return 'eq=brightness=0.1:gamma=1.08:saturation=1.12';
+    case 'rgb':
+    case 'glitch':
+      return 'colorchannelmixer=rr=1.15:rg=0.05:rb=0.1:gr=0.05:gg=1:gb=0.05:'
+          'br=0.1:bg=0.05:bb=1.2';
+    case 'distortion':
+    case 'warp':
+      return 'lenscorrection=k1=-0.18:k2=-0.04';
+    case 'vivid':
+    case 'pop':
+      return 'eq=saturation=1.35:contrast=1.1';
+    case 'sepia':
+    case 'vhs':
+    case 'vintage':
+      return 'colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:'
+          '.534:.131';
+    case 'cinema':
+      return 'eq=contrast=1.12:saturation=0.92:brightness=-0.04';
+
+    // --- Jitter effects: pad the frame, then crop a window that drifts
+    // around inside the padding via a per-frame sin/cos offset, pinned
+    // back to exactly width×height so concat stays consistent. ---
+    case 'shake':
+      return _jitterFilter(margin: 22, freqX: 9.0, freqY: 7.0);
+    case 'vibrate':
+      return _jitterFilter(margin: 10, freqX: 16.0, freqY: 14.0);
+    case 'tremble':
+      return _jitterFilter(margin: 6, freqX: 22.0, freqY: 19.0);
+    case 'thrill':
+      return _jitterFilter(margin: 16, freqX: 11.0, freqY: 12.0);
+    case 'bounce':
+      return 'pad=iw:ih+28:0:14,'
+          'crop=iw:ih-28:0:14+14*abs(sin(2*PI*2.2*t))';
+
+    // --- Fades: native FFmpeg fade filter. ---
+    case 'fade_in':
+      return 'fade=t=in:st=0:d=${math.min(0.6, dur / 2).toStringAsFixed(2)}';
+    case 'fade_out':
+      final d = math.min(0.6, dur / 2);
+      final st = math.max(0.0, dur - d);
+      return 'fade=t=out:st=${st.toStringAsFixed(2)}:d=${d.toStringAsFixed(2)}';
+    case 'fade_blink':
+      return "eq=brightness='0.16*sin(2*PI*2.5*t)':eval=frame";
+
+    // --- Zoom: scale with a per-frame expression, then crop back to the
+    // fixed pixel size (scale output is always >= target, so a centered
+    // crop keeps the exact output resolution). ---
+    case 'zoom':
+      return 'scale=iw*1.12:ih*1.12,crop=iw/1.12:ih/1.12';
+    case 'slow_zoom':
+      return _kenBurnsZoomFilter(width: width, height: height, dur: dur);
+    case 'jump_zoom':
+      return _jumpZoomFilter(width: width, height: height);
+    case 'beat_zoom':
+      return _beatZoomFilter(width: width, height: height);
+    case 'zoom_out':
+      return 'scale=iw*0.92:ih*0.92,pad=iw:ih:(ow-iw)/2:(oh-ih)/2:black';
+
+    // --- Motion/radial blur approximations. ---
+    case 'motion_blur':
+      return "tmix=frames=3:weights='1 1 1'";
+    case 'radial_blur':
+      return 'gblur=sigma=3.2,vignette=PI/4';
+
+    // --- Polaroid border: shrink content, pad with a cream frame
+    // (thicker bottom margin, classic instant-photo look). ---
+    case 'polaroid':
+      if (width <= 0 || height <= 0) return null;
+      return 'scale=iw*0.86:ih*0.80:force_original_aspect_ratio=decrease,'
+          'pad=$width:$height:(ow-iw)/2:(oh-ih)*0.42:#FAF6EC';
+
+    default:
+      return null;
+  }
+}
+
+String _jitterFilter({
+  required int margin,
+  required double freqX,
+  required double freqY,
+}) {
+  final m = margin;
+  return 'pad=iw+${m * 2}:ih+${m * 2}:$m:$m,'
+      'crop=iw-${m * 2}:ih-${m * 2}:'
+      '$m+${m - 1}*sin(2*PI*$freqX*t):$m+${m - 1}*cos(2*PI*$freqY*t)';
+}
+
+String _kenBurnsZoomFilter({
+  required int width,
+  required int height,
+  required double dur,
+}) {
+  if (width <= 0 || height <= 0) return 'scale=iw*1.1:ih*1.1,crop=iw/1.1:ih/1.1';
+  final zoom = "(1+0.15*min(t/${dur.toStringAsFixed(2)}\\,1))";
+  return "scale=w='iw*$zoom':h='ih*$zoom':eval=frame,crop=$width:$height";
+}
+
+String _jumpZoomFilter({required int width, required int height}) {
+  if (width <= 0 || height <= 0) return 'scale=iw*1.1:ih*1.1,crop=iw/1.1:ih/1.1';
+  const zoom = "(if(lt(t\\,0.18)\\,1+0.14*(t/0.18)\\,1.14))";
+  return "scale=w='iw*$zoom':h='ih*$zoom':eval=frame,crop=$width:$height";
+}
+
+String _beatZoomFilter({required int width, required int height}) {
+  if (width <= 0 || height <= 0) return 'scale=iw*1.08:ih*1.08,crop=iw/1.08:ih/1.08';
+  const zoom = '(1+0.07*abs(sin(2*PI*2*t)))';
+  return "scale=w='iw*$zoom':h='ih*$zoom':eval=frame,crop=$width:$height";
 }
 
 /// Deprecated alias — prefer [ffmpegVisualEffectFilterSuffix].
@@ -91,14 +200,24 @@ String? ffmpegBlurFilterSuffix(PreviewLook look) {
 }
 
 /// Scale/pad plus optional visual-effect filter for FFmpeg segment render.
+///
+/// [durationSec] is the clip's trimmed source duration — pass it so
+/// time-ramped effects (fade out, slow zoom) scale to the right span;
+/// omit it only for effects that don't need it (a safe default is used).
 String buildFfmpegScalePadBlurFilter({
   required int width,
   required int height,
   required PreviewLook look,
+  double durationSec = 3.0,
 }) {
   var filter = 'scale=$width:$height:force_original_aspect_ratio=decrease,'
       'pad=$width:$height:(ow-iw)/2:(oh-ih)/2:black';
-  final fx = ffmpegVisualEffectFilterSuffix(look);
+  final fx = ffmpegVisualEffectFilterSuffix(
+    look,
+    width: width,
+    height: height,
+    durationSec: durationSec,
+  );
   if (fx != null) {
     filter = '$filter,$fx';
   }

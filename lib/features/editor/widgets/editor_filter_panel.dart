@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../../core/theme/editor_home_theme.dart';
 import '../../projects/models/clip_filter_state.dart';
+import '../../projects/models/curve_point.dart';
 import '../../projects/models/preview_look.dart';
 import '../models/filter_catalog.dart';
 import 'editor_tool_panel_shell.dart';
@@ -34,7 +35,7 @@ class _EditorFilterPanelState extends State<EditorFilterPanel>
   @override
   void initState() {
     super.initState();
-    _tabs = TabController(length: 2, vsync: this);
+    _tabs = TabController(length: 3, vsync: this);
     _state = widget.state;
   }
 
@@ -82,7 +83,11 @@ class _EditorFilterPanelState extends State<EditorFilterPanel>
             dividerHeight: 0,
             labelColor: home.linkTextColor,
             unselectedLabelColor: home.actionLabelColor,
-            tabs: const [Tab(text: 'FILTER'), Tab(text: 'ADJUST')],
+            tabs: const [
+              Tab(text: 'FILTER'),
+              Tab(text: 'ADJUST'),
+              Tab(text: 'CURVE'),
+            ],
           ),
           Expanded(
             child: TabBarView(
@@ -90,6 +95,7 @@ class _EditorFilterPanelState extends State<EditorFilterPanel>
               children: [
                 _filterTab(home),
                 _adjustTab(home),
+                _curveTab(home),
               ],
             ),
           ),
@@ -217,6 +223,60 @@ class _EditorFilterPanelState extends State<EditorFilterPanel>
           ),
         ),
       ],
+    );
+  }
+
+  Widget _curveTab(EditorHomeTheme home) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'Drag to add/move points',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w500,
+                  color: home.actionLabelColor,
+                ),
+              ),
+              GestureDetector(
+                onTap: () => _emit(_state.copyWith(curvePoints: kIdentityCurve)),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    border: Border.all(color: home.actionLabelColor),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    'Reset',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: home.actionLabelColor,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Expanded(
+            child: _CurveEditor(
+              points: _state.curvePoints,
+              lineColor: home.linkTextColor,
+              gridColor: home.actionLabelColor.withValues(alpha: 0.25),
+              onChanged: (next) => _emit(_state.copyWith(curvePoints: next)),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -461,4 +521,219 @@ class _EditorFilterPanelState extends State<EditorFilterPanel>
       ],
     );
   }
+}
+
+/// Interactive tone-curve graph: drag points to move, tap the line to add a
+/// point, double-tap a middle point to remove it. Endpoints (x=0, x=1) stay
+/// fixed on x and can only move on y (gain/lift).
+class _CurveEditor extends StatefulWidget {
+  const _CurveEditor({
+    required this.points,
+    required this.lineColor,
+    required this.gridColor,
+    required this.onChanged,
+  });
+
+  final List<CurvePoint> points;
+  final Color lineColor;
+  final Color gridColor;
+  final ValueChanged<List<CurvePoint>> onChanged;
+
+  @override
+  State<_CurveEditor> createState() => _CurveEditorState();
+}
+
+class _CurveEditorState extends State<_CurveEditor> {
+  int? _dragIndex;
+
+  // While dragging, the graph paints from this local copy — instant, since
+  // it's a plain setState with no provider/video-preview rebuild — and only
+  // pushes to [widget.onChanged] (which feeds the live color preview) at a
+  // throttled cadence. Raw pointer-move events can fire far faster than the
+  // preview needs to repaint, and forwarding every one of them was the
+  // source of the lag/dropped frames.
+  List<CurvePoint>? _localPoints;
+  DateTime _lastEmit = DateTime.fromMillisecondsSinceEpoch(0);
+  static const _emitInterval = Duration(milliseconds: 40);
+
+  List<CurvePoint> get _points => _localPoints ?? widget.points;
+
+  void _emit(List<CurvePoint> next, {bool force = false}) {
+    setState(() => _localPoints = next);
+    final now = DateTime.now();
+    if (!force && now.difference(_lastEmit) < _emitInterval) return;
+    _lastEmit = now;
+    widget.onChanged(next);
+  }
+
+  int? _nearestPointIndex(Offset normalized, {double hitRadius = 0.07}) {
+    var best = -1;
+    var bestDist = double.infinity;
+    for (var i = 0; i < _points.length; i++) {
+      final p = _points[i];
+      final d = (Offset(p.x, p.y) - normalized).distanceSquared;
+      if (d < bestDist) {
+        bestDist = d;
+        best = i;
+      }
+    }
+    if (best < 0) return null;
+    return bestDist <= hitRadius * hitRadius ? best : null;
+  }
+
+  Offset _toNormalized(Offset local, Size size) {
+    final x = (local.dx / size.width).clamp(0.0, 1.0);
+    final y = (1 - local.dy / size.height).clamp(0.0, 1.0);
+    return Offset(x, y);
+  }
+
+  void _onPanStart(DragStartDetails details, Size size) {
+    final n = _toNormalized(details.localPosition, size);
+    _dragIndex = _nearestPointIndex(n);
+  }
+
+  void _onPanUpdate(DragUpdateDetails details, Size size) {
+    final index = _dragIndex;
+    if (index == null) return;
+    final n = _toNormalized(details.localPosition, size);
+    final isEndpoint = index == 0 || index == _points.length - 1;
+    final next = [..._points];
+    final prevX = index == 0 ? 0.0 : next[index - 1].x + 0.02;
+    final nextX = index == _points.length - 1 ? 1.0 : next[index + 1].x - 0.02;
+    final x = isEndpoint ? next[index].x : n.dx.clamp(prevX, nextX);
+    next[index] = CurvePoint(x, n.dy).clamped();
+    _emit(next);
+  }
+
+  void _onPanEnd() {
+    _dragIndex = null;
+    // Guarantee the exact final value reaches the preview/provider even if
+    // the last update landed inside the throttle window.
+    final local = _localPoints;
+    if (local != null) _emit(local, force: true);
+  }
+
+  void _onTapUp(TapUpDetails details, Size size) {
+    final n = _toNormalized(details.localPosition, size);
+    final hit = _nearestPointIndex(n);
+    if (hit != null) return; // Handled as a drag target, not a new point.
+    if (_points.length >= 7) return; // Keep the curve editable, not noisy.
+    final next = [..._points, CurvePoint(n.dx, n.dy).clamped()]
+      ..sort((a, b) => a.x.compareTo(b.x));
+    _emit(next, force: true);
+  }
+
+  void _onDoubleTapAt(Offset local, Size size) {
+    final n = _toNormalized(local, size);
+    final hit = _nearestPointIndex(n);
+    if (hit == null || hit == 0 || hit == _points.length - 1) return;
+    final next = [..._points]..removeAt(hit);
+    _emit(next, force: true);
+  }
+
+  @override
+  void didUpdateWidget(covariant _CurveEditor oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // External change (e.g. Reset) — drop any stale local drag state.
+    if (_dragIndex == null && oldWidget.points != widget.points) {
+      _localPoints = null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final size = Size(constraints.maxWidth, constraints.maxHeight);
+        Offset? lastTapLocal;
+        return GestureDetector(
+          onPanStart: (d) => _onPanStart(d, size),
+          onPanUpdate: (d) => _onPanUpdate(d, size),
+          onPanEnd: (_) => _onPanEnd(),
+          onTapUp: (d) {
+            lastTapLocal = d.localPosition;
+            _onTapUp(d, size);
+          },
+          onDoubleTap: () {
+            final local = lastTapLocal;
+            if (local != null) _onDoubleTapAt(local, size);
+          },
+          child: CustomPaint(
+            size: size,
+            painter: _CurvePainter(
+              points: _points,
+              lineColor: widget.lineColor,
+              gridColor: widget.gridColor,
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _CurvePainter extends CustomPainter {
+  _CurvePainter({
+    required this.points,
+    required this.lineColor,
+    required this.gridColor,
+  });
+
+  final List<CurvePoint> points;
+  final Color lineColor;
+  final Color gridColor;
+
+  Offset _plot(CurvePoint p, Size size) =>
+      Offset(p.x * size.width, (1 - p.y) * size.height);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final gridPaint = Paint()
+      ..color = gridColor
+      ..strokeWidth = 1;
+    for (var i = 1; i < 4; i++) {
+      final x = size.width * i / 4;
+      final y = size.height * i / 4;
+      canvas.drawLine(Offset(x, 0), Offset(x, size.height), gridPaint);
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), gridPaint);
+    }
+
+    final identityPaint = Paint()
+      ..color = gridColor
+      ..strokeWidth = 1;
+    canvas.drawLine(
+      Offset(0, size.height),
+      Offset(size.width, 0),
+      identityPaint,
+    );
+
+    final sorted = [...points]..sort((a, b) => a.x.compareTo(b.x));
+    final curvePaint = Paint()
+      ..color = lineColor
+      ..strokeWidth = 2.5
+      ..style = PaintingStyle.stroke;
+    final path = Path()..moveTo(_plot(sorted.first, size).dx, _plot(sorted.first, size).dy);
+    for (final p in sorted.skip(1)) {
+      final o = _plot(p, size);
+      path.lineTo(o.dx, o.dy);
+    }
+    canvas.drawPath(path, curvePaint);
+
+    final pointPaint = Paint()..color = lineColor;
+    final pointBorder = Paint()
+      ..color = Colors.white
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.5;
+    for (final p in sorted) {
+      final o = _plot(p, size);
+      canvas.drawCircle(o, 6, pointPaint);
+      canvas.drawCircle(o, 6, pointBorder);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _CurvePainter oldPainter) =>
+      oldPainter.points != points ||
+      oldPainter.lineColor != lineColor ||
+      oldPainter.gridColor != gridColor;
 }

@@ -146,6 +146,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   /// Null between drags, so the persisted clip / PIP value shows through.
   ChromaKeyState? _chromaDraft;
   bool _reverseBusy = false;
+  bool _freezeBusy = false;
   bool _immersivePreview = false;
   double _pinchBaseScale = 0;
   Timer? _mixDebounce;
@@ -1057,6 +1058,26 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             ),
           );
         }
+      case EditorVideoClipAction.freeze:
+        setState(() => _freezeBusy = true);
+        String? errorMessage;
+        try {
+          errorMessage = await actions.addFreezeFrame(
+            projectId: widget.projectId,
+            clipId: clip.id,
+            playheadTimelineMs: _playheadTimelineMs(project),
+          );
+        } catch (_) {
+          errorMessage = 'Could not create the freeze frame.';
+        } finally {
+          if (mounted) setState(() => _freezeBusy = false);
+        }
+        if (!mounted) return;
+        if (errorMessage != null) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(errorMessage)),
+          );
+        }
       case EditorVideoClipAction.duplicate:
         final ok = await actions.duplicateClip(
           projectId: widget.projectId,
@@ -1225,6 +1246,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         rotateSelected: rotateOpen,
         cutoutSelected: cutoutOpen,
         cutoutActive: selected?.chromaKey.isActive ?? false,
+        freezeBusy: _freezeBusy,
         onAction: (action) => unawaited(
           _onVideoClipAction(action: action, project: project),
         ),
@@ -2851,6 +2873,17 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                 projectId: widget.projectId,
                 trackId: track.id,
                 bassBoost: v,
+              ),
+            );
+          },
+          onVoicePreset: (preset) {
+            _mixDebounce?.cancel();
+            unawaited(
+              actions.updateAudioTrack(
+                projectId: widget.projectId,
+                trackId: track.id,
+                pitchSemitones: preset.pitchSemitones,
+                voiceEffect: preset.id,
               ),
             );
           },

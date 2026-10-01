@@ -23,6 +23,7 @@ import '../../projects/providers/projects_provider.dart';
 import '../models/caption_cue.dart';
 import '../utils/caption_audio_bake.dart';
 import '../utils/featured_music_audio_factory.dart';
+import '../utils/freeze_frame_bake.dart';
 import '../utils/reverse_clip_bake.dart';
 import '../utils/silence_detect.dart';
 import '../utils/timeline_layout.dart';
@@ -800,6 +801,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
     double? pitchSemitones,
     double? bassBoost,
     bool? loop,
+    String? voiceEffect,
   }) async {
     final projectResult =
         await ref.read(projectRepositoryProvider).getProject(projectId);
@@ -833,6 +835,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
           pitchSemitones: pitchSemitones?.clamp(-12.0, 12.0).toDouble(),
           bassBoost: bassBoost?.clamp(0.0, 1.0).toDouble(),
           loop: loop,
+          voiceEffect: voiceEffect,
         );
         final saveResult = await _persist(projectId, data.copyWith(audioTracks: tracks));
         switch (saveResult) {
@@ -1035,7 +1038,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
         final clips = [...data.videoClips];
         clips[index] = left;
         clips.insert(index + 1, right);
-        final saveResult = await _persist(projectId, 
+        final saveResult = await _persist(projectId,
               data.copyWith(videoClips: recalculateTimelinePositions(clips)),
             );
         switch (saveResult) {
@@ -1047,6 +1050,81 @@ class EditorActionNotifier extends AsyncNotifier<void> {
           case Failure():
             return false;
         }
+    }
+  }
+
+  /// Splits the clip at [playheadTimelineMs] and inserts a held-still freeze
+  /// frame (default 2s) between the two halves — same cut math as
+  /// [splitVideoClip], so the freeze lands on the exact frame under the
+  /// playhead. Returns an error message on failure, or null on success.
+  Future<String?> addFreezeFrame({
+    required String projectId,
+    required String clipId,
+    required int playheadTimelineMs,
+    int holdMs = 2000,
+  }) async {
+    final projectResult =
+        await ref.read(projectRepositoryProvider).getProject(projectId);
+    late final EditorProject project;
+    switch (projectResult) {
+      case Failure(:final message):
+        return message;
+      case Success(:final data):
+        project = data;
+    }
+
+    final index = project.videoClips.indexWhere((c) => c.id == clipId);
+    if (index < 0) return 'Select a video clip first.';
+    final clip = project.videoClips[index];
+    if (clip.reversed) {
+      return 'Turn off Reverse before adding a freeze frame.';
+    }
+
+    final split = splitVideoClipAtPlayhead(
+      clip: clip,
+      playheadTimelineMs: playheadTimelineMs,
+    );
+    if (split == null) {
+      return 'Move the playhead over the clip to freeze.';
+    }
+    final left = split.left;
+    final right = split.right;
+
+    final bakedPath = await bakeFreezeFrame(
+      projectId: projectId,
+      sourcePath: clip.sourcePath,
+      atMs: left.effectiveTrimEndMs,
+      holdMs: holdMs,
+    );
+    if (bakedPath == null) {
+      return 'Could not create the freeze frame.';
+    }
+
+    final freezeClip = VideoClip(
+      id: VideoClip.newId(),
+      sourcePath: bakedPath,
+      sourceDurationMs: holdMs,
+      trimStartMs: 0,
+      trimEndMs: holdMs,
+      originalFileName: 'Freeze frame',
+    );
+
+    final clips = [...project.videoClips];
+    clips[index] = left;
+    clips.insertAll(index + 1, [freezeClip, right]);
+
+    final saveResult = await _persist(
+      projectId,
+      project.copyWith(videoClips: recalculateTimelinePositions(clips)),
+    );
+    switch (saveResult) {
+      case Success():
+        ref.invalidate(editorProjectProvider(projectId));
+        ref.read(selectedClipIndexProvider(projectId).notifier).state =
+            index + 1;
+        return null;
+      case Failure(:final message):
+        return message;
     }
   }
 
@@ -3026,6 +3104,11 @@ class EditorActionNotifier extends AsyncNotifier<void> {
       return (pieceCount: 0, errorMessage: 'No silence found in this clip.');
     }
 
+    // Silence-removed cuts are hard jump cuts by default — a short dissolve
+    // between consecutive pieces reads as an intentional edit instead of a
+    // stutter. Clamped again at export time against each piece's real
+    // duration, so very short speech segments just get a shorter fade.
+    const aiCutTransitionMs = 220;
     final pieces = <VideoClip>[
       for (var i = 0; i < speech.length; i++)
         clip.copyWith(
@@ -3033,6 +3116,13 @@ class EditorActionNotifier extends AsyncNotifier<void> {
           trimStartMs: speech[i].startMs,
           trimEndMs: speech[i].endMs,
           clearReversedCachePath: true,
+          // Only the pieces we're joining get the new dissolve; the last
+          // piece keeps whatever transition the original clip already had
+          // into the *next* clip on the timeline.
+          transitionType:
+              i < speech.length - 1 ? ClipTransitionType.dissolve : null,
+          transitionDurationMs:
+              i < speech.length - 1 ? aiCutTransitionMs : null,
         ),
     ];
 

@@ -27,6 +27,32 @@ void main() {
         ),
         isTrue,
       );
+      // Echo has pitchSemitones: 0 — only voiceEffect should trigger bake.
+      expect(
+        audioTrackNeedsPveBake(base.copyWith(voiceEffect: 'echo')),
+        isTrue,
+      );
+    });
+
+    test('voice-changer presets bake their FFmpeg fragment', () {
+      const base = AudioTrack(
+        id: 'a1',
+        sourcePath: r'D:\tmp\m.mp3',
+        sourceDurationMs: 5000,
+      );
+      final robot = buildAudioTrackBakeFilter(
+        base.copyWith(voiceEffect: 'robot'),
+      );
+      expect(robot, contains('tremolo='));
+
+      final echo = buildAudioTrackBakeFilter(
+        base.copyWith(voiceEffect: 'echo'),
+      );
+      expect(echo, contains('aecho='));
+
+      final plain = buildAudioTrackBakeFilter(base);
+      expect(plain, isNot(contains('tremolo=')));
+      expect(plain, isNot(contains('aecho=')));
     });
 
     test('bake filter includes atempo and afade', () {

@@ -46,9 +46,31 @@ void main() {
       expect(plain, isNot(contains('gblur')));
     });
 
-    test('shake and vibrate are preview-only; flash/noise/rgb export', () {
-      expect(isPreviewOnlyVisualEffect('shake'), isTrue);
-      expect(isPreviewOnlyVisualEffect('vibrate'), isTrue);
+    test(
+        'only branching/particle effects remain preview-only; '
+        'everything else (incl. shake/vibrate/zoom presets) exports', () {
+      expect(isPreviewOnlyVisualEffect('scan'), isTrue);
+      expect(isPreviewOnlyVisualEffect('mirror'), isTrue);
+      expect(isPreviewOnlyVisualEffect('sparkle'), isTrue);
+      expect(isPreviewOnlyVisualEffect('net'), isTrue);
+      expect(isPreviewOnlyVisualEffect('confetti'), isTrue);
+
+      expect(isPreviewOnlyVisualEffect('shake'), isFalse);
+      expect(isPreviewOnlyVisualEffect('vibrate'), isFalse);
+      expect(isPreviewOnlyVisualEffect('tremble'), isFalse);
+      expect(isPreviewOnlyVisualEffect('thrill'), isFalse);
+      expect(isPreviewOnlyVisualEffect('bounce'), isFalse);
+      expect(isPreviewOnlyVisualEffect('polaroid'), isFalse);
+      expect(isPreviewOnlyVisualEffect('fade_in'), isFalse);
+      expect(isPreviewOnlyVisualEffect('fade_out'), isFalse);
+      expect(isPreviewOnlyVisualEffect('fade_blink'), isFalse);
+      expect(isPreviewOnlyVisualEffect('slow_zoom'), isFalse);
+      expect(isPreviewOnlyVisualEffect('jump_zoom'), isFalse);
+      expect(isPreviewOnlyVisualEffect('zoom_out'), isFalse);
+      expect(isPreviewOnlyVisualEffect('beat_zoom'), isFalse);
+      expect(isPreviewOnlyVisualEffect('motion_blur'), isFalse);
+      expect(isPreviewOnlyVisualEffect('radial_blur'), isFalse);
+
       expect(isPreviewOnlyVisualEffect('blur'), isFalse);
       expect(isPreviewOnlyVisualEffect('flash'), isFalse);
       expect(isPreviewOnlyVisualEffect('noise'), isFalse);
@@ -95,6 +117,72 @@ void main() {
           const PreviewLook(visualEffect: 'light'),
         ),
         contains('eq='),
+      );
+    });
+
+    test('newly-exportable effects produce frame-pinned FFmpeg filters', () {
+      expect(
+        ffmpegVisualEffectFilterSuffix(
+          const PreviewLook(visualEffect: 'shake'),
+          width: 1080,
+          height: 1920,
+        ),
+        contains('crop='),
+      );
+      expect(
+        ffmpegVisualEffectFilterSuffix(
+          const PreviewLook(visualEffect: 'bounce'),
+        ),
+        contains('abs(sin'),
+      );
+      expect(
+        ffmpegVisualEffectFilterSuffix(
+          const PreviewLook(visualEffect: 'fade_in'),
+        ),
+        contains('fade=t=in'),
+      );
+      expect(
+        ffmpegVisualEffectFilterSuffix(
+          const PreviewLook(visualEffect: 'fade_out'),
+          durationSec: 4.0,
+        ),
+        contains('fade=t=out'),
+      );
+      expect(
+        ffmpegVisualEffectFilterSuffix(
+          const PreviewLook(visualEffect: 'slow_zoom'),
+          width: 1080,
+          height: 1920,
+          durationSec: 4.0,
+        ),
+        contains("eval=frame"),
+      );
+      expect(
+        ffmpegVisualEffectFilterSuffix(
+          const PreviewLook(visualEffect: 'motion_blur'),
+        ),
+        contains('tmix='),
+      );
+      expect(
+        ffmpegVisualEffectFilterSuffix(
+          const PreviewLook(visualEffect: 'polaroid'),
+          width: 1080,
+          height: 1920,
+        ),
+        contains('#FAF6EC'),
+      );
+      // Effects still needing filter_complex / particle assets stay null.
+      expect(
+        ffmpegVisualEffectFilterSuffix(
+          const PreviewLook(visualEffect: 'mirror'),
+        ),
+        isNull,
+      );
+      expect(
+        ffmpegVisualEffectFilterSuffix(
+          const PreviewLook(visualEffect: 'confetti'),
+        ),
+        isNull,
       );
     });
 

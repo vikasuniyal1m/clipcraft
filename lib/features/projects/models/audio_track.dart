@@ -23,6 +23,7 @@ class AudioTrack {
     this.loop = false,
     this.lane = 0,
     this.originalFileName,
+    this.voiceEffect = 'none',
   });
 
   /// Parses track JSON from a saved project file.
@@ -46,6 +47,7 @@ class AudioTrack {
       loop: json['loop'] as bool? ?? false,
       lane: json['lane'] as int? ?? 0,
       originalFileName: json['originalFileName'] as String?,
+      voiceEffect: json['voiceEffect'] as String? ?? 'none',
     );
   }
 
@@ -100,6 +102,11 @@ class AudioTrack {
   /// Original file name when imported.
   final String? originalFileName;
 
+  /// Voice-changer preset id: `none`, `chipmunk`, `deep`, `robot`, `echo`.
+  /// Chipmunk/deep are pitch presets applied via [pitchSemitones]; robot/echo
+  /// add their own FFmpeg filter on top (see `audio_fx.dart`).
+  final String voiceEffect;
+
   /// Effective out-point (defaults to full duration).
   int get effectiveTrimEndMs => trimEndMs ?? sourceDurationMs;
 
@@ -144,6 +151,7 @@ class AudioTrack {
       'loop': loop,
       'lane': lane,
       if (originalFileName != null) 'originalFileName': originalFileName,
+      'voiceEffect': voiceEffect,
     };
   }
 
@@ -166,6 +174,7 @@ class AudioTrack {
     bool? loop,
     int? lane,
     String? originalFileName,
+    String? voiceEffect,
   }) {
     return AudioTrack(
       id: id ?? this.id,
@@ -185,6 +194,7 @@ class AudioTrack {
       loop: loop ?? this.loop,
       lane: lane ?? this.lane,
       originalFileName: originalFileName ?? this.originalFileName,
+      voiceEffect: voiceEffect ?? this.voiceEffect,
     );
   }
 

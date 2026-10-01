@@ -58,6 +58,21 @@ String? duckVolumeFilter({
   return "volume='if(${parts.join('+')},$kVoiceoverDuckFactor,1)'";
 }
 
+/// Extra FFmpeg fragment for voice-changer presets that need more than a
+/// plain pitch shift (`chipmunk`/`deep` are pitch-only and need nothing
+/// here — the preset UI just sets [AudioTrack.pitchSemitones] directly).
+String? voiceEffectFilter(String voiceEffect) {
+  switch (voiceEffect) {
+    case 'robot':
+      // Choppy amplitude modulation reads as a classic "robot" voice.
+      return 'tremolo=f=30:d=0.65';
+    case 'echo':
+      return 'aecho=0.8:0.85:45:0.35';
+    default:
+      return null;
+  }
+}
+
 /// FX chain for one processed cycle (no trim/delay/loop/duck).
 List<String> audioFxFilterParts(AudioTrack track) {
   final parts = <String>[];
@@ -66,6 +81,8 @@ List<String> audioFxFilterParts(AudioTrack track) {
   if (pitch != null) parts.add(pitch);
   final bass = bassBoostFilter(track.bassBoost);
   if (bass != null) parts.add(bass);
+  final voiceFx = voiceEffectFilter(track.voiceEffect);
+  if (voiceFx != null) parts.add(voiceFx);
   return parts;
 }
 

@@ -12,6 +12,7 @@ enum EditorVideoClipAction {
   rotate,
   cutout,
   split,
+  freeze,
   duplicate,
   delete,
 }
@@ -28,6 +29,7 @@ class EditorVideoClipPanel extends StatelessWidget {
     this.rotateSelected = false,
     this.cutoutSelected = false,
     this.cutoutActive = false,
+    this.freezeBusy = false,
   });
 
   final VoidCallback onConfirm;
@@ -50,6 +52,9 @@ class EditorVideoClipPanel extends StatelessWidget {
 
   /// Whether the clip already has background removal turned on.
   final bool cutoutActive;
+
+  /// True while a freeze-frame bake is running.
+  final bool freezeBusy;
 
   @override
   Widget build(BuildContext context) {
@@ -92,6 +97,14 @@ class EditorVideoClipPanel extends StatelessWidget {
         icon: Icons.call_split_rounded,
         color: home.linkTextColor,
         enabled: true,
+        selected: false,
+      ),
+      (
+        id: EditorVideoClipAction.freeze,
+        label: freezeBusy ? '…' : 'Freeze',
+        icon: Icons.ac_unit_rounded,
+        color: const Color(0xFF38BDF8),
+        enabled: !freezeBusy,
         selected: false,
       ),
       (

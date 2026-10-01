@@ -1,5 +1,7 @@
 // Projects tab — InShot-style editor home with create actions.
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -13,6 +15,8 @@ import '../../../core/theme/editor_home_theme.dart';
 import '../../../core/widgets/custom_dialog.dart';
 import '../../../core/widgets/error_state_widget.dart';
 import '../../../core/widgets/loading_indicator.dart';
+import '../../collage/models/collage_layout.dart';
+import '../../collage/providers/collage_provider.dart';
 import '../../photo/providers/photo_editor_provider.dart';
 import '../models/editor_project.dart';
 import '../providers/project_action_provider.dart';
@@ -49,12 +53,6 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen> {
     context.push(AppRoutes.editorPath(project.id));
   }
 
-  void _showComingSoon(String feature) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('$feature coming soon')),
-    );
-  }
-
   Future<void> _openPhotoEntry() async {
     final picked =
         await ImagePicker().pickImage(source: ImageSource.gallery);
@@ -62,6 +60,11 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen> {
     ref.read(photoEditorProvider.notifier).start(picked.path);
     if (!mounted) return;
     await context.push(AppRoutes.photoEditor);
+  }
+
+  Future<void> _openCollageEntry() async {
+    ref.read(collageProvider.notifier).start(kCollageLayouts.first);
+    await context.push(AppRoutes.collageEditor);
   }
 
   Future<void> _confirmDelete(EditorProject project) async {
@@ -133,7 +136,8 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen> {
                             isBusy: isBusy,
                             onVideoTap: _openVideoEntry,
                             onPhotoTap: _openPhotoEntry,
-                            onCollageTap: () => _showComingSoon('Collage'),
+                            onCollageTap: () =>
+                                unawaited(_openCollageEntry()),
                           ),
                           const SizedBox(height: 28),
                           const WhatsNewSection(),

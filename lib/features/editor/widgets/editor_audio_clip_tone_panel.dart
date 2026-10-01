@@ -6,7 +6,26 @@ import '../../../core/theme/editor_home_theme.dart';
 import '../../projects/models/audio_track.dart';
 import 'editor_tool_panel_shell.dart';
 
-/// Pitch (semitones) and bass boost — separate from speed.
+/// One-tap voice-changer preset: sets pitch + (optionally) an extra FX.
+class VoicePreset {
+  const VoicePreset(this.id, this.label, this.pitchSemitones);
+
+  final String id;
+  final String label;
+  final double pitchSemitones;
+}
+
+/// Voice-changer presets shown as chips above the raw sliders.
+const kVoicePresets = <VoicePreset>[
+  VoicePreset('none', 'Normal', 0),
+  VoicePreset('chipmunk', 'Chipmunk', 7),
+  VoicePreset('deep', 'Deep', -6),
+  VoicePreset('robot', 'Robot', -2),
+  VoicePreset('echo', 'Echo', 0),
+];
+
+/// Pitch (semitones), bass boost, and voice-changer presets — separate from
+/// speed.
 class EditorAudioClipTonePanel extends StatelessWidget {
   const EditorAudioClipTonePanel({
     super.key,
@@ -17,6 +36,7 @@ class EditorAudioClipTonePanel extends StatelessWidget {
     required this.onPitchCommit,
     required this.onBassPreview,
     required this.onBassCommit,
+    required this.onVoicePreset,
   });
 
   final AudioTrack track;
@@ -26,6 +46,9 @@ class EditorAudioClipTonePanel extends StatelessWidget {
   final ValueChanged<double> onPitchCommit;
   final ValueChanged<double> onBassPreview;
   final ValueChanged<double> onBassCommit;
+
+  /// Called with the tapped preset — applies both pitch and voice FX.
+  final ValueChanged<VoicePreset> onVoicePreset;
 
   @override
   Widget build(BuildContext context) {
@@ -37,11 +60,36 @@ class EditorAudioClipTonePanel extends StatelessWidget {
       title: 'Tone',
       onBack: onBack,
       onConfirm: onConfirm,
-      height: 196,
+      height: 248,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
         child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            SizedBox(
+              height: 34,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: kVoicePresets.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 6),
+                itemBuilder: (context, index) {
+                  final preset = kVoicePresets[index];
+                  final selected = preset.id == track.voiceEffect;
+                  return ChoiceChip(
+                    label: Text(preset.label),
+                    selected: selected,
+                    onSelected: (_) => onVoicePreset(preset),
+                    selectedColor: home.actionVideoColor,
+                    labelStyle: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: selected ? Colors.white : home.brandTextColor,
+                    ),
+                  );
+                },
+              ),
+            ),
+            const SizedBox(height: 10),
             _LabeledSlider(
               title: 'Pitch',
               value: pitch,

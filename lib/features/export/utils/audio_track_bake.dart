@@ -25,6 +25,7 @@ bool audioTrackNeedsPveBake(
   if (track.denoise) return true;
   if (track.pitchSemitones.abs() > 0.05) return true;
   if (track.bassBoost > 0.02) return true;
+  if (track.voiceEffect != 'none') return true;
   if (trackShouldDuck(track, duckWindows, videoEndMs: videoEndMs)) return true;
   return false;
 }

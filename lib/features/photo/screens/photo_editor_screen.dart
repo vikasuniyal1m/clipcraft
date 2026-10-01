@@ -133,6 +133,8 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
       _selectedStickerId = null;
     }
 
+    final hasSelection = _selectedTextId != null || _selectedStickerId != null;
+
     return Scaffold(
       backgroundColor: Colors.black,
       appBar: AppBar(
@@ -140,6 +142,23 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
         foregroundColor: Colors.white,
         title: const Text('Edit Photo'),
         actions: [
+          if (hasSelection)
+            IconButton(
+              icon: const Icon(Icons.delete_outline, color: Colors.white),
+              tooltip: 'Delete',
+              onPressed: () {
+                final notifier = ref.read(photoEditorProvider.notifier);
+                if (_selectedTextId != null) {
+                  notifier.removeText(_selectedTextId!);
+                } else if (_selectedStickerId != null) {
+                  notifier.removeSticker(_selectedStickerId!);
+                }
+                setState(() {
+                  _selectedTextId = null;
+                  _selectedStickerId = null;
+                });
+              },
+            ),
           TextButton(
             onPressed: _exporting ? null : _export,
             child: _exporting

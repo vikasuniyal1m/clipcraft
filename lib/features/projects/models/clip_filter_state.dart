@@ -1,5 +1,6 @@
 // Per-clip filter preset + color adjustments (persisted on [VideoClip]).
 
+import 'curve_point.dart';
 import 'preview_look.dart';
 
 /// Filter id + intensity + all Adjust sliders for one timeline clip.
@@ -18,6 +19,7 @@ class ClipFilterState {
     this.sharpen = 0,
     this.fade = 0,
     this.vignette = 0,
+    this.curvePoints = kIdentityCurve,
   });
 
   /// Parses from clip JSON `filter` object (or empty defaults).
@@ -37,6 +39,7 @@ class ClipFilterState {
       sharpen: (json['sharpen'] as num?)?.toDouble() ?? 0,
       fade: (json['fade'] as num?)?.toDouble() ?? 0,
       vignette: (json['vignette'] as num?)?.toDouble() ?? 0,
+      curvePoints: curvePointsFromJson(json['curvePoints']),
     );
   }
 
@@ -79,7 +82,15 @@ class ClipFilterState {
   final double fade;
   final double vignette;
 
+  /// Master tone curve — identity (straight line) means no-op. Export bakes
+  /// this exactly via FFmpeg's `curves` filter; preview applies a close
+  /// shadows/highlights/contrast approximation (see [toPreviewLook]), since
+  /// Flutter's [ColorFilter.matrix] can't express a true non-linear curve.
+  final List<CurvePoint> curvePoints;
+
   bool get isIdentity => this == identity;
+
+  bool get hasCurve => !isIdentityCurve(curvePoints);
 
   Map<String, dynamic> toJson() => {
         'filterId': filterId,
@@ -95,6 +106,7 @@ class ClipFilterState {
         'sharpen': sharpen,
         'fade': fade,
         'vignette': vignette,
+        'curvePoints': curvePointsToJson(curvePoints),
       };
 
   /// Maps onto [PreviewLook] so existing [PreviewLook.colorMatrix] works.
@@ -105,18 +117,38 @@ class ClipFilterState {
     required String filterPresetName,
     String? visualEffect,
   }) {
+    // Flutter's ColorFilter.matrix is linear and can't render a true
+    // non-linear tone curve, so preview approximates it: sample the curve's
+    // lift at the shadow/highlight quartiles (vs. the identity line) and
+    // fold that into the existing highlights/shadows/contrast terms, which
+    // already drive the live matrix. Export instead bakes the exact curve
+    // via FFmpeg's `curves` filter (see `curves_export.dart`).
+    var previewHighlights = highlights;
+    var previewShadows = shadows;
+    var previewContrast = contrast;
+    if (hasCurve) {
+      final shadowLift = evaluateCurveAt(curvePoints, 0.25) - 0.25;
+      final highlightLift = evaluateCurveAt(curvePoints, 0.75) - 0.75;
+      previewShadows =
+          (shadows + shadowLift * 4).clamp(-1.0, 1.0);
+      previewHighlights =
+          (highlights + highlightLift * 4).clamp(-1.0, 1.0);
+      previewContrast =
+          (contrast + (highlightLift - shadowLift) * 2).clamp(-1.0, 1.0);
+    }
+
     return PreviewLook(
       filterPreset: filterPresetName,
       filterIntensity: intensity.clamp(0.0, 1.0),
       autoEnhance: exposure,
       brightness: brightness,
-      contrast: contrast,
+      contrast: previewContrast,
       saturation: saturation,
       warmth: temperature,
       tint: tint,
       fade: fade,
-      highlights: highlights,
-      shadows: shadows,
+      highlights: previewHighlights,
+      shadows: previewShadows,
       sharpen: sharpen,
       vignette: vignette,
       visualEffect: visualEffect,
@@ -137,6 +169,7 @@ class ClipFilterState {
     double? sharpen,
     double? fade,
     double? vignette,
+    List<CurvePoint>? curvePoints,
   }) {
     return ClipFilterState(
       filterId: filterId ?? this.filterId,
@@ -152,6 +185,7 @@ class ClipFilterState {
       sharpen: sharpen ?? this.sharpen,
       fade: fade ?? this.fade,
       vignette: vignette ?? this.vignette,
+      curvePoints: curvePoints ?? this.curvePoints,
     );
   }
 
@@ -171,7 +205,8 @@ class ClipFilterState {
         other.shadows == shadows &&
         other.sharpen == sharpen &&
         other.fade == fade &&
-        other.vignette == vignette;
+        other.vignette == vignette &&
+        _listEquals(other.curvePoints, curvePoints);
   }
 
   @override
@@ -189,5 +224,15 @@ class ClipFilterState {
         sharpen,
         fade,
         vignette,
+        Object.hashAll(curvePoints),
       );
+}
+
+bool _listEquals(List<CurvePoint> a, List<CurvePoint> b) {
+  if (identical(a, b)) return true;
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
 }
