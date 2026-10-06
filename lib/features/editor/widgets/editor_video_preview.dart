@@ -906,6 +906,7 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
           selectedTextLayerId: selectedTextLayerId,
           selectedStickerLayerId: selectedStickerLayerId,
           selectedPipLayerId: selectedPipLayerId,
+          isPlaying: playback.isPlaying,
           liveStickerLayer: liveStickerLayer,
           liveTextLayer: liveTextLayer,
           playbackPositionMs: playback.playheadTimelineMs > 0
@@ -1727,6 +1728,7 @@ class _TextOverlay extends ConsumerWidget {
     required this.selectedStickerLayerId,
     required this.selectedPipLayerId,
     required this.playbackPositionMs,
+    this.isPlaying = false,
     this.liveStickerLayer,
     this.liveTextLayer,
   });
@@ -1736,6 +1738,7 @@ class _TextOverlay extends ConsumerWidget {
   final String? selectedStickerLayerId;
   final String? selectedPipLayerId;
   final int playbackPositionMs;
+  final bool isPlaying;
   final StickerLayer? liveStickerLayer;
   final TextLayer? liveTextLayer;
 
@@ -1889,6 +1892,7 @@ class _TextOverlay extends ConsumerWidget {
                 canvasSize: canvasSize,
                 isSelected: selectedPipLayerId == pip.id,
                 playbackPositionMs: playbackPositionMs,
+                isPlaying: isPlaying,
                 onTap: () {
                   ref
                       .read(selectedPipLayerIdProvider(project.id).notifier)
@@ -2891,12 +2895,14 @@ class _TransformablePipLayer extends StatefulWidget {
     required this.playbackPositionMs,
     required this.onTap,
     required this.onUpdateLayer,
+    this.isPlaying = false,
   });
 
   final PipLayer layer;
   final Size canvasSize;
   final bool isSelected;
   final int playbackPositionMs;
+  final bool isPlaying;
   final VoidCallback onTap;
   final ValueChanged<PipLayer> onUpdateLayer;
 
@@ -2950,6 +2956,11 @@ class _TransformablePipLayerState extends State<_TransformablePipLayer> {
     if ((current.inMilliseconds - sourceMs).abs() > 120) {
       await controller.seekTo(target);
     }
+    if (widget.isPlaying) {
+      if (!controller.value.isPlaying) await controller.play();
+    } else {
+      if (controller.value.isPlaying) await controller.pause();
+    }
   }
 
   @override
@@ -2965,7 +2976,8 @@ class _TransformablePipLayerState extends State<_TransformablePipLayer> {
       return;
     }
     if (!widget.layer.isImage &&
-        oldWidget.playbackPositionMs != widget.playbackPositionMs) {
+        (oldWidget.playbackPositionMs != widget.playbackPositionMs ||
+            oldWidget.isPlaying != widget.isPlaying)) {
       unawaited(_syncToPlayhead());
     }
     if (_dragLayer != null &&

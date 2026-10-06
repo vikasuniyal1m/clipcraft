@@ -14,6 +14,7 @@ import '../../features/auth/screens/login_screen.dart';
 import '../../features/auth/screens/otp_screen.dart';
 import '../../features/auth/screens/signup_screen.dart';
 import '../../features/editor/screens/editor_screen.dart';
+import '../../features/collage/models/collage_mode.dart';
 import '../../features/collage/screens/collage_editor_screen.dart';
 import '../../features/media_gallery/screens/video_media_gallery_screen.dart';
 import '../../features/photo/screens/photo_editor_screen.dart';
@@ -163,7 +164,11 @@ final goRouterProvider = Provider<GoRouter>((ref) {
         path: AppRoutes.collageEditor,
         name: 'collageEditor',
         parentNavigatorKey: rootNavigatorKey,
-        builder: (context, state) => const CollageEditorScreen(),
+        builder: (context, state) => CollageEditorScreen(
+          initialMode: state.extra is CollageMode
+              ? state.extra! as CollageMode
+              : CollageMode.grid,
+        ),
       ),
       GoRoute(
         path: AppRoutes.settings,

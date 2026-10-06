@@ -59,6 +59,14 @@ android {
             } else {
                 signingConfigs.getByName("debug")
             }
+            // Strips unused code/resources (R8) — shrinks the final APK/AAB
+            // on top of the ffmpeg flavor swap above.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
         }
     }
 }
@@ -67,6 +75,18 @@ kotlin {
     compilerOptions {
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
     }
+}
+
+// ffmpeg_kit_flutter_new pulls in ffmpeg-kit-full-gpl by default, which bundles
+// every codec/filter and bloats the app by ~150MB across ABIs. Swap it for the
+// min-gpl flavor (still has the GPL x264/x265 encoders needed for export) to
+// keep the build lean.
+configurations.all {
+    exclude(group = "com.antonkarpenko", module = "ffmpeg-kit-full-gpl")
+}
+
+dependencies {
+    implementation("com.antonkarpenko:ffmpeg-kit-min-gpl:2.2.1")
 }
 
 flutter {

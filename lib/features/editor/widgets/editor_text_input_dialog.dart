@@ -29,6 +29,7 @@ Future<TextInputDialogResult?> showEditorTextInputDialog({
   required BuildContext context,
   String initialText = '',
   String title = 'Add Text',
+  ValueChanged<String>? onChanged,
 }) {
   final home = context.editorHomeTheme;
   return showModalBottomSheet<TextInputDialogResult>(
@@ -45,6 +46,7 @@ Future<TextInputDialogResult?> showEditorTextInputDialog({
           initialText: initialText,
           title: title,
           home: home,
+          onChanged: onChanged,
         ),
       );
     },
@@ -58,11 +60,16 @@ class _EditorTextComposer extends StatefulWidget {
     required this.initialText,
     required this.title,
     required this.home,
+    this.onChanged,
   });
 
   final String initialText;
   final String title;
   final EditorHomeTheme home;
+
+  /// Fired on every keystroke so the caller can mirror the text onto a
+  /// live, draggable overlay on the canvas while the user types.
+  final ValueChanged<String>? onChanged;
 
   @override
   State<_EditorTextComposer> createState() => _EditorTextComposerState();
@@ -97,6 +104,7 @@ class _EditorTextComposerState extends State<_EditorTextComposer> {
 
   void _onTextChanged() {
     setState(() => _isEmpty = _controller.text.trim().isEmpty);
+    widget.onChanged?.call(_controller.text);
   }
 
   void _confirm({
@@ -161,10 +169,12 @@ class _EditorTextComposerState extends State<_EditorTextComposer> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            // Text field row
+            // Text field row — kept slim (single line by default, like a
+            // real app's composer bar) rather than a tall multi-line box.
             Padding(
-              padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 4),
               child: Container(
+                height: 40,
                 decoration: BoxDecoration(
                   color: const Color(0xFF2A2A2A),
                   borderRadius: BorderRadius.circular(10),
@@ -176,29 +186,24 @@ class _EditorTextComposerState extends State<_EditorTextComposer> {
                         controller: _controller,
                         focusNode: _focus,
                         autofocus: true,
-                        maxLines: 3,
-                        minLines: 1,
+                        maxLines: 1,
                         textAlign: _align,
                         textCapitalization: TextCapitalization.sentences,
                         style: const TextStyle(
                           color: Colors.white,
-                          fontSize: 16,
+                          fontSize: 15,
                           fontWeight: FontWeight.w500,
                         ),
                         cursorColor: Colors.white,
                         decoration: InputDecoration(
+                          isDense: true,
                           hintText: 'Enter text',
                           hintStyle: TextStyle(
                             color: Colors.white.withValues(alpha: 0.35),
-                            fontSize: 16,
+                            fontSize: 15,
                           ),
                           border: InputBorder.none,
-                          contentPadding: const EdgeInsets.fromLTRB(
-                            14,
-                            12,
-                            8,
-                            12,
-                          ),
+                          contentPadding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
                         ),
                         onSubmitted: (_) => _confirm(),
                       ),
@@ -206,6 +211,8 @@ class _EditorTextComposerState extends State<_EditorTextComposer> {
                     if (!_isEmpty)
                       IconButton(
                         tooltip: 'Clear',
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
                         onPressed: () {
                           _controller.clear();
                           _focus.requestFocus();
@@ -213,7 +220,7 @@ class _EditorTextComposerState extends State<_EditorTextComposer> {
                         icon: Icon(
                           Icons.cancel_rounded,
                           color: Colors.white.withValues(alpha: 0.45),
-                          size: 20,
+                          size: 18,
                         ),
                       ),
                   ],
@@ -222,13 +229,15 @@ class _EditorTextComposerState extends State<_EditorTextComposer> {
             ),
             // Formatting toolbar (InShot: X · tools · ✓)
             Padding(
-              padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+              padding: const EdgeInsets.fromLTRB(2, 0, 2, 4),
               child: Row(
                 children: [
                   IconButton(
                     tooltip: 'Cancel',
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
                     onPressed: _cancel,
-                    icon: const Icon(Icons.close_rounded, color: Colors.white),
+                    icon: const Icon(Icons.close_rounded, color: Colors.white, size: 20),
                   ),
                   Expanded(
                     child: SingleChildScrollView(
@@ -266,13 +275,15 @@ class _EditorTextComposerState extends State<_EditorTextComposer> {
                   ),
                   IconButton(
                     tooltip: 'Done',
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
                     onPressed: _isEmpty ? null : () => _confirm(),
                     icon: Icon(
                       Icons.check_rounded,
                       color: _isEmpty
                           ? Colors.white.withValues(alpha: 0.3)
                           : home.linkTextColor,
-                      size: 28,
+                      size: 24,
                     ),
                   ),
                 ],
@@ -298,8 +309,8 @@ class _EditorTextComposerState extends State<_EditorTextComposer> {
         borderRadius: BorderRadius.circular(8),
         onTap: () => _selectTool(tool),
         child: Container(
-          width: 42,
-          height: 42,
+          width: 36,
+          height: 36,
           alignment: Alignment.center,
           decoration: BoxDecoration(
             color: selected
@@ -318,7 +329,7 @@ class _EditorTextComposerState extends State<_EditorTextComposer> {
                 )
               : Icon(
                   icon,
-                  size: 22,
+                  size: 19,
                   color: selected ? Colors.white : Colors.white70,
                 ),
         ),

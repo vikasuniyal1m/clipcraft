@@ -176,10 +176,10 @@ void main() {
   });
 
   group('CollageCellTransform', () {
-    test('copyWith clamps scale to 1..3 and pan to -1..1', () {
+    test('copyWith clamps scale to 1..6 and pan to -1..1', () {
       const base = CollageCellTransform();
       final t = base.copyWith(scale: 10, panX: 5, panY: -5);
-      expect(t.scale, 3.0);
+      expect(t.scale, 6.0);
       expect(t.panX, 1.0);
       expect(t.panY, -1.0);
     });

@@ -2,16 +2,28 @@
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../collage/models/collage_project.dart' show CollageCellTransform;
 import '../../projects/models/clip_filter_state.dart';
 import '../../projects/models/sticker_layer.dart';
 import '../../projects/models/text_layer.dart';
+import '../data/photo_draft_repository.dart';
+import '../models/doodle_stroke.dart';
+import '../models/frame_shape.dart';
 import '../models/photo_project.dart';
+
+final photoDraftRepositoryProvider = Provider<PhotoDraftRepository>(
+  (ref) => PhotoDraftRepository(),
+);
+
+/// Id of the draft currently being edited (null for a brand-new photo) —
+/// lets Save-as-Draft overwrite the same entry instead of duplicating it.
+final activePhotoDraftIdProvider = StateProvider<String?>((ref) => null);
 
 /// Holds the in-progress [PhotoProject], or null before an image is picked.
 final photoEditorProvider =
     NotifierProvider<PhotoEditorNotifier, PhotoProject?>(
-  PhotoEditorNotifier.new,
-);
+      PhotoEditorNotifier.new,
+    );
 
 class PhotoEditorNotifier extends Notifier<PhotoProject?> {
   @override
@@ -20,6 +32,11 @@ class PhotoEditorNotifier extends Notifier<PhotoProject?> {
   /// Starts a fresh session with the picked image.
   void start(String imagePath) {
     state = PhotoProject(imagePath: imagePath);
+  }
+
+  /// Resumes an in-progress session saved by [PhotoDraftRepository].
+  void resume(PhotoProject project) {
+    state = project;
   }
 
   /// Clears the session (call after export or when leaving the editor).
@@ -54,16 +71,14 @@ class PhotoEditorNotifier extends Notifier<PhotoProject?> {
     final current = state;
     if (current == null) return;
     state = current.copyWith(
-      textLayers:
-          current.textLayers.where((layer) => layer.id != id).toList(),
+      textLayers: current.textLayers.where((layer) => layer.id != id).toList(),
     );
   }
 
   void addSticker(StickerLayer layer) {
     final current = state;
     if (current == null) return;
-    state =
-        current.copyWith(stickerLayers: [...current.stickerLayers, layer]);
+    state = current.copyWith(stickerLayers: [...current.stickerLayers, layer]);
   }
 
   void updateSticker(StickerLayer layer) {
@@ -81,8 +96,190 @@ class PhotoEditorNotifier extends Notifier<PhotoProject?> {
     final current = state;
     if (current == null) return;
     state = current.copyWith(
-      stickerLayers:
-          current.stickerLayers.where((layer) => layer.id != id).toList(),
+      stickerLayers: current.stickerLayers
+          .where((layer) => layer.id != id)
+          .toList(),
     );
+  }
+
+  /// Adds a picture-in-picture overlay — just a non-emoji [StickerLayer]
+  /// pointing at [imagePath].
+  void addPipImage(String imagePath) {
+    final current = state;
+    if (current == null) return;
+    final layer = StickerLayer(
+      id: StickerLayer.newId(),
+      stickerId: 'image',
+      timelineStartMs: 0,
+      sourcePath: imagePath,
+      scale: 0.5,
+    );
+    state = current.copyWith(stickerLayers: [...current.stickerLayers, layer]);
+  }
+
+  void rotateClockwise() {
+    final current = state;
+    if (current == null) return;
+    state = current.copyWith(
+      rotationQuarterTurns: current.rotationQuarterTurns + 1,
+    );
+  }
+
+  void toggleFlipH() {
+    final current = state;
+    if (current == null) return;
+    state = current.copyWith(flipH: !current.flipH);
+  }
+
+  void setCropRatio(double? ratio) {
+    final current = state;
+    if (current == null) return;
+    state = ratio == null
+        ? current.copyWith(clearCropRatio: true)
+        : current.copyWith(cropRatio: ratio);
+  }
+
+  /// Undoes every crop adjustment — ratio, drag-box, and pinch pan/zoom —
+  /// back to the original, uncropped photo.
+  void resetCrop() {
+    final current = state;
+    if (current == null) return;
+    state = current.copyWith(
+      clearCropRatio: true,
+      cropBox: PhotoCropBox.full,
+      cropImageTransform: CollageCellTransform.identity,
+    );
+  }
+
+  void setCanvasRatio(double? ratio) {
+    final current = state;
+    if (current == null) return;
+    state = ratio == null
+        ? current.copyWith(clearCanvasRatio: true)
+        : current.copyWith(canvasRatio: ratio);
+  }
+
+  /// Default inset applied the first time a background is chosen, so the
+  /// effect is visible immediately without the user having to also find
+  /// and drag the Padding slider.
+  static const _kDefaultBackgroundPadding = 0.1;
+
+  void setCanvasBackgroundColor(int argb) {
+    final current = state;
+    if (current == null) return;
+    state = current.copyWith(
+      canvasBackgroundColor: argb,
+      clearBackgroundFill: true,
+      canvasPadding: current.canvasPadding > 0
+          ? null
+          : _kDefaultBackgroundPadding,
+    );
+  }
+
+  void setBackgroundFill(String? presetId) {
+    final current = state;
+    if (current == null) return;
+    state = presetId == null
+        ? current.copyWith(clearBackgroundFill: true)
+        : current.copyWith(
+            backgroundFillId: presetId,
+            canvasPadding: current.canvasPadding > 0
+                ? null
+                : _kDefaultBackgroundPadding,
+          );
+  }
+
+  void setCanvasPadding(double value) {
+    final current = state;
+    if (current == null) return;
+    state = current.copyWith(canvasPadding: value.clamp(0.0, 0.4));
+  }
+
+  void setFrame(int? color, {double? width}) {
+    final current = state;
+    if (current == null) return;
+    state = color == null
+        ? current.copyWith(clearFrameColor: true, frameWidth: width)
+        : current.copyWith(frameColor: color, frameWidth: width);
+  }
+
+  void addDoodleStroke(DoodleStroke stroke) {
+    final current = state;
+    if (current == null) return;
+    state = current.copyWith(doodleStrokes: [...current.doodleStrokes, stroke]);
+  }
+
+  void appendToLastDoodleStroke(DoodlePoint point) {
+    final current = state;
+    if (current == null || current.doodleStrokes.isEmpty) return;
+    final strokes = [...current.doodleStrokes];
+    strokes[strokes.length - 1] = strokes.last.withPoint(point);
+    state = current.copyWith(doodleStrokes: strokes);
+  }
+
+  void undoLastDoodleStroke() {
+    final current = state;
+    if (current == null || current.doodleStrokes.isEmpty) return;
+    final strokes = [...current.doodleStrokes]..removeLast();
+    state = current.copyWith(doodleStrokes: strokes);
+  }
+
+  void clearDoodle() {
+    final current = state;
+    if (current == null) return;
+    state = current.copyWith(doodleStrokes: const []);
+  }
+
+  void setEffect(String? id) {
+    final current = state;
+    if (current == null) return;
+    state = id == null
+        ? current.copyWith(clearEffect: true)
+        : current.copyWith(effectId: id);
+  }
+
+  void setEffectIntensity(double value) {
+    final current = state;
+    if (current == null) return;
+    state = current.copyWith(effectIntensity: value.clamp(0.0, 1.0));
+  }
+
+  void setFrameShape(FrameShapeId id) {
+    final current = state;
+    if (current == null) return;
+    state = current.copyWith(
+      frameShapeId: id,
+      // Not .identity — at scale 1.0 cover-fit leaves ZERO slack to pan, so
+      // dragging right after picking a shape does nothing until the user
+      // first pinches in manually. Starting slightly zoomed in gives
+      // immediate room to reposition (e.g. center a face) without that.
+      frameImageTransform: id == FrameShapeId.none
+          ? CollageCellTransform.identity
+          : const CollageCellTransform(scale: 1.35),
+    );
+  }
+
+  void setFrameShapeScale(double value) {
+    final current = state;
+    if (current == null) return;
+    state = current.copyWith(frameShapeScale: value.clamp(0.3, 1.0));
+  }
+
+  void setFrameImageTransform(CollageCellTransform transform) {
+    final current = state;
+    if (current == null) return;
+    state = current.copyWith(frameImageTransform: transform);
+  }
+
+  void setCropImageTransform(CollageCellTransform transform) {
+    final current = state;
+    if (current == null) return;
+    state = current.copyWith(cropImageTransform: transform);
+  }
+
+  void setCropBox(PhotoCropBox box) {
+    final current = state;
+    if (current == null) return;
+    state = current.copyWith(cropBox: box);
   }
 }

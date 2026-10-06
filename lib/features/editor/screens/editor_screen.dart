@@ -3142,6 +3142,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
 
     return Scaffold(
       backgroundColor: home.pageBackgroundGradientEnd,
+      // The text composer is a bottom sheet that already pads itself above
+      // the keyboard (see showEditorTextInputDialog) — letting the Scaffold
+      // also resize would squeeze the whole canvas/preview upward.
+      resizeToAvoidBottomInset: false,
       body: Stack(
         fit: StackFit.expand,
         children: [

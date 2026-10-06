@@ -37,7 +37,7 @@ class CollageCellTransform {
     bool? flipV,
   }) {
     return CollageCellTransform(
-      scale: (scale ?? this.scale).clamp(1.0, 3.0),
+      scale: (scale ?? this.scale).clamp(1.0, 6.0),
       panX: (panX ?? this.panX).clamp(-1.0, 1.0),
       panY: (panY ?? this.panY).clamp(-1.0, 1.0),
       quarterTurns: (quarterTurns ?? this.quarterTurns) % 4,
@@ -50,6 +50,27 @@ class CollageCellTransform {
       copyWith(quarterTurns: (quarterTurns + 1) % 4);
 
   static const identity = CollageCellTransform();
+
+  factory CollageCellTransform.fromJson(Map<String, dynamic>? json) {
+    if (json == null) return identity;
+    return CollageCellTransform(
+      scale: (json['scale'] as num?)?.toDouble() ?? 1.0,
+      panX: (json['panX'] as num?)?.toDouble() ?? 0.0,
+      panY: (json['panY'] as num?)?.toDouble() ?? 0.0,
+      quarterTurns: json['quarterTurns'] as int? ?? 0,
+      flipH: json['flipH'] as bool? ?? false,
+      flipV: json['flipV'] as bool? ?? false,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'scale': scale,
+    'panX': panX,
+    'panY': panY,
+    'quarterTurns': quarterTurns,
+    'flipH': flipH,
+    'flipV': flipV,
+  };
 }
 
 /// A single collage editing session (not persisted — export-and-discard,
@@ -156,8 +177,7 @@ class CollageProject {
   CollageProject withCornerRadius(double value) =>
       _copyWith(cornerRadius: value.clamp(0.0, 60.0));
 
-  CollageProject withCanvasRatio(double ratio) =>
-      _copyWith(canvasRatio: ratio);
+  CollageProject withCanvasRatio(double ratio) => _copyWith(canvasRatio: ratio);
 
   CollageProject withLayout(CollageLayout newLayout) {
     // Carry over images + transforms into matching cell indices; drop/pad.

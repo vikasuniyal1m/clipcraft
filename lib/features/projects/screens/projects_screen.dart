@@ -1,6 +1,7 @@
 // Projects tab — InShot-style editor home with create actions.
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -16,7 +17,13 @@ import '../../../core/widgets/custom_dialog.dart';
 import '../../../core/widgets/error_state_widget.dart';
 import '../../../core/widgets/loading_indicator.dart';
 import '../../collage/models/collage_layout.dart';
+import '../../collage/models/collage_mode.dart';
+import '../../collage/providers/ai_blend_provider.dart';
 import '../../collage/providers/collage_provider.dart';
+import '../../collage/providers/freestyle_provider.dart';
+import '../../collage/providers/stitch_provider.dart';
+import '../../collage/widgets/collage_entry_sheet.dart';
+import '../../photo/data/photo_draft_repository.dart';
 import '../../photo/providers/photo_editor_provider.dart';
 import '../models/editor_project.dart';
 import '../providers/project_action_provider.dart';
@@ -54,17 +61,135 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen> {
   }
 
   Future<void> _openPhotoEntry() async {
-    final picked =
-        await ImagePicker().pickImage(source: ImageSource.gallery);
+    final drafts = await ref.read(photoDraftRepositoryProvider).listDrafts();
+    if (!mounted) return;
+
+    if (drafts.isNotEmpty) {
+      final choice = await _showPhotoEntrySheet(drafts);
+      if (!mounted || choice == null) return;
+      if (choice == _newPhotoChoice) {
+        await _pickNewPhoto();
+      } else {
+        await _resumePhotoDraft(choice);
+      }
+      return;
+    }
+    await _pickNewPhoto();
+  }
+
+  static const _newPhotoChoice = '__new__';
+
+  Future<void> _pickNewPhoto() async {
+    final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
     if (!mounted || picked == null) return;
+    ref.read(activePhotoDraftIdProvider.notifier).state = null;
     ref.read(photoEditorProvider.notifier).start(picked.path);
     if (!mounted) return;
     await context.push(AppRoutes.photoEditor);
   }
 
+  Future<void> _resumePhotoDraft(String draftId) async {
+    final project = await ref
+        .read(photoDraftRepositoryProvider)
+        .loadDraft(draftId);
+    if (!mounted || project == null) return;
+    ref.read(activePhotoDraftIdProvider.notifier).state = draftId;
+    ref.read(photoEditorProvider.notifier).resume(project);
+    if (!mounted) return;
+    await context.push(AppRoutes.photoEditor);
+  }
+
+  /// Returns [_newPhotoChoice], a draft id, or null (dismissed).
+  Future<String?> _showPhotoEntrySheet(List<PhotoDraftSummary> drafts) {
+    final home = context.editorHomeTheme;
+    return showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: home.createCardColor,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (context) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'Photo',
+                  style: TextStyle(
+                    color: home.brandTextColor,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 16,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(
+                    Icons.add_photo_alternate_rounded,
+                    color: home.linkTextColor,
+                  ),
+                  title: Text(
+                    'New Photo',
+                    style: TextStyle(color: home.brandTextColor),
+                  ),
+                  onTap: () => Navigator.of(context).pop(_newPhotoChoice),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Resume a draft',
+                  style: TextStyle(color: home.actionLabelColor, fontSize: 12),
+                ),
+                const SizedBox(height: 8),
+                SizedBox(
+                  height: 96,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: drafts.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: 10),
+                    itemBuilder: (context, index) {
+                      final draft = drafts[index];
+                      return GestureDetector(
+                        onTap: () => Navigator.of(context).pop(draft.id),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(10),
+                          child: Image.file(
+                            File(draft.thumbnailPath),
+                            width: 80,
+                            height: 96,
+                            fit: BoxFit.cover,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   Future<void> _openCollageEntry() async {
-    ref.read(collageProvider.notifier).start(kCollageLayouts.first);
-    await context.push(AppRoutes.collageEditor);
+    final mode = await showCollageEntrySheet(context: context);
+    if (!mounted || mode == null) return;
+    switch (mode) {
+      case CollageMode.grid:
+        ref.read(collageProvider.notifier).start(kCollageLayouts.first);
+      case CollageMode.freestyle:
+        ref.read(freestyleProvider.notifier).start();
+      case CollageMode.stitch:
+        ref.read(stitchProvider.notifier).start();
+      case CollageMode.aiBlend:
+        ref.read(aiBlendProvider.notifier).start();
+    }
+    if (!mounted) return;
+    await context.push(AppRoutes.collageEditor, extra: mode);
   }
 
   Future<void> _confirmDelete(EditorProject project) async {
@@ -86,10 +211,9 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen> {
       initialName: project.name,
     );
     if (newName == null || newName.isEmpty || !mounted) return;
-    await ref.read(projectActionProvider.notifier).renameProject(
-          id: project.id,
-          name: newName,
-        );
+    await ref
+        .read(projectActionProvider.notifier)
+        .renameProject(id: project.id, name: newName);
   }
 
   @override
@@ -136,8 +260,7 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen> {
                             isBusy: isBusy,
                             onVideoTap: _openVideoEntry,
                             onPhotoTap: _openPhotoEntry,
-                            onCollageTap: () =>
-                                unawaited(_openCollageEntry()),
+                            onCollageTap: () => unawaited(_openCollageEntry()),
                           ),
                           const SizedBox(height: 28),
                           const WhatsNewSection(),

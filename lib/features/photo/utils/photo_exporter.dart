@@ -1,6 +1,7 @@
-// Composites a [PhotoProject] (base image + filter + text/sticker layers)
-// into a single PNG using dart:ui, reusing the same overlay rasterizers the
-// video exporter uses for text/sticker PNGs.
+// Composites a [PhotoProject] (base image + crop/rotate/canvas/frame/doodle
+// + filter + text/sticker layers) into a single PNG using dart:ui, reusing
+// the same overlay rasterizers the video exporter uses for text/sticker
+// PNGs, and the same cover-fit crop math as the collage exporter.
 
 import 'dart:io';
 import 'dart:math' as math;
@@ -11,6 +12,7 @@ import 'package:path_provider/path_provider.dart';
 import '../../export/utils/text_layer_rasterizer.dart';
 import '../../projects/models/filter_catalog.dart';
 import '../models/photo_project.dart';
+import 'photo_compositor.dart';
 
 /// Renders [project] to a PNG file and returns its path.
 Future<String> exportPhotoProject(PhotoProject project) async {
@@ -19,25 +21,35 @@ Future<String> exportPhotoProject(PhotoProject project) async {
   final sourceFrame = await sourceCodec.getNextFrame();
   final sourceImage = sourceFrame.image;
 
-  final width = sourceImage.width;
-  final height = sourceImage.height;
+  final layout = computePhotoLayout(
+    project,
+    sourceImage.width.toDouble(),
+    sourceImage.height.toDouble(),
+  );
+  final width = layout.canvasWidth.round();
+  final height = layout.canvasHeight.round();
+  final canvasRect = ui.Rect.fromLTWH(
+    0,
+    0,
+    width.toDouble(),
+    height.toDouble(),
+  );
 
   final recorder = ui.PictureRecorder();
-  final canvas = ui.Canvas(
-    recorder,
-    ui.Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble()),
-  );
+  final canvas = ui.Canvas(recorder, canvasRect);
 
   final look = project.filter.toPreviewLook(
     filterPresetName: FilterCatalog.presetNameForId(project.filter.filterId),
   );
-  final paint = ui.Paint()
+  final filterPaint = ui.Paint()
     ..colorFilter = ui.ColorFilter.matrix(look.colorMatrix());
-  canvas.drawImageRect(
-    sourceImage,
-    ui.Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble()),
-    ui.Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble()),
-    paint,
+
+  paintPhotoBase(
+    canvas: canvas,
+    image: sourceImage,
+    project: project,
+    layout: layout,
+    filterPaint: filterPaint,
   );
   sourceImage.dispose();
 
@@ -87,8 +99,7 @@ Future<String> exportPhotoProject(PhotoProject project) async {
 
   final picture = recorder.endRecording();
   final finalImage = await picture.toImage(width, height);
-  final byteData =
-      await finalImage.toByteData(format: ui.ImageByteFormat.png);
+  final byteData = await finalImage.toByteData(format: ui.ImageByteFormat.png);
   finalImage.dispose();
   picture.dispose();
 
