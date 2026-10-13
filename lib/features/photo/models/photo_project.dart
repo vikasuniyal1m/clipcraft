@@ -7,6 +7,7 @@ import '../../projects/models/sticker_layer.dart';
 import '../../projects/models/text_layer.dart';
 import '../ml/face_beauty_processor.dart' show FaceBeautyMode;
 import '../ml/object_detection_processor.dart' show ObjectDetectionMode;
+import '../ml/pose_detection_processor.dart' show PoseOverlayMode;
 import '../ml/selfie_cutout_processor.dart' show SelfieCutoutMode;
 import 'doodle_stroke.dart';
 import 'frame_shape.dart';
@@ -111,6 +112,8 @@ class PhotoProject {
     this.faceBeautyImagePath,
     this.objectMode = ObjectDetectionMode.none,
     this.objectImagePath,
+    this.poseMode = PoseOverlayMode.none,
+    this.poseImagePath,
   });
 
   /// Local file path of the source image.
@@ -149,11 +152,23 @@ class PhotoProject {
   /// while a newly-picked mode is still processing.
   final String? objectImagePath;
 
+  /// Pose-skeleton overlay bake; `none` = no overlay. Mutually exclusive
+  /// with the other three ML bakes for the same reason as [objectMode].
+  final PoseOverlayMode poseMode;
+
+  /// Baked-in result for [poseMode] — null while it's `none`, or briefly
+  /// while a newly-picked mode is still processing.
+  final String? poseImagePath;
+
   /// What every renderer (preview/export/thumbnails) should actually
-  /// decode — whichever ML bake (face beauty, cutout, or object
-  /// detection) is ready, otherwise the plain source.
+  /// decode — whichever ML bake (face beauty, cutout, object detection, or
+  /// pose) is ready, otherwise the plain source.
   String get renderImagePath =>
-      faceBeautyImagePath ?? cutoutImagePath ?? objectImagePath ?? imagePath;
+      faceBeautyImagePath ??
+      cutoutImagePath ??
+      objectImagePath ??
+      poseImagePath ??
+      imagePath;
 
   /// Color filter / adjustments applied to the whole image.
   final ClipFilterState filter;
@@ -283,6 +298,9 @@ class PhotoProject {
     ObjectDetectionMode? objectMode,
     String? objectImagePath,
     bool clearObjectMode = false,
+    PoseOverlayMode? poseMode,
+    String? poseImagePath,
+    bool clearPoseMode = false,
   }) {
     return PhotoProject(
       imagePath: imagePath ?? this.imagePath,
@@ -339,6 +357,12 @@ class PhotoProject {
       objectImagePath: clearObjectMode
           ? null
           : (objectImagePath ?? this.objectImagePath),
+      poseMode: clearPoseMode
+          ? PoseOverlayMode.none
+          : (poseMode ?? this.poseMode),
+      poseImagePath: clearPoseMode
+          ? null
+          : (poseImagePath ?? this.poseImagePath),
     );
   }
 
@@ -412,6 +436,11 @@ class PhotoProject {
         orElse: () => ObjectDetectionMode.none,
       ),
       objectImagePath: json['objectImagePath'] as String?,
+      poseMode: PoseOverlayMode.values.firstWhere(
+        (v) => v.name == json['poseMode'],
+        orElse: () => PoseOverlayMode.none,
+      ),
+      poseImagePath: json['poseImagePath'] as String?,
     );
   }
 
@@ -445,5 +474,7 @@ class PhotoProject {
       'faceBeautyImagePath': faceBeautyImagePath,
     'objectMode': objectMode.name,
     if (objectImagePath != null) 'objectImagePath': objectImagePath,
+    'poseMode': poseMode.name,
+    if (poseImagePath != null) 'poseImagePath': poseImagePath,
   };
 }

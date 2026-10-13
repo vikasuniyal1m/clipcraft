@@ -8,6 +8,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gal/gal.dart';
 import 'package:image_picker/image_picker.dart';
@@ -30,8 +31,11 @@ import '../models/background_fill.dart';
 import '../models/doodle_stroke.dart';
 import '../models/effect_catalog.dart';
 import '../ml/face_beauty_processor.dart';
+import '../ml/image_labeling_processor.dart';
 import '../ml/object_detection_processor.dart';
+import '../ml/pose_detection_processor.dart';
 import '../ml/selfie_cutout_processor.dart';
+import '../ml/text_scan_processor.dart';
 import '../models/frame_shape.dart';
 import '../models/photo_project.dart';
 import '../providers/photo_editor_provider.dart';
@@ -55,6 +59,7 @@ enum _PhotoTool {
   faceBeauty,
   object,
   lottie,
+  pose,
 }
 
 const _kCropRatios = <(String, double?)>[
@@ -439,6 +444,143 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
     ref.read(photoEditorProvider.notifier).addSticker(layer);
     _selectSticker(layer.id);
     setState(() => _tool = _PhotoTool.none);
+  }
+
+  /// ML-Kit OCR: scans the current photo for text and drops each detected
+  /// block in as its own editable [TextLayer], positioned at that block's
+  /// location in the photo — so a photographed quote/sign/caption can be
+  /// edited as text instead of retyped from scratch.
+  Future<void> _scanTextFromPhoto() async {
+    final image = _sourceImage;
+    final project = ref.read(photoEditorProvider);
+    if (image == null || project == null) return;
+    if (ref.read(photoTextScanBusyProvider)) return;
+    ref.read(photoTextScanBusyProvider.notifier).state = true;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Scanning photo for text…'),
+        duration: Duration(seconds: 2),
+      ),
+    );
+    try {
+      final blocks = await TextScanProcessor.scan(
+        sourcePath: project.renderImagePath,
+        imageWidth: image.width,
+        imageHeight: image.height,
+      );
+      final notifier = ref.read(photoEditorProvider.notifier);
+      for (final block in blocks) {
+        notifier.addText(
+          TextLayer(
+            id: TextLayer.newId(),
+            text: block.text,
+            timelineStartMs: 0,
+            x: (block.centerXFraction * 2 - 1).clamp(-1.0, 1.0),
+            y: (block.centerYFraction * 2 - 1).clamp(-1.0, 1.0),
+          ),
+        );
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            blocks.length == 1
+                ? 'Added 1 text block from the photo.'
+                : 'Added ${blocks.length} text blocks from the photo.',
+          ),
+        ),
+      );
+    } on NoTextFoundException {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No text found in this photo.')),
+      );
+    } finally {
+      ref.read(photoTextScanBusyProvider.notifier).state = false;
+    }
+  }
+
+  /// ML-Kit image labeling: identifies what's in the photo and shows it as
+  /// copyable hashtags — saves having to think up tags for sharing.
+  Future<void> _suggestHashtags() async {
+    final project = ref.read(photoEditorProvider);
+    if (project == null) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Analyzing photo…'),
+        duration: Duration(seconds: 2),
+      ),
+    );
+    try {
+      final tags = await ImageLabelingProcessor.suggestHashtags(
+        project.renderImagePath,
+      );
+      if (!mounted) return;
+      _showHashtagSheet(tags);
+    } on NoLabelsFoundException {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Could not identify anything in this photo.'),
+        ),
+      );
+    }
+  }
+
+  void _showHashtagSheet(List<String> tags) {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF1C1C1E),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Suggested hashtags',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final tag in tags)
+                    Chip(
+                      label: Text(tag),
+                      backgroundColor: Colors.white12,
+                      labelStyle: const TextStyle(color: Colors.white),
+                      side: BorderSide.none,
+                    ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton(
+                  onPressed: () {
+                    Clipboard.setData(ClipboardData(text: tags.join(' ')));
+                    ScaffoldMessenger.of(sheetContext).showSnackBar(
+                      const SnackBar(content: Text('Copied to clipboard')),
+                    );
+                  },
+                  child: const Text('Copy All'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _onSavePressed() async {
@@ -1276,6 +1418,8 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
         );
       case _PhotoTool.object:
         return SizedBox(height: panelHeight, child: _buildObjectPanel(project));
+      case _PhotoTool.pose:
+        return SizedBox(height: panelHeight, child: _buildPosePanel(project));
       case _PhotoTool.lottie:
         return SizedBox(height: panelHeight, child: _buildLottiePanel());
       case _PhotoTool.text:
@@ -1567,6 +1711,73 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
               },
             ),
           ),
+        ],
+      ),
+    );
+  }
+
+  static const _kPoseOptions = <(PoseOverlayMode, String, IconData)>[
+    (PoseOverlayMode.none, 'Original', Icons.image_outlined),
+    (PoseOverlayMode.skeleton, 'Skeleton', Icons.accessibility_new),
+  ];
+
+  /// ML-Kit pose detection: bakes a joint/bone skeleton overlay onto the
+  /// photo, written to [PhotoProject.poseImagePath].
+  Widget _buildPosePanel(PhotoProject project) {
+    final busy = ref.watch(photoPoseBusyProvider);
+    final error = ref.watch(photoPoseErrorProvider);
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _buildPanelHeader('Pose'),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (final option in _kPoseOptions)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 10),
+                    child: _CutoutOptionChip(
+                      label: option.$2,
+                      icon: option.$3,
+                      selected: project.poseMode == option.$1,
+                      busy: busy,
+                      onTap: () => ref
+                          .read(photoEditorProvider.notifier)
+                          .setPoseMode(option.$1),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          if (busy)
+            const Padding(
+              padding: EdgeInsets.only(top: 12),
+              child: Row(
+                children: [
+                  SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                  SizedBox(width: 10),
+                  Text(
+                    'Detecting pose…',
+                    style: TextStyle(color: Colors.white54, fontSize: 12),
+                  ),
+                ],
+              ),
+            ),
+          if (!busy && error != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: Text(
+                error,
+                style: const TextStyle(color: Colors.orangeAccent, fontSize: 12),
+              ),
+            ),
         ],
       ),
     );
@@ -2410,6 +2621,24 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
               label: 'Object',
               active: _tool == _PhotoTool.object,
               onTap: () => _setTool(_PhotoTool.object),
+            ),
+            _ToolBarButton(
+              icon: Icons.text_snippet_outlined,
+              label: 'Scan Text',
+              active: false,
+              onTap: () => unawaited(_scanTextFromPhoto()),
+            ),
+            _ToolBarButton(
+              icon: Icons.sell_outlined,
+              label: 'Tags',
+              active: false,
+              onTap: () => unawaited(_suggestHashtags()),
+            ),
+            _ToolBarButton(
+              icon: Icons.accessibility_new,
+              label: 'Pose',
+              active: _tool == _PhotoTool.pose,
+              onTap: () => _setTool(_PhotoTool.pose),
             ),
             _ToolBarButton(
               icon: Icons.brush_outlined,

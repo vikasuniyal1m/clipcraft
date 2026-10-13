@@ -9,6 +9,7 @@ import '../../projects/models/text_layer.dart';
 import '../data/photo_draft_repository.dart';
 import '../ml/face_beauty_processor.dart';
 import '../ml/object_detection_processor.dart';
+import '../ml/pose_detection_processor.dart';
 import '../ml/selfie_cutout_processor.dart';
 import '../models/doodle_stroke.dart';
 import '../models/frame_shape.dart';
@@ -38,6 +39,15 @@ final photoObjectBusyProvider = StateProvider<bool>((ref) => false);
 /// "No object detected", or "Cropped to: dog") — the UI shows it as a
 /// SnackBar and should clear it back to null once shown.
 final photoObjectMessageProvider = StateProvider<String?>((ref) => null);
+
+/// True while OCR text scanning is running.
+final photoTextScanBusyProvider = StateProvider<bool>((ref) => false);
+
+/// True while pose detection is running.
+final photoPoseBusyProvider = StateProvider<bool>((ref) => false);
+
+/// Set when ML Kit found no body pose in the photo.
+final photoPoseErrorProvider = StateProvider<String?>((ref) => null);
 
 /// Id of the draft currently being edited (null for a brand-new photo) —
 /// lets Save-as-Draft overwrite the same entry instead of duplicating it.
@@ -338,6 +348,7 @@ class PhotoEditorNotifier extends Notifier<PhotoProject?> {
       cutoutImagePath: null,
       clearFaceBeauty: true,
       clearObjectMode: true,
+      clearPoseMode: true,
     );
     try {
       final outPath = await SelfieCutoutProcessor.process(
@@ -374,6 +385,7 @@ class PhotoEditorNotifier extends Notifier<PhotoProject?> {
       faceBeautyImagePath: null,
       clearCutout: true,
       clearObjectMode: true,
+      clearPoseMode: true,
     );
     try {
       final outPath = await FaceBeautyProcessor.process(
@@ -433,6 +445,7 @@ class PhotoEditorNotifier extends Notifier<PhotoProject?> {
       objectImagePath: null,
       clearCutout: true,
       clearFaceBeauty: true,
+      clearPoseMode: true,
     );
     try {
       final outPath = await ObjectDetectionProcessor.process(
@@ -449,6 +462,43 @@ class PhotoEditorNotifier extends Notifier<PhotoProject?> {
           'No object detected in this photo.';
     } finally {
       ref.read(photoObjectBusyProvider.notifier).state = false;
+    }
+  }
+
+  /// Runs ML Kit pose detection and bakes a skeleton overlay into a new
+  /// file. Sets [photoPoseErrorProvider] instead of throwing when no body
+  /// pose is found.
+  Future<void> setPoseMode(PoseOverlayMode mode) async {
+    final current = state;
+    if (current == null) return;
+    if (mode == PoseOverlayMode.none) {
+      state = current.copyWith(clearPoseMode: true);
+      return;
+    }
+    if (ref.read(photoPoseBusyProvider)) return;
+    ref.read(photoPoseBusyProvider.notifier).state = true;
+    ref.read(photoPoseErrorProvider.notifier).state = null;
+    state = current.copyWith(
+      poseMode: mode,
+      poseImagePath: null,
+      clearCutout: true,
+      clearFaceBeauty: true,
+      clearObjectMode: true,
+    );
+    try {
+      final outPath = await PoseDetectionProcessor.bakeSkeleton(
+        current.imagePath,
+      );
+      if (state?.imagePath != current.imagePath) return;
+      state = state?.copyWith(poseMode: mode, poseImagePath: outPath);
+    } on NoPoseDetectedException {
+      if (state?.imagePath == current.imagePath) {
+        state = state?.copyWith(clearPoseMode: true);
+      }
+      ref.read(photoPoseErrorProvider.notifier).state =
+          'No body pose detected in this photo.';
+    } finally {
+      ref.read(photoPoseBusyProvider.notifier).state = false;
     }
   }
 
