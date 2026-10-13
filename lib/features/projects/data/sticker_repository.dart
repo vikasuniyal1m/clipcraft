@@ -10,6 +10,7 @@ import '../models/sticker.dart' as sticker_model;
 import 'emoji_catalog.dart';
 import 'gif_catalog.dart';
 import 'i_sticker_repository.dart';
+import 'lottie_sticker_catalog.dart';
 import 'sticker_image_format.dart';
 
 /// Mock implementation of [IStickerRepository] with local sticker data.
@@ -248,6 +249,8 @@ class StickerRepository implements IStickerRepository {
     ...kEmojiStickers,
     // GIF
     ...kGifStickers,
+    // Lottie (bundled vector animations)
+    ...kLottieStickers,
     // Arrows
     _glyphSticker(id: 'arrow_001', name: 'Arrow Up', glyph: '⬆️', category: sticker_model.StickerCategory.arrows),
     _glyphSticker(id: 'arrow_002', name: 'Arrow Down', glyph: '⬇️', category: sticker_model.StickerCategory.arrows),

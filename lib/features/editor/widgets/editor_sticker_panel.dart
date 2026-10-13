@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:lottie/lottie.dart';
 
 import '../../../core/api/api_result.dart';
 import '../../../core/theme/editor_home_theme.dart';
@@ -520,7 +521,7 @@ class _EditorStickerPanelState extends ConsumerState<EditorStickerPanel>
         child: Stack(
           alignment: Alignment.center,
           children: [
-            if (sticker.isAnimated)
+            if (sticker.isAnimated && !sticker.isLottie)
               Positioned(
                 top: 4,
                 right: 4,
@@ -546,26 +547,38 @@ class _EditorStickerPanelState extends ConsumerState<EditorStickerPanel>
                       sticker.source,
                       style: TextStyle(fontSize: isRecent ? 28 : 32),
                     )
-                  : sticker.isGif
-                      ? _NetworkOrFileThumb(
-                          source: sticker.thumbnail.isNotEmpty
-                              ? sticker.thumbnail
-                              : sticker.source,
-                          size: isRecent ? 40.0 : 48.0,
-                          fallbackIcon: Icons.gif_box_rounded,
+                  : sticker.isLottie
+                      ? Lottie.asset(
+                          sticker.source,
+                          width: isRecent ? 40.0 : 48.0,
+                          height: isRecent ? 40.0 : 48.0,
+                          fit: BoxFit.contain,
+                          repeat: true,
+                          errorBuilder: (_, _, _) => Icon(
+                            Icons.animation_rounded,
+                            size: isRecent ? 32.0 : 40.0,
+                          ),
                         )
-                      : _isCustomSticker(sticker)
-                          ? _CustomStickerImage(
-                              sticker: sticker,
-                              size: isRecent ? 32.0 : 40.0,
-                            )
-                          : _NetworkOrFileThumb(
+                      : sticker.isGif
+                          ? _NetworkOrFileThumb(
                               source: sticker.thumbnail.isNotEmpty
                                   ? sticker.thumbnail
                                   : sticker.source,
-                              size: isRecent ? 32.0 : 40.0,
-                              fallbackIcon: _getCategoryIcon(sticker.category),
-                            ),
+                              size: isRecent ? 40.0 : 48.0,
+                              fallbackIcon: Icons.gif_box_rounded,
+                            )
+                          : _isCustomSticker(sticker)
+                              ? _CustomStickerImage(
+                                  sticker: sticker,
+                                  size: isRecent ? 32.0 : 40.0,
+                                )
+                              : _NetworkOrFileThumb(
+                                  source: sticker.thumbnail.isNotEmpty
+                                      ? sticker.thumbnail
+                                      : sticker.source,
+                                  size: isRecent ? 32.0 : 40.0,
+                                  fallbackIcon: _getCategoryIcon(sticker.category),
+                                ),
             ),
           ],
         ),
@@ -688,6 +701,8 @@ class _EditorStickerPanelState extends ConsumerState<EditorStickerPanel>
         return 'Seasonal';
       case sticker_model.StickerCategory.myStickers:
         return 'My Stickers';
+      case sticker_model.StickerCategory.lottie:
+        return 'Animated';
     }
   }
 
@@ -715,6 +730,8 @@ class _EditorStickerPanelState extends ConsumerState<EditorStickerPanel>
         return Icons.ac_unit_rounded;
       case sticker_model.StickerCategory.myStickers:
         return Icons.upload_file_rounded;
+      case sticker_model.StickerCategory.lottie:
+        return Icons.animation_rounded;
     }
   }
 }

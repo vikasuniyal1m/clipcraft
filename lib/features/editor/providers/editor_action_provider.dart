@@ -2209,11 +2209,14 @@ class EditorActionNotifier extends AsyncNotifier<void> {
             await ref.read(stickerRepositoryProvider).getStickerById(stickerId);
         String? glyph;
         String? sourcePath;
+        String? lottieAssetPath;
         var isAnimated = false;
         switch (stickerResult) {
           case Success(:final data):
             if (data.isEmoji) {
               glyph = data.source;
+            } else if (data.isLottie) {
+              lottieAssetPath = data.source;
             } else {
               // Local files, assets, and remote GIF/image URLs.
               sourcePath = data.source;
@@ -2230,6 +2233,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
           glyph: glyph,
           sourcePath: sourcePath,
           isAnimated: isAnimated,
+          lottieAssetPath: lottieAssetPath,
           x: 0.12,
           y: -0.18,
         );
@@ -2272,11 +2276,14 @@ class EditorActionNotifier extends AsyncNotifier<void> {
             await ref.read(stickerRepositoryProvider).getStickerById(stickerId);
         String? glyph;
         String? sourcePath;
+        String? lottieAssetPath;
         var isAnimated = false;
         switch (stickerResult) {
           case Success(:final data):
             if (data.isEmoji) {
               glyph = data.source;
+            } else if (data.isLottie) {
+              lottieAssetPath = data.source;
             } else {
               sourcePath = data.source;
               isAnimated = data.isGif || data.isAnimated;
@@ -2302,6 +2309,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
           glyph: glyph,
           sourcePath: sourcePath,
           isAnimated: isAnimated,
+          lottieAssetPath: lottieAssetPath,
         );
         final saveResult = await _persist(projectId, data.copyWith(stickerLayers: layers));
         switch (saveResult) {

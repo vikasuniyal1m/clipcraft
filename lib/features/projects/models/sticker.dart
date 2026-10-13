@@ -13,13 +13,16 @@ enum StickerCategory {
   shapes,
   seasonal,
   myStickers,
+  lottie,
 }
 
-/// Sticker type (static image or animated GIF).
+/// Sticker type (static image, animated GIF, emoji, or a vector Lottie
+/// animation).
 enum StickerType {
   image,
   gif,
   emoji,
+  lottie,
 }
 
 /// A sticker asset that can be added to the timeline.
@@ -92,6 +95,9 @@ class Sticker {
 
   /// Whether this catalog item is a unicode emoji sticker.
   bool get isEmoji => type == StickerType.emoji;
+
+  /// Whether this catalog item is a bundled Lottie (vector) animation.
+  bool get isLottie => type == StickerType.lottie;
 
   /// Whether [source] is a sandboxed image file (imported custom sticker).
   bool get isLocalFile {
@@ -175,6 +181,8 @@ class Sticker {
         return 'Seasonal';
       case StickerCategory.myStickers:
         return 'My Stickers';
+      case StickerCategory.lottie:
+        return 'Animated';
     }
   }
 
@@ -187,6 +195,8 @@ class Sticker {
         return 'GIF';
       case StickerType.emoji:
         return 'Emoji';
+      case StickerType.lottie:
+        return 'Lottie';
     }
   }
 }

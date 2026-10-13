@@ -8,7 +8,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lottie/lottie.dart';
 
-import '../../../lib/features/editor/data/lottie_catalog.dart';
+import 'package:flutter_starter_kit/features/editor/data/lottie_catalog.dart';
 
 void main() {
   for (final def in kLottieStickerCatalog) {

@@ -60,6 +60,22 @@ List<ExportWarning> analyzeExportHonesty(EditorProject project) {
     );
   }
 
+  // Lottie overlays have no on-disk video/image file to hand ffmpeg — the
+  // overlay pipeline silently skips any sticker layer with no sourcePath
+  // (see _buildStickerOverlays), so tell the user up front instead of
+  // letting the sticker just not show up in the exported video.
+  final lottieCount = project.stickerLayers.where((l) => l.isLottie).length;
+  if (lottieCount > 0) {
+    warnings.add(
+      ExportWarning(
+        message: lottieCount == 1
+            ? '1 animated sticker is editor-preview-only and will not appear in the export.'
+            : '$lottieCount animated stickers are editor-preview-only and will not appear in the export.',
+        severity: ExportWarningSeverity.warning,
+      ),
+    );
+  }
+
   return warnings;
 }
 
