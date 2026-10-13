@@ -925,6 +925,15 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
     if (project == null) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
+
+    ref.listen<String?>(collageFaceCenterMessageProvider, (previous, next) {
+      if (next == null) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(next), duration: const Duration(seconds: 2)),
+      );
+      ref.read(collageFaceCenterMessageProvider.notifier).state = null;
+    });
+
     if (_selectedCell != null && project.imagePaths[_selectedCell!] == null) {
       _selectedCell = null;
     }
@@ -3321,6 +3330,12 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
               iconTurns: 1,
               onTap: () =>
                   ref.read(collageProvider.notifier).flipCellV(index),
+            ),
+            _CellToolButton(
+              icon: Icons.face_retouching_natural,
+              label: 'Center Face',
+              onTap: () =>
+                  unawaited(ref.read(collageProvider.notifier).autoCenterFace(index)),
             ),
             _CellToolButton(
               icon: Icons.swap_horiz,

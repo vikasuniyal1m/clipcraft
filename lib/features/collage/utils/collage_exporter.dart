@@ -269,6 +269,43 @@ Future<void> _drawCollageOverlay({
   image.dispose();
 }
 
+/// Inverse of this file's own cell-drawing math (`containScale`/`shiftX`/
+/// `shiftY` in [exportCollageProject]) — given where a face sits in the SOURCE
+/// image, solves for the [CollageCellTransform] (scale fixed at
+/// [targetScale]) that puts that face at the cell's own center once
+/// rendered. [cellAspect] is the cell's own width/height (same convention
+/// `coverFitSrcRect`'s `destAspect` uses) — only its ratio matters, not
+/// absolute pixels. Only meaningful for `quarterTurns == 0` (an unrotated
+/// cell); callers should reset rotation before calling this.
+///
+/// Pure math, exposed (no leading `_`) so it's unit-testable without
+/// decoding images.
+CollageCellTransform computeFaceCenterTransform({
+  required double imageWidth,
+  required double imageHeight,
+  required double faceCenterX,
+  required double faceCenterY,
+  required double cellAspect,
+  double targetScale = 1.5,
+}) {
+  final drawWidth = cellAspect;
+  const drawHeight = 1.0;
+  final containScale = math.min(drawWidth / imageWidth, drawHeight / imageHeight);
+  final dispScale = containScale * targetScale;
+
+  final dx = faceCenterX - imageWidth / 2;
+  final dy = faceCenterY - imageHeight / 2;
+  final shiftX = -dx * dispScale;
+  final shiftY = -dy * dispScale;
+
+  final panDenomX = (targetScale - 1) / 2 * drawWidth;
+  final panDenomY = (targetScale - 1) / 2 * drawHeight;
+  final panX = panDenomX == 0 ? 0.0 : shiftX / panDenomX;
+  final panY = panDenomY == 0 ? 0.0 : shiftY / panDenomY;
+
+  return CollageCellTransform(scale: targetScale, panX: panX, panY: panY);
+}
+
 /// Source crop rect that fills [destAspect] without distorting the image
 /// (cover fit — crops the longer axis, same as `BoxFit.cover`), then
 /// optionally zooms in by [zoom] (>=1) and pans by [panX]/[panY]. Panning

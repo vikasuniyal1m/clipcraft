@@ -7,12 +7,21 @@ import '../../projects/models/clip_filter_state.dart';
 import '../../projects/models/sticker_layer.dart';
 import '../../projects/models/text_layer.dart';
 import '../data/collage_draft_repository.dart';
+import '../ml/face_center_processor.dart';
 import '../models/collage_layout.dart';
 import '../models/collage_project.dart';
+import '../utils/collage_exporter.dart' show computeFaceCenterTransform;
 
 final collageProvider = NotifierProvider<CollageNotifier, CollageProject?>(
   CollageNotifier.new,
 );
+
+/// True while auto face-centering is running for some cell.
+final collageFaceCenterBusyProvider = StateProvider<bool>((ref) => false);
+
+/// One-off status message from the last auto face-centering attempt (e.g.
+/// "No face detected") — shown as a SnackBar and cleared after.
+final collageFaceCenterMessageProvider = StateProvider<String?>((ref) => null);
 
 /// Same resumable-draft pattern as the photo editor — see
 /// photo_editor_provider.dart's matching pair.
@@ -104,6 +113,38 @@ class CollageNotifier extends Notifier<CollageProject?> {
     if (current == null) return;
     final t = current.transforms[index];
     state = current.withTransformAt(index, t.copyWith(flipV: !t.flipV));
+  }
+
+  /// Detects the largest face in cell [index]'s photo and sets that cell's
+  /// pan/zoom so the face sits centered, instead of leaving it to whatever
+  /// the default cover-fit crop happened to keep. Resets rotation to 0
+  /// first — the centering math only accounts for an unrotated cell.
+  Future<void> autoCenterFace(int index) async {
+    final current = state;
+    if (current == null) return;
+    final path = current.imagePaths[index];
+    if (path == null) return;
+    if (ref.read(collageFaceCenterBusyProvider)) return;
+    ref.read(collageFaceCenterBusyProvider.notifier).state = true;
+    try {
+      final face = await FaceCenterProcessor.detectLargestFace(path);
+      if (state?.imagePaths[index] != path) return;
+      final cell = current.layout.cells[index];
+      final cellAspect = (cell.width / cell.height) * current.canvasRatio;
+      final transform = computeFaceCenterTransform(
+        imageWidth: face.imageWidth.toDouble(),
+        imageHeight: face.imageHeight.toDouble(),
+        faceCenterX: face.centerX,
+        faceCenterY: face.centerY,
+        cellAspect: cellAspect <= 0 ? 1.0 : cellAspect,
+      );
+      state = state?.withTransformAt(index, transform);
+    } on NoFaceDetectedException {
+      ref.read(collageFaceCenterMessageProvider.notifier).state =
+          'No face detected in this photo.';
+    } finally {
+      ref.read(collageFaceCenterBusyProvider.notifier).state = false;
+    }
   }
 
   void swapCells(int a, int b) {
