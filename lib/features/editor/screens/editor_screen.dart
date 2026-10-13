@@ -363,9 +363,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       _aiBusy = action;
       _aiProgress = 0;
       _aiError = null;
-      _aiStatus = action == EditorAiAction.autoCaption
-          ? 'Listening to your video…'
-          : 'Looking for silent gaps…';
+      _aiStatus = switch (action) {
+        EditorAiAction.autoCaption => 'Listening to your video…',
+        EditorAiAction.sceneCut => 'Looking for scene changes…',
+        EditorAiAction.aiCut => 'Looking for silent gaps…',
+      };
     });
 
     final actions = ref.read(editorActionProvider.notifier);
@@ -409,6 +411,27 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           .read(selectedClipIndexProvider(widget.projectId))
           .clamp(0, clips.length - 1)
           .toInt();
+
+      if (action == EditorAiAction.sceneCut) {
+        final result = await actions.sceneCutSplit(
+          projectId: widget.projectId,
+          clipId: clips[index].id,
+        );
+        if (!mounted) return;
+        setState(() {
+          _aiError = result.errorMessage;
+          _aiStatus = result.errorMessage == null
+              ? 'Split into ${result.pieceCount} scenes'
+              : null;
+        });
+        if (result.errorMessage == null) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Scene Cut · ${result.pieceCount} clips')),
+          );
+        }
+        return;
+      }
+
       final result = await actions.aiCutSilence(
         projectId: widget.projectId,
         clipId: clips[index].id,

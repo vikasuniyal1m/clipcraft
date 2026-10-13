@@ -14,6 +14,9 @@ enum EditorAiAction {
 
   /// Detect silent gaps in the selected clip and cut them out.
   aiCut,
+
+  /// Detect scene changes in the selected clip and split at each one.
+  sceneCut,
 }
 
 /// Language choices for Auto Caption. `null` means auto-detect.
@@ -122,33 +125,51 @@ class EditorAiPanel extends StatelessWidget {
             const SizedBox(height: 8),
             SizedBox(
               height: 84,
-              child: Row(
-                children: [
-                  Expanded(
-                    child: EditorToolActionTile(
-                      label: captionCount > 0 ? 'Redo Captions' : 'Auto Caption',
-                      icon: Icons.closed_caption_rounded,
-                      color: home.actionPhotoColor,
-                      iconSize: 42,
-                      showAddBadge: false,
-                      enabled: !busy,
-                      selected: busyAction == EditorAiAction.autoCaption,
-                      onTap: () => onAction(EditorAiAction.autoCaption),
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    SizedBox(
+                      width: 110,
+                      child: EditorToolActionTile(
+                        label: captionCount > 0 ? 'Redo Captions' : 'Auto Caption',
+                        icon: Icons.closed_caption_rounded,
+                        color: home.actionPhotoColor,
+                        iconSize: 42,
+                        showAddBadge: false,
+                        enabled: !busy,
+                        selected: busyAction == EditorAiAction.autoCaption,
+                        onTap: () => onAction(EditorAiAction.autoCaption),
+                      ),
                     ),
-                  ),
-                  Expanded(
-                    child: EditorToolActionTile(
-                      label: 'AI Cut',
-                      icon: Icons.auto_fix_high_rounded,
-                      color: home.actionCollageColor,
-                      iconSize: 42,
-                      showAddBadge: false,
-                      enabled: !busy && canAiCut,
-                      selected: busyAction == EditorAiAction.aiCut,
-                      onTap: () => onAction(EditorAiAction.aiCut),
+                    SizedBox(
+                      width: 110,
+                      child: EditorToolActionTile(
+                        label: 'AI Cut',
+                        icon: Icons.auto_fix_high_rounded,
+                        color: home.actionCollageColor,
+                        iconSize: 42,
+                        showAddBadge: false,
+                        enabled: !busy && canAiCut,
+                        selected: busyAction == EditorAiAction.aiCut,
+                        onTap: () => onAction(EditorAiAction.aiCut),
+                      ),
                     ),
-                  ),
-                ],
+                    SizedBox(
+                      width: 110,
+                      child: EditorToolActionTile(
+                        label: 'Scene Cut',
+                        icon: Icons.movie_filter_outlined,
+                        color: home.actionVideoColor,
+                        iconSize: 42,
+                        showAddBadge: false,
+                        enabled: !busy && canAiCut,
+                        selected: busyAction == EditorAiAction.sceneCut,
+                        onTap: () => onAction(EditorAiAction.sceneCut),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
             if (captionCount > 0) ...[

@@ -25,6 +25,7 @@ import '../utils/caption_audio_bake.dart';
 import '../utils/featured_music_audio_factory.dart';
 import '../utils/freeze_frame_bake.dart';
 import '../utils/reverse_clip_bake.dart';
+import '../utils/scene_detect.dart';
 import '../utils/silence_detect.dart';
 import '../utils/timeline_layout.dart';
 import 'editor_history_provider.dart';
@@ -3131,6 +3132,80 @@ class EditorActionNotifier extends AsyncNotifier<void> {
               i < speech.length - 1 ? ClipTransitionType.dissolve : null,
           transitionDurationMs:
               i < speech.length - 1 ? aiCutTransitionMs : null,
+        ),
+    ];
+
+    final clips = [...project.videoClips]
+      ..removeAt(index)
+      ..insertAll(index, pieces);
+
+    final saveResult = await _persist(
+      projectId,
+      project.copyWith(videoClips: recalculateTimelinePositions(clips)),
+    );
+    switch (saveResult) {
+      case Failure(:final message):
+        return (pieceCount: 0, errorMessage: message);
+      case Success():
+        ref.invalidate(editorProjectProvider(projectId));
+        ref.read(selectedClipIndexProvider(projectId).notifier).state = index;
+        return (pieceCount: pieces.length, errorMessage: null);
+    }
+  }
+
+  /// Detects scene changes inside the selected clip's trimmed range and
+  /// splits it into one piece per scene — every frame is kept (unlike
+  /// [aiCutSilence], which removes the silent parts); this just inserts
+  /// the cut points so each scene can be trimmed/transitioned separately.
+  /// Returns how many pieces replaced the original clip.
+  Future<({int pieceCount, String? errorMessage})> sceneCutSplit({
+    required String projectId,
+    required String clipId,
+    double threshold = 0.4,
+  }) async {
+    final projectResult =
+        await ref.read(projectRepositoryProvider).getProject(projectId);
+    late final EditorProject project;
+    switch (projectResult) {
+      case Failure(:final message):
+        return (pieceCount: 0, errorMessage: message);
+      case Success(:final data):
+        project = data;
+    }
+
+    final index = project.videoClips.indexWhere((c) => c.id == clipId);
+    if (index < 0) {
+      return (pieceCount: 0, errorMessage: 'Select a video clip first.');
+    }
+    final clip = project.videoClips[index];
+    if (clip.reversed) {
+      return (
+        pieceCount: 0,
+        errorMessage: 'Turn off Reverse before running Scene Cut.',
+      );
+    }
+
+    final cuts = await detectSceneChanges(
+      sourcePath: clip.sourcePath,
+      fromMs: clip.trimStartMs,
+      toMs: clip.effectiveTrimEndMs,
+      threshold: threshold,
+    );
+    if (cuts.isEmpty) {
+      return (
+        pieceCount: 0,
+        errorMessage: 'No scene changes detected in this clip.',
+      );
+    }
+
+    final boundaries = [clip.trimStartMs, ...cuts, clip.effectiveTrimEndMs];
+    final pieces = <VideoClip>[
+      for (var i = 0; i < boundaries.length - 1; i++)
+        clip.copyWith(
+          id: i == 0 ? clip.id : VideoClip.newId(),
+          trimStartMs: boundaries[i],
+          trimEndMs: boundaries[i + 1],
+          clearReversedCachePath: true,
         ),
     ];
 
