@@ -16,7 +16,7 @@ import 'photo_compositor.dart';
 
 /// Renders [project] to a PNG file and returns its path.
 Future<String> exportPhotoProject(PhotoProject project) async {
-  final sourceBytes = await File(project.imagePath).readAsBytes();
+  final sourceBytes = await File(project.renderImagePath).readAsBytes();
   final sourceCodec = await ui.instantiateImageCodec(sourceBytes);
   final sourceFrame = await sourceCodec.getNextFrame();
   final sourceImage = sourceFrame.image;

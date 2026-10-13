@@ -7,6 +7,7 @@ import '../../projects/models/clip_filter_state.dart';
 import '../../projects/models/sticker_layer.dart';
 import '../../projects/models/text_layer.dart';
 import '../data/photo_draft_repository.dart';
+import '../ml/selfie_cutout_processor.dart';
 import '../models/doodle_stroke.dart';
 import '../models/frame_shape.dart';
 import '../models/photo_project.dart';
@@ -14,6 +15,11 @@ import '../models/photo_project.dart';
 final photoDraftRepositoryProvider = Provider<PhotoDraftRepository>(
   (ref) => PhotoDraftRepository(),
 );
+
+/// True while a selfie-segmentation cutout is being computed — lets the UI
+/// show a spinner over the Cutout panel without blocking the rest of the
+/// editor.
+final photoCutoutBusyProvider = StateProvider<bool>((ref) => false);
 
 /// Id of the draft currently being edited (null for a brand-new photo) —
 /// lets Save-as-Draft overwrite the same entry instead of duplicating it.
@@ -289,5 +295,35 @@ class PhotoEditorNotifier extends Notifier<PhotoProject?> {
     final current = state;
     if (current == null) return;
     state = current.copyWith(cropBox: box);
+  }
+
+  /// Runs ML Kit selfie segmentation on the original photo and bakes
+  /// [mode]'s background effect into a new file, then switches rendering
+  /// over to it. A no-op while another cutout request is still running —
+  /// the busy flag guards against overlapping ML Kit calls from rapid
+  /// taps.
+  Future<void> setCutoutMode(SelfieCutoutMode mode) async {
+    final current = state;
+    if (current == null) return;
+    if (mode == SelfieCutoutMode.none) {
+      state = current.copyWith(clearCutout: true);
+      return;
+    }
+    if (ref.read(photoCutoutBusyProvider)) return;
+    ref.read(photoCutoutBusyProvider.notifier).state = true;
+    // Clears any previous cutout immediately so the preview falls back to
+    // the plain photo while the new mode is computed, rather than showing
+    // a stale result from a different mode.
+    state = current.copyWith(cutoutMode: mode, cutoutImagePath: null);
+    try {
+      final outPath = await SelfieCutoutProcessor.process(
+        sourcePath: current.imagePath,
+        mode: mode,
+      );
+      if (state?.imagePath != current.imagePath) return;
+      state = state?.copyWith(cutoutMode: mode, cutoutImagePath: outPath);
+    } finally {
+      ref.read(photoCutoutBusyProvider.notifier).state = false;
+    }
   }
 }

@@ -27,6 +27,7 @@ import '../../collage/models/collage_project.dart' show CollageCellTransform;
 import '../models/background_fill.dart';
 import '../models/doodle_stroke.dart';
 import '../models/effect_catalog.dart';
+import '../ml/selfie_cutout_processor.dart';
 import '../models/frame_shape.dart';
 import '../models/photo_project.dart';
 import '../providers/photo_editor_provider.dart';
@@ -46,6 +47,7 @@ enum _PhotoTool {
   doodle,
   pip,
   effect,
+  cutout,
 }
 
 const _kCropRatios = <(String, double?)>[
@@ -538,7 +540,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
 
-    unawaited(_ensureSourceImageLoaded(project.imagePath));
+    unawaited(_ensureSourceImageLoaded(project.renderImagePath));
 
     // One-time migration: _addText used to pre-create an empty draft before
     // the composer opened, which could get orphaned (e.g. a double-tap).
@@ -816,7 +818,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
 
   Widget _buildCanvas(PhotoProject project) {
     final image = _sourceImage;
-    if (image == null || _sourceImagePath != project.imagePath) {
+    if (image == null || _sourceImagePath != project.renderImagePath) {
       return const Center(child: CircularProgressIndicator());
     }
 
@@ -1238,11 +1240,70 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
         return SizedBox(height: panelHeight, child: _buildDoodlePanel(project));
       case _PhotoTool.effect:
         return SizedBox(height: panelHeight, child: _buildEffectPanel(project));
+      case _PhotoTool.cutout:
+        return SizedBox(height: panelHeight, child: _buildCutoutPanel(project));
       case _PhotoTool.text:
       case _PhotoTool.pip:
       case _PhotoTool.none:
         return const SizedBox.shrink();
     }
+  }
+
+  static const _kCutoutOptions = <(SelfieCutoutMode, String, IconData)>[
+    (SelfieCutoutMode.none, 'Original', Icons.image_outlined),
+    (SelfieCutoutMode.removeBackground, 'Remove BG', Icons.layers_clear),
+    (SelfieCutoutMode.greenScreen, 'Green Screen', Icons.theaters_outlined),
+    (SelfieCutoutMode.neonOutline, 'Neon Outline', Icons.auto_fix_high),
+  ];
+
+  /// ML-Kit selfie segmentation: background removal / green-screen / neon
+  /// outline, computed once per mode and baked into [PhotoProject.cutoutImagePath].
+  Widget _buildCutoutPanel(PhotoProject project) {
+    final busy = ref.watch(photoCutoutBusyProvider);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _buildPanelHeader('Cutout'),
+          Row(
+            children: [
+              for (final option in _kCutoutOptions)
+                Padding(
+                  padding: const EdgeInsets.only(right: 10),
+                  child: _CutoutOptionChip(
+                    label: option.$2,
+                    icon: option.$3,
+                    selected: project.cutoutMode == option.$1,
+                    busy: busy,
+                    onTap: () => ref
+                        .read(photoEditorProvider.notifier)
+                        .setCutoutMode(option.$1),
+                  ),
+                ),
+            ],
+          ),
+          if (busy)
+            const Padding(
+              padding: EdgeInsets.only(top: 12),
+              child: Row(
+                children: [
+                  SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                  SizedBox(width: 10),
+                  Text(
+                    'Detecting subject…',
+                    style: TextStyle(color: Colors.white54, fontSize: 12),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
   }
 
   /// Wraps a horizontal scrollable [child] with a right-edge fade so it's
@@ -2067,6 +2128,12 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
               onTap: () => _setTool(_PhotoTool.effect),
             ),
             _ToolBarButton(
+              icon: Icons.portrait,
+              label: 'Cutout',
+              active: _tool == _PhotoTool.cutout,
+              onTap: () => _setTool(_PhotoTool.cutout),
+            ),
+            _ToolBarButton(
               icon: Icons.brush_outlined,
               label: 'Doodle',
               active: _tool == _PhotoTool.doodle,
@@ -2291,6 +2358,56 @@ class _EffectThumb extends StatelessWidget {
               ),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CutoutOptionChip extends StatelessWidget {
+  const _CutoutOptionChip({
+    required this.label,
+    required this.icon,
+    required this.selected,
+    required this.busy,
+    required this.onTap,
+  });
+
+  final String label;
+  final IconData icon;
+  final bool selected;
+  final bool busy;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: busy ? null : onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: selected ? Colors.white : Colors.white12,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              size: 20,
+              color: selected ? Colors.black : Colors.white70,
+            ),
+            const SizedBox(height: 4),
+            Text(
+              label,
+              style: TextStyle(
+                color: selected ? Colors.black : Colors.white70,
+                fontSize: 11,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+              ),
             ),
           ],
         ),

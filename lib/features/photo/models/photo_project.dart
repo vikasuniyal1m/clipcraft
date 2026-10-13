@@ -5,6 +5,7 @@ import '../../collage/models/collage_project.dart' show CollageCellTransform;
 import '../../projects/models/clip_filter_state.dart';
 import '../../projects/models/sticker_layer.dart';
 import '../../projects/models/text_layer.dart';
+import '../ml/selfie_cutout_processor.dart' show SelfieCutoutMode;
 import 'doodle_stroke.dart';
 import 'frame_shape.dart';
 
@@ -101,10 +102,25 @@ class PhotoProject {
     this.frameImageTransform = CollageCellTransform.identity,
     this.backgroundFillId,
     this.canvasPadding = 0.0,
+    this.cutoutMode = SelfieCutoutMode.none,
+    this.cutoutImagePath,
   });
 
   /// Local file path of the source image.
   final String imagePath;
+
+  /// Selfie-segmentation background effect (remove/green-screen/neon
+  /// outline); `none` = no cutout, render [imagePath] as-is.
+  final SelfieCutoutMode cutoutMode;
+
+  /// Baked-in cutout result for [cutoutMode] (a PNG with the background
+  /// already removed/replaced) — null while [cutoutMode] is `none`, or
+  /// briefly while a newly-picked mode is still processing.
+  final String? cutoutImagePath;
+
+  /// What every renderer (preview/export/thumbnails) should actually decode
+  /// — the cutout result once one is ready, otherwise the plain source.
+  String get renderImagePath => cutoutImagePath ?? imagePath;
 
   /// Color filter / adjustments applied to the whole image.
   final ClipFilterState filter;
@@ -224,6 +240,9 @@ class PhotoProject {
     String? backgroundFillId,
     bool clearBackgroundFill = false,
     double? canvasPadding,
+    SelfieCutoutMode? cutoutMode,
+    String? cutoutImagePath,
+    bool clearCutout = false,
   }) {
     return PhotoProject(
       imagePath: imagePath ?? this.imagePath,
@@ -261,6 +280,12 @@ class PhotoProject {
           ? null
           : (backgroundFillId ?? this.backgroundFillId),
       canvasPadding: canvasPadding ?? this.canvasPadding,
+      cutoutMode: clearCutout
+          ? SelfieCutoutMode.none
+          : (cutoutMode ?? this.cutoutMode),
+      cutoutImagePath: clearCutout
+          ? null
+          : (cutoutImagePath ?? this.cutoutImagePath),
     );
   }
 
@@ -317,6 +342,11 @@ class PhotoProject {
       ),
       backgroundFillId: json['backgroundFillId'] as String?,
       canvasPadding: (json['canvasPadding'] as num?)?.toDouble() ?? 0.0,
+      cutoutMode: SelfieCutoutMode.values.firstWhere(
+        (v) => v.name == json['cutoutMode'],
+        orElse: () => SelfieCutoutMode.none,
+      ),
+      cutoutImagePath: json['cutoutImagePath'] as String?,
     );
   }
 
@@ -342,5 +372,7 @@ class PhotoProject {
     'frameImageTransform': frameImageTransform.toJson(),
     if (backgroundFillId != null) 'backgroundFillId': backgroundFillId,
     'canvasPadding': canvasPadding,
+    'cutoutMode': cutoutMode.name,
+    if (cutoutImagePath != null) 'cutoutImagePath': cutoutImagePath,
   };
 }
