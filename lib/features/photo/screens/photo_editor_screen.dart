@@ -11,7 +11,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gal/gal.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:lottie/lottie.dart';
 
+import '../../editor/data/lottie_catalog.dart';
 import '../../editor/widgets/editor_emoji_browser.dart';
 import '../../editor/widgets/editor_filter_panel.dart';
 import '../../editor/widgets/editor_sticker_transform_panel.dart';
@@ -52,6 +54,7 @@ enum _PhotoTool {
   cutout,
   faceBeauty,
   object,
+  lottie,
 }
 
 const _kCropRatios = <(String, double?)>[
@@ -420,6 +423,18 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
       stickerId: 'emoji',
       timelineStartMs: 0,
       glyph: glyph,
+    );
+    ref.read(photoEditorProvider.notifier).addSticker(layer);
+    _selectSticker(layer.id);
+    setState(() => _tool = _PhotoTool.none);
+  }
+
+  void _addLottieSticker(LottieStickerDef def) {
+    final layer = StickerLayer(
+      id: StickerLayer.newId(),
+      stickerId: def.id,
+      timelineStartMs: 0,
+      lottieAssetPath: def.assetPath,
     );
     ref.read(photoEditorProvider.notifier).addSticker(layer);
     _selectSticker(layer.id);
@@ -1261,6 +1276,8 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
         );
       case _PhotoTool.object:
         return SizedBox(height: panelHeight, child: _buildObjectPanel(project));
+      case _PhotoTool.lottie:
+        return SizedBox(height: panelHeight, child: _buildLottiePanel());
       case _PhotoTool.text:
       case _PhotoTool.pip:
       case _PhotoTool.none:
@@ -1496,6 +1513,51 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
                 ],
               ),
             ),
+        ],
+      ),
+    );
+  }
+
+  /// Grid of bundled Lottie (vector) animated stickers — tapping one adds
+  /// a looping [StickerLayer] right away, same as tapping an emoji.
+  Widget _buildLottiePanel() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _buildPanelHeader('Animated'),
+          Expanded(
+            child: GridView.builder(
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 4,
+                mainAxisSpacing: 10,
+                crossAxisSpacing: 10,
+              ),
+              itemCount: kLottieStickerCatalog.length,
+              itemBuilder: (context, index) {
+                final def = kLottieStickerCatalog[index];
+                return InkWell(
+                  onTap: () => _addLottieSticker(def),
+                  borderRadius: BorderRadius.circular(10),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: Colors.white12,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    padding: const EdgeInsets.all(6),
+                    child: Lottie.asset(
+                      def.assetPath,
+                      fit: BoxFit.contain,
+                      repeat: true,
+                      errorBuilder: (_, _, _) =>
+                          Center(child: Text(def.previewEmoji, style: const TextStyle(fontSize: 28))),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
         ],
       ),
     );
@@ -2363,6 +2425,12 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
               label: 'Sticker',
               active: _tool == _PhotoTool.sticker,
               onTap: () => _setTool(_PhotoTool.sticker),
+            ),
+            _ToolBarButton(
+              icon: Icons.animation,
+              label: 'Lottie',
+              active: _tool == _PhotoTool.lottie,
+              onTap: () => _setTool(_PhotoTool.lottie),
             ),
           ],
         ),

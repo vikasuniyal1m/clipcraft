@@ -11,6 +11,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:lottie/lottie.dart';
 
 import '../../../core/api/api_result.dart';
 import '../../../core/theme/editor_home_theme.dart';
@@ -465,6 +466,21 @@ class _TransformableStickerLayerState
   Widget _buildStickerContent(EditorHomeTheme home, StickerLayer layer) {
     if (layer.isEmoji) {
       return Text(layer.glyph!, style: const TextStyle(fontSize: 48));
+    }
+
+    if (layer.isLottie) {
+      return Lottie.asset(
+        layer.lottieAssetPath!,
+        width: 72,
+        height: 72,
+        fit: BoxFit.contain,
+        repeat: true,
+        errorBuilder: (_, _, _) => Icon(
+          Icons.auto_awesome,
+          color: home.linkTextColor,
+          size: 40,
+        ),
+      );
     }
 
     if (layer.isGif) {

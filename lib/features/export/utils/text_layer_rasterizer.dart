@@ -109,7 +109,12 @@ Future<RasterizedOverlay?> rasterizeImageSticker({
   double pixelRatio = 2.0,
 }) async {
   final path = layer.sourcePath?.trim();
-  if (path == null || path.isEmpty || layer.isGif) return null;
+  // Animated content (GIF, Lottie) has no single frame that represents it
+  // — same reasoning as the existing isGif skip below — so it's omitted
+  // from static exports rather than baking in an arbitrary frame.
+  if (path == null || path.isEmpty || layer.isGif || layer.isLottie) {
+    return null;
+  }
 
   ui.Image? decoded;
   try {

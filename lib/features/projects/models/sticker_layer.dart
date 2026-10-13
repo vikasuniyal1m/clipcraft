@@ -51,6 +51,7 @@ class StickerLayer {
     this.glyph,
     this.sourcePath,
     this.isAnimated = false,
+    this.lottieAssetPath,
     this.inAnimation = 'none',
     this.inAnimationDurationMs = 500,
     this.outAnimation = 'none',
@@ -119,6 +120,7 @@ class StickerLayer {
       glyph: json['glyph'] as String?,
       sourcePath: json['sourcePath'] as String?,
       isAnimated: json['isAnimated'] as bool? ?? false,
+      lottieAssetPath: json['lottieAssetPath'] as String?,
       inAnimation: json['inAnimation'] as String? ?? 'none',
       inAnimationDurationMs: json['inAnimationDurationMs'] as int? ?? 500,
       outAnimation: json['outAnimation'] as String? ?? 'none',
@@ -173,6 +175,11 @@ class StickerLayer {
   /// True when [sourcePath] is an animated GIF.
   final bool isAnimated;
 
+  /// Bundled asset path of a Lottie (vector) animation, e.g.
+  /// `assets/lottie/star_spin.json` — mutually exclusive with
+  /// [glyph]/[sourcePath]; see [isLottie].
+  final String? lottieAssetPath;
+
   /// In animation type (`none`, `fade`, `slideUp`/`Down`/`Left`/`Right`, `zoom`, `pop`).
   final String inAnimation;
 
@@ -197,6 +204,9 @@ class StickerLayer {
   /// True when this layer should play as a GIF.
   bool get isGif =>
       isAnimated && sourcePath != null && sourcePath!.isNotEmpty && !isEmoji;
+
+  /// True when this layer should render as a looping Lottie animation.
+  bool get isLottie => lottieAssetPath != null && lottieAssetPath!.isNotEmpty;
 
   /// Effective trim end time (defaults to full duration if not set).
   int get effectiveTrimEndMs => trimEndMs ?? durationMs;
@@ -225,6 +235,7 @@ class StickerLayer {
       'glyph': glyph,
       'sourcePath': sourcePath,
       'isAnimated': isAnimated,
+      if (lottieAssetPath != null) 'lottieAssetPath': lottieAssetPath,
       'inAnimation': inAnimation,
       'inAnimationDurationMs': inAnimationDurationMs,
       'outAnimation': outAnimation,
@@ -251,6 +262,7 @@ class StickerLayer {
     String? glyph,
     String? sourcePath,
     bool? isAnimated,
+    String? lottieAssetPath,
     String? inAnimation,
     int? inAnimationDurationMs,
     String? outAnimation,
@@ -274,6 +286,7 @@ class StickerLayer {
       glyph: glyph ?? this.glyph,
       sourcePath: sourcePath ?? this.sourcePath,
       isAnimated: isAnimated ?? this.isAnimated,
+      lottieAssetPath: lottieAssetPath ?? this.lottieAssetPath,
       inAnimation: inAnimation ?? this.inAnimation,
       inAnimationDurationMs:
           inAnimationDurationMs ?? this.inAnimationDurationMs,
