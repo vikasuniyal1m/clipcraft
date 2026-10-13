@@ -1296,28 +1296,31 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
   /// outline, computed once per mode and baked into [PhotoProject.cutoutImagePath].
   Widget _buildCutoutPanel(PhotoProject project) {
     final busy = ref.watch(photoCutoutBusyProvider);
-    return Padding(
+    return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           _buildPanelHeader('Cutout'),
-          Row(
-            children: [
-              for (final option in _kCutoutOptions)
-                Padding(
-                  padding: const EdgeInsets.only(right: 10),
-                  child: _CutoutOptionChip(
-                    label: option.$2,
-                    icon: option.$3,
-                    selected: project.cutoutMode == option.$1,
-                    busy: busy,
-                    onTap: () => ref
-                        .read(photoEditorProvider.notifier)
-                        .setCutoutMode(option.$1),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (final option in _kCutoutOptions)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 10),
+                    child: _CutoutOptionChip(
+                      label: option.$2,
+                      icon: option.$3,
+                      selected: project.cutoutMode == option.$1,
+                      busy: busy,
+                      onTap: () => ref
+                          .read(photoEditorProvider.notifier)
+                          .setCutoutMode(option.$1),
+                    ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
           if (busy)
             const Padding(
@@ -1354,28 +1357,31 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
   Widget _buildFaceBeautyPanel(PhotoProject project) {
     final busy = ref.watch(photoFaceBeautyBusyProvider);
     final error = ref.watch(photoFaceBeautyErrorProvider);
-    return Padding(
+    return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           _buildPanelHeader('Face'),
-          Row(
-            children: [
-              for (final option in _kFaceBeautyOptions)
-                Padding(
-                  padding: const EdgeInsets.only(right: 10),
-                  child: _CutoutOptionChip(
-                    label: option.$2,
-                    icon: option.$3,
-                    selected: project.faceBeautyMode == option.$1,
-                    busy: busy,
-                    onTap: () => ref
-                        .read(photoEditorProvider.notifier)
-                        .setFaceBeautyMode(option.$1),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (final option in _kFaceBeautyOptions)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 10),
+                    child: _CutoutOptionChip(
+                      label: option.$2,
+                      icon: option.$3,
+                      selected: project.faceBeautyMode == option.$1,
+                      busy: busy,
+                      onTap: () => ref
+                          .read(photoEditorProvider.notifier)
+                          .setFaceBeautyMode(option.$1),
+                    ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
           if (project.faceBeautyMode == FaceBeautyMode.smoothSkin)
             Padding(
@@ -1446,7 +1452,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
   /// Boxes, written to [PhotoProject.objectImagePath].
   Widget _buildObjectPanel(PhotoProject project) {
     final busy = ref.watch(photoObjectBusyProvider);
-    return Padding(
+    return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1478,22 +1484,25 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
               ),
             ),
           ),
-          Row(
-            children: [
-              for (final option in _kObjectOptions)
-                Padding(
-                  padding: const EdgeInsets.only(right: 10),
-                  child: _CutoutOptionChip(
-                    label: option.$2,
-                    icon: option.$3,
-                    selected: project.objectMode == option.$1,
-                    busy: busy,
-                    onTap: () => ref
-                        .read(photoEditorProvider.notifier)
-                        .setObjectMode(option.$1),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (final option in _kObjectOptions)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 10),
+                    child: _CutoutOptionChip(
+                      label: option.$2,
+                      icon: option.$3,
+                      selected: project.objectMode == option.$1,
+                      busy: busy,
+                      onTap: () => ref
+                          .read(photoEditorProvider.notifier)
+                          .setObjectMode(option.$1),
+                    ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
           if (busy)
             const Padding(
