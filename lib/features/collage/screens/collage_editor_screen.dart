@@ -702,6 +702,28 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
     }
   }
 
+  /// ML-Kit image labeling: reorders cells so content-similar photos end
+  /// up next to each other.
+  Future<void> _suggestContentOrder() async {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Analyzing photos…'),
+        duration: Duration(seconds: 2),
+      ),
+    );
+    final changed = await ref.read(collageProvider.notifier).suggestContentOrder();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          changed
+              ? 'Reordered to group similar photos together.'
+              : 'Add at least 2 photos to reorder, or the order already fits.',
+        ),
+      ),
+    );
+  }
+
   Future<void> _pickImageFor(int index) async {
     final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
     if (!mounted || picked == null) return;
@@ -3948,6 +3970,12 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
                   'Layout',
                   active: _tool == _CollageTool.layout,
                   onTap: () => toggle(_CollageTool.layout),
+                ),
+                button(
+                  Icons.auto_awesome_mosaic_outlined,
+                  'Smart Order',
+                  active: false,
+                  onTap: () => unawaited(_suggestContentOrder()),
                 ),
                 button(
                   Icons.tune,

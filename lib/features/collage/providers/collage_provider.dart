@@ -10,10 +10,12 @@ import '../../projects/models/clip_filter_state.dart';
 import '../../projects/models/sticker_layer.dart';
 import '../../projects/models/text_layer.dart';
 import '../data/collage_draft_repository.dart';
+import '../../photo/ml/image_labeling_processor.dart';
 import '../ml/face_center_processor.dart';
 import '../models/collage_layout.dart';
 import '../models/collage_project.dart';
 import '../utils/collage_exporter.dart' show computeFaceCenterTransform;
+import '../utils/content_order_suggester.dart';
 import '../utils/layout_suggester.dart';
 
 final collageProvider = NotifierProvider<CollageNotifier, CollageProject?>(
@@ -30,6 +32,9 @@ final collageFaceCenterMessageProvider = StateProvider<String?>((ref) => null);
 /// True while [CollageNotifier.suggestLayout] is decoding photo aspect
 /// ratios.
 final collageLayoutSuggestBusyProvider = StateProvider<bool>((ref) => false);
+
+/// True while [CollageNotifier.suggestContentOrder] is labeling photos.
+final collageOrderSuggestBusyProvider = StateProvider<bool>((ref) => false);
 
 /// Same resumable-draft pattern as the photo editor — see
 /// photo_editor_provider.dart's matching pair.
@@ -202,6 +207,41 @@ class CollageNotifier extends Notifier<CollageProject?> {
       return true;
     } finally {
       ref.read(collageLayoutSuggestBusyProvider.notifier).state = false;
+    }
+  }
+
+  /// Labels every placed photo (ML Kit image labeling) and reorders cells
+  /// so content-similar photos sit next to each other — a greedy
+  /// nearest-neighbor chain over label-set similarity, not an optimal
+  /// grouping, but enough to visibly cluster e.g. beach shots together
+  /// instead of leaving them scattered in whatever order they were added.
+  /// Returns false (no-op) if fewer than 2 photos are placed, or if
+  /// nothing changed.
+  Future<bool> suggestContentOrder() async {
+    final current = state;
+    if (current == null) return false;
+    final filledCount = current.imagePaths.where((p) => p != null).length;
+    if (filledCount < 2) return false;
+    if (ref.read(collageOrderSuggestBusyProvider)) return false;
+    ref.read(collageOrderSuggestBusyProvider.notifier).state = true;
+    try {
+      final labelSets = <Set<String>?>[];
+      for (final path in current.imagePaths) {
+        labelSets.add(
+          path == null ? null : await ImageLabelingProcessor.labelSet(path),
+        );
+      }
+      if (state?.layout.id != current.layout.id ||
+          state?.imagePaths.length != current.imagePaths.length) {
+        return false;
+      }
+      final order = computeContentOrder(labelSets);
+      final isIdentity = order.asMap().entries.every((e) => e.key == e.value);
+      if (isIdentity) return false;
+      state = state?.withReordered(order);
+      return true;
+    } finally {
+      ref.read(collageOrderSuggestBusyProvider.notifier).state = false;
     }
   }
 

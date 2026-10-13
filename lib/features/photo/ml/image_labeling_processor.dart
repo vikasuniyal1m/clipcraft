@@ -32,5 +32,22 @@ class ImageLabelingProcessor {
     ];
   }
 
+  /// Raw lowercase label set for [sourcePath] (no hashtag formatting,
+  /// confidence already filtered by the labeler's own threshold) — used to
+  /// compare two photos' content, e.g. for the Collage editor's smart
+  /// cell-ordering suggestion. Empty (not thrown) if nothing was detected,
+  /// since "no content in common" is itself a meaningful comparison result
+  /// rather than an error here.
+  static Future<Set<String>> labelSet(String sourcePath) async {
+    try {
+      final labels = await _labeler.processImage(
+        InputImage.fromFilePath(sourcePath),
+      );
+      return {for (final label in labels) label.label.toLowerCase()};
+    } catch (_) {
+      return const {};
+    }
+  }
+
   static Future<void> dispose() => _labeler.close();
 }

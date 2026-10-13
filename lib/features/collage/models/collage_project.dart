@@ -216,6 +216,19 @@ class CollageProject {
     return _copyWith(transforms: next);
   }
 
+  /// Reassigns which photo sits in which cell: cell `i` gets whatever
+  /// photo/transform currently sits at `newOrder[i]`. [newOrder] must be a
+  /// permutation of `0..imagePaths.length-1` the same length as
+  /// [imagePaths]; used by the Collage editor's "Smart Order" suggestion
+  /// to group content-similar photos without touching the layout/geometry
+  /// at all.
+  CollageProject withReordered(List<int> newOrder) {
+    if (newOrder.length != imagePaths.length) return this;
+    final nextPaths = [for (final i in newOrder) imagePaths[i]];
+    final nextTransforms = [for (final i in newOrder) transforms[i]];
+    return _copyWith(imagePaths: nextPaths, transforms: nextTransforms);
+  }
+
   /// Swaps image + transform between two cells.
   CollageProject swapCells(int a, int b) {
     if (a == b) return this;
