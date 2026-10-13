@@ -27,6 +27,7 @@ import '../../collage/models/collage_project.dart' show CollageCellTransform;
 import '../models/background_fill.dart';
 import '../models/doodle_stroke.dart';
 import '../models/effect_catalog.dart';
+import '../ml/face_beauty_processor.dart';
 import '../ml/selfie_cutout_processor.dart';
 import '../models/frame_shape.dart';
 import '../models/photo_project.dart';
@@ -48,6 +49,7 @@ enum _PhotoTool {
   pip,
   effect,
   cutout,
+  faceBeauty,
 }
 
 const _kCropRatios = <(String, double?)>[
@@ -1242,6 +1244,11 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
         return SizedBox(height: panelHeight, child: _buildEffectPanel(project));
       case _PhotoTool.cutout:
         return SizedBox(height: panelHeight, child: _buildCutoutPanel(project));
+      case _PhotoTool.faceBeauty:
+        return SizedBox(
+          height: panelHeight,
+          child: _buildFaceBeautyPanel(project),
+        );
       case _PhotoTool.text:
       case _PhotoTool.pip:
       case _PhotoTool.none:
@@ -1299,6 +1306,98 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
                     style: TextStyle(color: Colors.white54, fontSize: 12),
                   ),
                 ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  static const _kFaceBeautyOptions = <(FaceBeautyMode, String, IconData)>[
+    (FaceBeautyMode.none, 'Original', Icons.image_outlined),
+    (FaceBeautyMode.smoothSkin, 'Smooth Skin', Icons.face_retouching_natural),
+    (FaceBeautyMode.faceMesh, 'Face Mesh', Icons.grid_4x4),
+  ];
+
+  /// ML-Kit face detection: skin smoothing (blurred, feathered to the
+  /// detected face oval) or a face-mesh wireframe overlay, baked into
+  /// [PhotoProject.faceBeautyImagePath].
+  Widget _buildFaceBeautyPanel(PhotoProject project) {
+    final busy = ref.watch(photoFaceBeautyBusyProvider);
+    final error = ref.watch(photoFaceBeautyErrorProvider);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _buildPanelHeader('Face'),
+          Row(
+            children: [
+              for (final option in _kFaceBeautyOptions)
+                Padding(
+                  padding: const EdgeInsets.only(right: 10),
+                  child: _CutoutOptionChip(
+                    label: option.$2,
+                    icon: option.$3,
+                    selected: project.faceBeautyMode == option.$1,
+                    busy: busy,
+                    onTap: () => ref
+                        .read(photoEditorProvider.notifier)
+                        .setFaceBeautyMode(option.$1),
+                  ),
+                ),
+            ],
+          ),
+          if (project.faceBeautyMode == FaceBeautyMode.smoothSkin)
+            Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.blur_on,
+                    color: Colors.white54,
+                    size: 16,
+                  ),
+                  Expanded(
+                    child: Slider(
+                      value: project.faceBeautyIntensity,
+                      onChanged: busy
+                          ? null
+                          : (v) => ref
+                              .read(photoEditorProvider.notifier)
+                              .previewFaceBeautyIntensity(v),
+                      onChangeEnd: (v) => ref
+                          .read(photoEditorProvider.notifier)
+                          .setFaceBeautyIntensity(v),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          if (busy)
+            const Padding(
+              padding: EdgeInsets.only(top: 12),
+              child: Row(
+                children: [
+                  SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                  SizedBox(width: 10),
+                  Text(
+                    'Detecting face…',
+                    style: TextStyle(color: Colors.white54, fontSize: 12),
+                  ),
+                ],
+              ),
+            ),
+          if (!busy && error != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: Text(
+                error,
+                style: const TextStyle(color: Colors.orangeAccent, fontSize: 12),
               ),
             ),
         ],
@@ -2132,6 +2231,12 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
               label: 'Cutout',
               active: _tool == _PhotoTool.cutout,
               onTap: () => _setTool(_PhotoTool.cutout),
+            ),
+            _ToolBarButton(
+              icon: Icons.face_retouching_natural,
+              label: 'Face',
+              active: _tool == _PhotoTool.faceBeauty,
+              onTap: () => _setTool(_PhotoTool.faceBeauty),
             ),
             _ToolBarButton(
               icon: Icons.brush_outlined,

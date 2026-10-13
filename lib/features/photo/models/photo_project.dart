@@ -5,6 +5,7 @@ import '../../collage/models/collage_project.dart' show CollageCellTransform;
 import '../../projects/models/clip_filter_state.dart';
 import '../../projects/models/sticker_layer.dart';
 import '../../projects/models/text_layer.dart';
+import '../ml/face_beauty_processor.dart' show FaceBeautyMode;
 import '../ml/selfie_cutout_processor.dart' show SelfieCutoutMode;
 import 'doodle_stroke.dart';
 import 'frame_shape.dart';
@@ -104,6 +105,9 @@ class PhotoProject {
     this.canvasPadding = 0.0,
     this.cutoutMode = SelfieCutoutMode.none,
     this.cutoutImagePath,
+    this.faceBeautyMode = FaceBeautyMode.none,
+    this.faceBeautyIntensity = 0.6,
+    this.faceBeautyImagePath,
   });
 
   /// Local file path of the source image.
@@ -118,9 +122,25 @@ class PhotoProject {
   /// briefly while a newly-picked mode is still processing.
   final String? cutoutImagePath;
 
-  /// What every renderer (preview/export/thumbnails) should actually decode
-  /// — the cutout result once one is ready, otherwise the plain source.
-  String get renderImagePath => cutoutImagePath ?? imagePath;
+  /// Face-beauty background effect (skin smoothing/face mesh); `none` = no
+  /// effect. Mutually exclusive with [cutoutMode] — picking one clears the
+  /// other, since both bake into [renderImagePath] and stacking them would
+  /// need re-running whichever ran first on the other's already-baked
+  /// output.
+  final FaceBeautyMode faceBeautyMode;
+
+  /// Strength of [FaceBeautyMode.smoothSkin] (0..1); unused by faceMesh.
+  final double faceBeautyIntensity;
+
+  /// Baked-in result for [faceBeautyMode] — null while it's `none`, or
+  /// briefly while a newly-picked mode is still processing.
+  final String? faceBeautyImagePath;
+
+  /// What every renderer (preview/export/thumbnails) should actually
+  /// decode — whichever ML bake (face beauty or cutout) is ready, otherwise
+  /// the plain source.
+  String get renderImagePath =>
+      faceBeautyImagePath ?? cutoutImagePath ?? imagePath;
 
   /// Color filter / adjustments applied to the whole image.
   final ClipFilterState filter;
@@ -243,6 +263,10 @@ class PhotoProject {
     SelfieCutoutMode? cutoutMode,
     String? cutoutImagePath,
     bool clearCutout = false,
+    FaceBeautyMode? faceBeautyMode,
+    double? faceBeautyIntensity,
+    String? faceBeautyImagePath,
+    bool clearFaceBeauty = false,
   }) {
     return PhotoProject(
       imagePath: imagePath ?? this.imagePath,
@@ -286,6 +310,13 @@ class PhotoProject {
       cutoutImagePath: clearCutout
           ? null
           : (cutoutImagePath ?? this.cutoutImagePath),
+      faceBeautyMode: clearFaceBeauty
+          ? FaceBeautyMode.none
+          : (faceBeautyMode ?? this.faceBeautyMode),
+      faceBeautyIntensity: faceBeautyIntensity ?? this.faceBeautyIntensity,
+      faceBeautyImagePath: clearFaceBeauty
+          ? null
+          : (faceBeautyImagePath ?? this.faceBeautyImagePath),
     );
   }
 
@@ -347,6 +378,13 @@ class PhotoProject {
         orElse: () => SelfieCutoutMode.none,
       ),
       cutoutImagePath: json['cutoutImagePath'] as String?,
+      faceBeautyMode: FaceBeautyMode.values.firstWhere(
+        (v) => v.name == json['faceBeautyMode'],
+        orElse: () => FaceBeautyMode.none,
+      ),
+      faceBeautyIntensity:
+          (json['faceBeautyIntensity'] as num?)?.toDouble() ?? 0.6,
+      faceBeautyImagePath: json['faceBeautyImagePath'] as String?,
     );
   }
 
@@ -374,5 +412,9 @@ class PhotoProject {
     'canvasPadding': canvasPadding,
     'cutoutMode': cutoutMode.name,
     if (cutoutImagePath != null) 'cutoutImagePath': cutoutImagePath,
+    'faceBeautyMode': faceBeautyMode.name,
+    'faceBeautyIntensity': faceBeautyIntensity,
+    if (faceBeautyImagePath != null)
+      'faceBeautyImagePath': faceBeautyImagePath,
   };
 }

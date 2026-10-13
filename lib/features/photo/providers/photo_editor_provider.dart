@@ -7,6 +7,7 @@ import '../../projects/models/clip_filter_state.dart';
 import '../../projects/models/sticker_layer.dart';
 import '../../projects/models/text_layer.dart';
 import '../data/photo_draft_repository.dart';
+import '../ml/face_beauty_processor.dart';
 import '../ml/selfie_cutout_processor.dart';
 import '../models/doodle_stroke.dart';
 import '../models/frame_shape.dart';
@@ -20,6 +21,14 @@ final photoDraftRepositoryProvider = Provider<PhotoDraftRepository>(
 /// show a spinner over the Cutout panel without blocking the rest of the
 /// editor.
 final photoCutoutBusyProvider = StateProvider<bool>((ref) => false);
+
+/// True while face detection/beauty is being computed.
+final photoFaceBeautyBusyProvider = StateProvider<bool>((ref) => false);
+
+/// Set by [PhotoEditorNotifier.setFaceBeautyMode] when ML Kit found no face
+/// in the photo, so the UI can surface a one-off message; cleared on the
+/// next successful run or mode change.
+final photoFaceBeautyErrorProvider = StateProvider<String?>((ref) => null);
 
 /// Id of the draft currently being edited (null for a brand-new photo) —
 /// lets Save-as-Draft overwrite the same entry instead of duplicating it.
@@ -313,8 +322,13 @@ class PhotoEditorNotifier extends Notifier<PhotoProject?> {
     ref.read(photoCutoutBusyProvider.notifier).state = true;
     // Clears any previous cutout immediately so the preview falls back to
     // the plain photo while the new mode is computed, rather than showing
-    // a stale result from a different mode.
-    state = current.copyWith(cutoutMode: mode, cutoutImagePath: null);
+    // a stale result from a different mode. Also clears face beauty — the
+    // two bakes are mutually exclusive (see PhotoProject.faceBeautyMode).
+    state = current.copyWith(
+      cutoutMode: mode,
+      cutoutImagePath: null,
+      clearFaceBeauty: true,
+    );
     try {
       final outPath = await SelfieCutoutProcessor.process(
         sourcePath: current.imagePath,
@@ -325,5 +339,70 @@ class PhotoEditorNotifier extends Notifier<PhotoProject?> {
     } finally {
       ref.read(photoCutoutBusyProvider.notifier).state = false;
     }
+  }
+
+  /// Runs ML Kit face detection and bakes [mode]'s effect (skin smoothing
+  /// or a face-mesh overlay) into a new file. Sets
+  /// [photoFaceBeautyErrorProvider] instead of throwing when no face is
+  /// found, so the caller's UI can show that inline rather than crashing.
+  Future<void> setFaceBeautyMode(
+    FaceBeautyMode mode, {
+    double? intensity,
+  }) async {
+    final current = state;
+    if (current == null) return;
+    if (mode == FaceBeautyMode.none) {
+      state = current.copyWith(clearFaceBeauty: true);
+      return;
+    }
+    if (ref.read(photoFaceBeautyBusyProvider)) return;
+    ref.read(photoFaceBeautyBusyProvider.notifier).state = true;
+    ref.read(photoFaceBeautyErrorProvider.notifier).state = null;
+    state = current.copyWith(
+      faceBeautyMode: mode,
+      faceBeautyIntensity: intensity,
+      faceBeautyImagePath: null,
+      clearCutout: true,
+    );
+    try {
+      final outPath = await FaceBeautyProcessor.process(
+        sourcePath: current.imagePath,
+        mode: mode,
+        intensity: intensity ?? current.faceBeautyIntensity,
+      );
+      if (state?.imagePath != current.imagePath) return;
+      state = state?.copyWith(
+        faceBeautyMode: mode,
+        faceBeautyImagePath: outPath,
+      );
+    } on NoFaceDetectedException {
+      if (state?.imagePath == current.imagePath) {
+        state = state?.copyWith(clearFaceBeauty: true);
+      }
+      ref.read(photoFaceBeautyErrorProvider.notifier).state =
+          'No face detected in this photo.';
+    } finally {
+      ref.read(photoFaceBeautyBusyProvider.notifier).state = false;
+    }
+  }
+
+  /// Mirrors the slider's live value onto state WITHOUT re-running ML Kit —
+  /// keeps the slider thumb responsive while dragging; [setFaceBeautyIntensity]
+  /// does the actual (expensive) recompute once the drag ends.
+  void previewFaceBeautyIntensity(double value) {
+    final current = state;
+    if (current == null) return;
+    state = current.copyWith(faceBeautyIntensity: value);
+  }
+
+  /// Updates the smoothing strength and recomputes against the current
+  /// mode — called on slider release, not every drag tick, so ML Kit only
+  /// re-runs once per gesture.
+  Future<void> setFaceBeautyIntensity(double value) async {
+    final current = state;
+    if (current == null || current.faceBeautyMode != FaceBeautyMode.smoothSkin) {
+      return;
+    }
+    await setFaceBeautyMode(FaceBeautyMode.smoothSkin, intensity: value);
   }
 }
