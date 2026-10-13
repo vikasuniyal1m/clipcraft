@@ -6,6 +6,7 @@ import '../../projects/models/clip_filter_state.dart';
 import '../../projects/models/sticker_layer.dart';
 import '../../projects/models/text_layer.dart';
 import '../ml/face_beauty_processor.dart' show FaceBeautyMode;
+import '../ml/object_detection_processor.dart' show ObjectDetectionMode;
 import '../ml/selfie_cutout_processor.dart' show SelfieCutoutMode;
 import 'doodle_stroke.dart';
 import 'frame_shape.dart';
@@ -108,6 +109,8 @@ class PhotoProject {
     this.faceBeautyMode = FaceBeautyMode.none,
     this.faceBeautyIntensity = 0.6,
     this.faceBeautyImagePath,
+    this.objectMode = ObjectDetectionMode.none,
+    this.objectImagePath,
   });
 
   /// Local file path of the source image.
@@ -136,11 +139,21 @@ class PhotoProject {
   /// briefly while a newly-picked mode is still processing.
   final String? faceBeautyImagePath;
 
+  /// Object-detection background effect (privacy blur/labeled boxes);
+  /// `none` = no effect. Mutually exclusive with [cutoutMode] and
+  /// [faceBeautyMode] for the same reason — all three bake into
+  /// [renderImagePath].
+  final ObjectDetectionMode objectMode;
+
+  /// Baked-in result for [objectMode] — null while it's `none`, or briefly
+  /// while a newly-picked mode is still processing.
+  final String? objectImagePath;
+
   /// What every renderer (preview/export/thumbnails) should actually
-  /// decode — whichever ML bake (face beauty or cutout) is ready, otherwise
-  /// the plain source.
+  /// decode — whichever ML bake (face beauty, cutout, or object
+  /// detection) is ready, otherwise the plain source.
   String get renderImagePath =>
-      faceBeautyImagePath ?? cutoutImagePath ?? imagePath;
+      faceBeautyImagePath ?? cutoutImagePath ?? objectImagePath ?? imagePath;
 
   /// Color filter / adjustments applied to the whole image.
   final ClipFilterState filter;
@@ -267,6 +280,9 @@ class PhotoProject {
     double? faceBeautyIntensity,
     String? faceBeautyImagePath,
     bool clearFaceBeauty = false,
+    ObjectDetectionMode? objectMode,
+    String? objectImagePath,
+    bool clearObjectMode = false,
   }) {
     return PhotoProject(
       imagePath: imagePath ?? this.imagePath,
@@ -317,6 +333,12 @@ class PhotoProject {
       faceBeautyImagePath: clearFaceBeauty
           ? null
           : (faceBeautyImagePath ?? this.faceBeautyImagePath),
+      objectMode: clearObjectMode
+          ? ObjectDetectionMode.none
+          : (objectMode ?? this.objectMode),
+      objectImagePath: clearObjectMode
+          ? null
+          : (objectImagePath ?? this.objectImagePath),
     );
   }
 
@@ -385,6 +407,11 @@ class PhotoProject {
       faceBeautyIntensity:
           (json['faceBeautyIntensity'] as num?)?.toDouble() ?? 0.6,
       faceBeautyImagePath: json['faceBeautyImagePath'] as String?,
+      objectMode: ObjectDetectionMode.values.firstWhere(
+        (v) => v.name == json['objectMode'],
+        orElse: () => ObjectDetectionMode.none,
+      ),
+      objectImagePath: json['objectImagePath'] as String?,
     );
   }
 
@@ -416,5 +443,7 @@ class PhotoProject {
     'faceBeautyIntensity': faceBeautyIntensity,
     if (faceBeautyImagePath != null)
       'faceBeautyImagePath': faceBeautyImagePath,
+    'objectMode': objectMode.name,
+    if (objectImagePath != null) 'objectImagePath': objectImagePath,
   };
 }

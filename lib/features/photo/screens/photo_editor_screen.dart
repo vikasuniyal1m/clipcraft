@@ -28,6 +28,7 @@ import '../models/background_fill.dart';
 import '../models/doodle_stroke.dart';
 import '../models/effect_catalog.dart';
 import '../ml/face_beauty_processor.dart';
+import '../ml/object_detection_processor.dart';
 import '../ml/selfie_cutout_processor.dart';
 import '../models/frame_shape.dart';
 import '../models/photo_project.dart';
@@ -50,6 +51,7 @@ enum _PhotoTool {
   effect,
   cutout,
   faceBeauty,
+  object,
 }
 
 const _kCropRatios = <(String, double?)>[
@@ -543,6 +545,14 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
     }
 
     unawaited(_ensureSourceImageLoaded(project.renderImagePath));
+
+    ref.listen<String?>(photoObjectMessageProvider, (previous, next) {
+      if (next == null) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(next), duration: const Duration(seconds: 2)),
+      );
+      ref.read(photoObjectMessageProvider.notifier).state = null;
+    });
 
     // One-time migration: _addText used to pre-create an empty draft before
     // the composer opened, which could get orphaned (e.g. a double-tap).
@@ -1249,6 +1259,8 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
           height: panelHeight,
           child: _buildFaceBeautyPanel(project),
         );
+      case _PhotoTool.object:
+        return SizedBox(height: panelHeight, child: _buildObjectPanel(project));
       case _PhotoTool.text:
       case _PhotoTool.pip:
       case _PhotoTool.none:
@@ -1398,6 +1410,90 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
               child: Text(
                 error,
                 style: const TextStyle(color: Colors.orangeAccent, fontSize: 12),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  static const _kObjectOptions = <(ObjectDetectionMode, String, IconData)>[
+    (ObjectDetectionMode.none, 'Original', Icons.image_outlined),
+    (ObjectDetectionMode.privacyBlur, 'Privacy Blur', Icons.blur_circular),
+    (ObjectDetectionMode.labelBoxes, 'Show Boxes', Icons.crop_free),
+  ];
+
+  /// ML-Kit object detection: a one-off Smart Crop action (sets the Crop
+  /// tool's own crop box around the most prominent object — no separate
+  /// baked image needed) plus two persistent bakes, Privacy Blur and Show
+  /// Boxes, written to [PhotoProject.objectImagePath].
+  Widget _buildObjectPanel(PhotoProject project) {
+    final busy = ref.watch(photoObjectBusyProvider);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _buildPanelHeader('Object'),
+          InkWell(
+            onTap: busy
+                ? null
+                : () => ref.read(photoEditorProvider.notifier).smartAutoCrop(),
+            borderRadius: BorderRadius.circular(10),
+            child: Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              margin: const EdgeInsets.only(bottom: 12),
+              decoration: BoxDecoration(
+                color: Colors.white12,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(Icons.crop_free, color: Colors.white, size: 18),
+                  SizedBox(width: 8),
+                  Text(
+                    'Smart Crop to Subject',
+                    style: TextStyle(color: Colors.white, fontSize: 13),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Row(
+            children: [
+              for (final option in _kObjectOptions)
+                Padding(
+                  padding: const EdgeInsets.only(right: 10),
+                  child: _CutoutOptionChip(
+                    label: option.$2,
+                    icon: option.$3,
+                    selected: project.objectMode == option.$1,
+                    busy: busy,
+                    onTap: () => ref
+                        .read(photoEditorProvider.notifier)
+                        .setObjectMode(option.$1),
+                  ),
+                ),
+            ],
+          ),
+          if (busy)
+            const Padding(
+              padding: EdgeInsets.only(top: 12),
+              child: Row(
+                children: [
+                  SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                  SizedBox(width: 10),
+                  Text(
+                    'Detecting objects…',
+                    style: TextStyle(color: Colors.white54, fontSize: 12),
+                  ),
+                ],
               ),
             ),
         ],
@@ -2237,6 +2333,12 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
               label: 'Face',
               active: _tool == _PhotoTool.faceBeauty,
               onTap: () => _setTool(_PhotoTool.faceBeauty),
+            ),
+            _ToolBarButton(
+              icon: Icons.category_outlined,
+              label: 'Object',
+              active: _tool == _PhotoTool.object,
+              onTap: () => _setTool(_PhotoTool.object),
             ),
             _ToolBarButton(
               icon: Icons.brush_outlined,

@@ -8,6 +8,7 @@ import '../../projects/models/sticker_layer.dart';
 import '../../projects/models/text_layer.dart';
 import '../data/photo_draft_repository.dart';
 import '../ml/face_beauty_processor.dart';
+import '../ml/object_detection_processor.dart';
 import '../ml/selfie_cutout_processor.dart';
 import '../models/doodle_stroke.dart';
 import '../models/frame_shape.dart';
@@ -29,6 +30,14 @@ final photoFaceBeautyBusyProvider = StateProvider<bool>((ref) => false);
 /// in the photo, so the UI can surface a one-off message; cleared on the
 /// next successful run or mode change.
 final photoFaceBeautyErrorProvider = StateProvider<String?>((ref) => null);
+
+/// True while object detection (blur/boxes/smart-crop) is running.
+final photoObjectBusyProvider = StateProvider<bool>((ref) => false);
+
+/// One-off status message from the last object-detection action (e.g.
+/// "No object detected", or "Cropped to: dog") — the UI shows it as a
+/// SnackBar and should clear it back to null once shown.
+final photoObjectMessageProvider = StateProvider<String?>((ref) => null);
 
 /// Id of the draft currently being edited (null for a brand-new photo) —
 /// lets Save-as-Draft overwrite the same entry instead of duplicating it.
@@ -328,6 +337,7 @@ class PhotoEditorNotifier extends Notifier<PhotoProject?> {
       cutoutMode: mode,
       cutoutImagePath: null,
       clearFaceBeauty: true,
+      clearObjectMode: true,
     );
     try {
       final outPath = await SelfieCutoutProcessor.process(
@@ -363,6 +373,7 @@ class PhotoEditorNotifier extends Notifier<PhotoProject?> {
       faceBeautyIntensity: intensity,
       faceBeautyImagePath: null,
       clearCutout: true,
+      clearObjectMode: true,
     );
     try {
       final outPath = await FaceBeautyProcessor.process(
@@ -404,5 +415,73 @@ class PhotoEditorNotifier extends Notifier<PhotoProject?> {
       return;
     }
     await setFaceBeautyMode(FaceBeautyMode.smoothSkin, intensity: value);
+  }
+
+  /// Runs ML Kit object detection and bakes [mode] (privacy blur over every
+  /// detected object, or labeled bounding boxes) into a new file.
+  Future<void> setObjectMode(ObjectDetectionMode mode) async {
+    final current = state;
+    if (current == null) return;
+    if (mode == ObjectDetectionMode.none) {
+      state = current.copyWith(clearObjectMode: true);
+      return;
+    }
+    if (ref.read(photoObjectBusyProvider)) return;
+    ref.read(photoObjectBusyProvider.notifier).state = true;
+    state = current.copyWith(
+      objectMode: mode,
+      objectImagePath: null,
+      clearCutout: true,
+      clearFaceBeauty: true,
+    );
+    try {
+      final outPath = await ObjectDetectionProcessor.process(
+        sourcePath: current.imagePath,
+        mode: mode,
+      );
+      if (state?.imagePath != current.imagePath) return;
+      state = state?.copyWith(objectMode: mode, objectImagePath: outPath);
+    } on NoObjectDetectedException {
+      if (state?.imagePath == current.imagePath) {
+        state = state?.copyWith(clearObjectMode: true);
+      }
+      ref.read(photoObjectMessageProvider.notifier).state =
+          'No object detected in this photo.';
+    } finally {
+      ref.read(photoObjectBusyProvider.notifier).state = false;
+    }
+  }
+
+  /// Smart auto-crop: detects the most prominent object and sets a Free
+  /// crop box around it (with padding) — a one-off action, not a
+  /// persistent mode, so it reuses the existing Crop tool's own state
+  /// instead of a new ML-baked image.
+  Future<void> smartAutoCrop() async {
+    final current = state;
+    if (current == null) return;
+    if (ref.read(photoObjectBusyProvider)) return;
+    ref.read(photoObjectBusyProvider.notifier).state = true;
+    try {
+      final result = await ObjectDetectionProcessor.computeAutoCropFraction(
+        current.imagePath,
+      );
+      if (state?.imagePath != current.imagePath) return;
+      state = state?.copyWith(
+        clearCropRatio: true,
+        cropBox: PhotoCropBox(
+          left: result.left,
+          top: result.top,
+          right: result.right,
+          bottom: result.bottom,
+        ),
+      );
+      ref.read(photoObjectMessageProvider.notifier).state =
+          'Cropped to: ${result.label}';
+    } on NoObjectDetectedException {
+      ref.read(photoObjectMessageProvider.notifier).state =
+          'No object detected in this photo.';
+    } finally {
+      ref.read(photoObjectBusyProvider.notifier).state = false;
+    }
   }
 }

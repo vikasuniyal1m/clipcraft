@@ -83,6 +83,12 @@ kotlin {
 // keep the build lean.
 configurations.all {
     exclude(group = "com.antonkarpenko", module = "ffmpeg-kit-full-gpl")
+    // google_mlkit_object_detection pulls in an old firebase-iid transitive
+    // dependency whose FirebaseInstanceIdReceiver class now duplicates one
+    // already shipped by our own (newer) firebase_messaging plugin —
+    // firebase-iid is deprecated/superseded by firebase-messaging anyway,
+    // so dropping it entirely is safe.
+    exclude(group = "com.google.firebase", module = "firebase-iid")
 }
 
 dependencies {
