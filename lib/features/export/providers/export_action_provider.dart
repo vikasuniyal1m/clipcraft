@@ -5,7 +5,9 @@ import 'package:gal/gal.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../../core/api/api_result.dart';
+import '../../editor/utils/lottie_gif_baker.dart';
 import '../../projects/models/editor_project.dart';
+import '../../projects/models/sticker_layer.dart';
 import '../../projects/providers/projects_provider.dart';
 import '../data/i_export_repository.dart';
 import '../models/export_settings.dart';
@@ -93,8 +95,10 @@ class ExportActionNotifier extends Notifier<ExportUiState> {
 
     state = const ExportUiRunning(progress: 0, stage: 'Starting…');
 
+    final bakedProject = await _bakeLottieStickers(project);
+
     final result = await _repository.exportProject(
-      project: project,
+      project: bakedProject,
       settings: settings,
       onProgress: (progress) {
         state = ExportUiRunning(
@@ -116,6 +120,56 @@ class ExportActionNotifier extends Notifier<ExportUiState> {
         state = ExportUiDone(outputPath: data);
         return true;
     }
+  }
+
+  /// Replaces every Lottie sticker layer with a real baked animated GIF
+  /// (cached per asset — see [LottieGifBaker]) so the video exporters,
+  /// which composite stickers from an on-disk file, can render it exactly
+  /// like any other GIF sticker. Export-only: never persisted back to the
+  /// project, so the editor keeps using the live vector animation.
+  Future<EditorProject> _bakeLottieStickers(EditorProject project) async {
+    if (!project.stickerLayers.any((l) => l.isLottie)) return project;
+
+    final baked = <StickerLayer>[];
+    for (final layer in project.stickerLayers) {
+      if (!layer.isLottie) {
+        baked.add(layer);
+        continue;
+      }
+      try {
+        final gifPath = await LottieGifBaker.bakeAsset(layer.lottieAssetPath!);
+        baked.add(
+          StickerLayer(
+            id: layer.id,
+            stickerId: layer.stickerId,
+            timelineStartMs: layer.timelineStartMs,
+            durationMs: layer.durationMs,
+            trimStartMs: layer.trimStartMs,
+            trimEndMs: layer.trimEndMs,
+            x: layer.x,
+            y: layer.y,
+            scale: layer.scale,
+            rotation: layer.rotation,
+            opacity: layer.opacity,
+            blendMode: layer.blendMode,
+            sourcePath: gifPath,
+            isAnimated: true,
+            inAnimation: layer.inAnimation,
+            inAnimationDurationMs: layer.inAnimationDurationMs,
+            outAnimation: layer.outAnimation,
+            outAnimationDurationMs: layer.outAnimationDurationMs,
+            loopAnimation: layer.loopAnimation,
+            loopAnimationDurationMs: layer.loopAnimationDurationMs,
+          ),
+        );
+      } catch (_) {
+        // Baking failed (corrupt asset, encoder error) — fall back to the
+        // original layer; the exporter's existing null-sourcePath skip
+        // just omits it rather than failing the whole export.
+        baked.add(layer);
+      }
+    }
+    return project.copyWith(stickerLayers: baked);
   }
 
   /// Saves the last exported file to the device gallery.
