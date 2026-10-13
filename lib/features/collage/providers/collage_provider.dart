@@ -1,5 +1,8 @@
 // Riverpod state for the single active collage editing session.
 
+import 'dart:io';
+import 'dart:ui' as ui;
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../photo/models/doodle_stroke.dart';
@@ -11,6 +14,7 @@ import '../ml/face_center_processor.dart';
 import '../models/collage_layout.dart';
 import '../models/collage_project.dart';
 import '../utils/collage_exporter.dart' show computeFaceCenterTransform;
+import '../utils/layout_suggester.dart';
 
 final collageProvider = NotifierProvider<CollageNotifier, CollageProject?>(
   CollageNotifier.new,
@@ -22,6 +26,10 @@ final collageFaceCenterBusyProvider = StateProvider<bool>((ref) => false);
 /// One-off status message from the last auto face-centering attempt (e.g.
 /// "No face detected") — shown as a SnackBar and cleared after.
 final collageFaceCenterMessageProvider = StateProvider<String?>((ref) => null);
+
+/// True while [CollageNotifier.suggestLayout] is decoding photo aspect
+/// ratios.
+final collageLayoutSuggestBusyProvider = StateProvider<bool>((ref) => false);
 
 /// Same resumable-draft pattern as the photo editor — see
 /// photo_editor_provider.dart's matching pair.
@@ -151,6 +159,50 @@ class CollageNotifier extends Notifier<CollageProject?> {
     final current = state;
     if (current == null) return;
     state = current.swapCells(a, b);
+  }
+
+  /// Scores every same-cell-count layout against the aspect ratios of the
+  /// photos actually placed and switches to whichever fits best — e.g. a
+  /// landscape photo ends up in a wide cell instead of needing a manual
+  /// swap. No-ops (returns false) if nothing scored higher than what's
+  /// already selected, or if no photos are placed yet.
+  Future<bool> suggestLayout() async {
+    final current = state;
+    if (current == null) return false;
+    if (ref.read(collageLayoutSuggestBusyProvider)) return false;
+    ref.read(collageLayoutSuggestBusyProvider.notifier).state = true;
+    try {
+      final aspects = <double?>[];
+      for (final path in current.imagePaths) {
+        if (path == null) {
+          aspects.add(null);
+          continue;
+        }
+        try {
+          final bytes = await File(path).readAsBytes();
+          final codec = await ui.instantiateImageCodec(bytes);
+          final frame = await codec.getNextFrame();
+          aspects.add(frame.image.width / frame.image.height);
+          frame.image.dispose();
+        } catch (_) {
+          aspects.add(null);
+        }
+      }
+      if (state?.layout.id != current.layout.id) return false;
+      final candidates = kCollageLayouts
+          .where((l) => l.cellCount == current.layout.cellCount)
+          .toList(growable: false);
+      final best = suggestBestLayout(
+        candidates: candidates,
+        photoAspects: aspects,
+        canvasRatio: current.canvasRatio,
+      );
+      if (best == null || best.id == current.layout.id) return false;
+      state = state?.withLayout(best);
+      return true;
+    } finally {
+      ref.read(collageLayoutSuggestBusyProvider.notifier).state = false;
+    }
   }
 
   void setLayout(CollageLayout layout) {

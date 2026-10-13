@@ -3477,6 +3477,35 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
                 home.actionCollageColor,
                 () => setState(() => _tool = _CollageTool.none),
               ),
+              if (project.imagePaths.any((p) => p != null))
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    onPressed: () async {
+                      final changed =
+                          await ref.read(collageProvider.notifier).suggestLayout();
+                      if (!mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            changed
+                                ? 'Switched to a better-fitting layout.'
+                                : 'Current layout already fits best.',
+                          ),
+                        ),
+                      );
+                    },
+                    icon: Icon(
+                      Icons.auto_awesome,
+                      color: home.actionCollageColor,
+                      size: 18,
+                    ),
+                    label: Text(
+                      'Suggest Layout',
+                      style: TextStyle(color: home.actionCollageColor),
+                    ),
+                  ),
+                ),
               SizedBox(
                 height: 56,
                 child: ListView.separated(

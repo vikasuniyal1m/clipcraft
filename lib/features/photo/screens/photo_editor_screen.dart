@@ -36,6 +36,7 @@ import '../ml/object_detection_processor.dart';
 import '../ml/pose_detection_processor.dart';
 import '../ml/selfie_cutout_processor.dart';
 import '../ml/text_scan_processor.dart';
+import '../utils/auto_enhance.dart';
 import '../models/frame_shape.dart';
 import '../models/photo_project.dart';
 import '../providers/photo_editor_provider.dart';
@@ -580,6 +581,33 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
           ),
         ),
       ),
+    );
+  }
+
+  /// One-tap auto enhance: samples the photo's own pixels and nudges
+  /// brightness/contrast/saturation toward a well-exposed default — pure
+  /// image statistics, no ML model.
+  Future<void> _autoEnhance() async {
+    final image = _sourceImage;
+    final project = ref.read(photoEditorProvider);
+    if (image == null || project == null) return;
+    final adjustments = await computeAutoEnhance(image);
+    if (!mounted) return;
+    if (adjustments.isNoOp) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('This photo already looks balanced.')),
+      );
+      return;
+    }
+    ref.read(photoEditorProvider.notifier).updateFilter(
+      project.filter.copyWith(
+        brightness: adjustments.brightness,
+        contrast: adjustments.contrast,
+        saturation: adjustments.saturation,
+      ),
+    );
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Photo enhanced.')),
     );
   }
 
@@ -2579,6 +2607,12 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
               label: 'Filter',
               active: _tool == _PhotoTool.filter,
               onTap: () => _setTool(_PhotoTool.filter),
+            ),
+            _ToolBarButton(
+              icon: Icons.auto_fix_high,
+              label: 'Auto Enhance',
+              active: false,
+              onTap: () => unawaited(_autoEnhance()),
             ),
             _ToolBarButton(
               icon: Icons.crop,
