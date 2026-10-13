@@ -57,9 +57,9 @@ void main() {
     test('withLayout carries over images into matching cell indices', () {
       final twoCell = kCollageLayouts.firstWhere((l) => l.id == '2h');
       final fourCell = kCollageLayouts.firstWhere((l) => l.id == '4g');
-      final project = CollageProject.empty(twoCell)
-          .withImageAt(0, '/a.jpg')
-          .withImageAt(1, '/b.jpg');
+      final project = CollageProject.empty(
+        twoCell,
+      ).withImageAt(0, '/a.jpg').withImageAt(1, '/b.jpg');
 
       final switched = project.withLayout(fourCell);
       expect(switched.layout.id, '4g');
@@ -176,20 +176,21 @@ void main() {
   });
 
   group('CollageCellTransform', () {
-    test('copyWith clamps scale to 1..6 and pan to -1..1', () {
+    test('copyWith clamps scale to 1..6 but leaves pan unbounded', () {
       const base = CollageCellTransform();
       final t = base.copyWith(scale: 10, panX: 5, panY: -5);
       expect(t.scale, 6.0);
-      expect(t.panX, 1.0);
-      expect(t.panY, -1.0);
+      // Pan is deliberately NOT clamped — dragging should never hit an
+      // artificial wall (see the comment on CollageCellTransform.copyWith).
+      expect(t.panX, 5.0);
+      expect(t.panY, -5.0);
     });
 
     test('withImageAt resets that cell transform to identity', () {
       final layout = kCollageLayouts.firstWhere((l) => l.id == '2h');
-      final zoomed = CollageProject.empty(layout).withImageAt(0, '/a.jpg').withTransformAt(
-            0,
-            const CollageCellTransform(scale: 2),
-          );
+      final zoomed = CollageProject.empty(layout)
+          .withImageAt(0, '/a.jpg')
+          .withTransformAt(0, const CollageCellTransform(scale: 2));
       final replaced = zoomed.withImageAt(0, '/b.jpg');
       expect(replaced.transforms[0].scale, 1.0);
     });
@@ -225,8 +226,7 @@ void main() {
 
     test('swapping a cell with itself is a no-op', () {
       final layout = kCollageLayouts.firstWhere((l) => l.id == '2h');
-      final project =
-          CollageProject.empty(layout).withImageAt(0, '/a.jpg');
+      final project = CollageProject.empty(layout).withImageAt(0, '/a.jpg');
       final swapped = project.swapCells(0, 0);
       expect(swapped.imagePaths, project.imagePaths);
     });

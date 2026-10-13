@@ -9,6 +9,9 @@ import 'dart:ui' as ui;
 
 import 'package:path_provider/path_provider.dart';
 
+import '../../export/utils/text_layer_rasterizer.dart';
+import '../../photo/models/doodle_stroke.dart';
+import '../../projects/models/filter_catalog.dart';
 import '../models/collage_project.dart';
 
 /// Output canvas long edge in pixels; the short edge follows [canvasRatio].
@@ -17,12 +20,28 @@ const _kCollageCanvasLongSide = 1600.0;
 /// Renders [project] to a PNG file and returns its path.
 Future<String> exportCollageProject(CollageProject project) async {
   final ratio = project.canvasRatio <= 0 ? 1.0 : project.canvasRatio;
-  final width = ratio >= 1 ? _kCollageCanvasLongSide : _kCollageCanvasLongSide * ratio;
-  final height = ratio >= 1 ? _kCollageCanvasLongSide / ratio : _kCollageCanvasLongSide;
+  final width = ratio >= 1
+      ? _kCollageCanvasLongSide
+      : _kCollageCanvasLongSide * ratio;
+  final height = ratio >= 1
+      ? _kCollageCanvasLongSide / ratio
+      : _kCollageCanvasLongSide;
 
   final canvasRect = ui.Rect.fromLTWH(0, 0, width, height);
   final recorder = ui.PictureRecorder();
   final canvas = ui.Canvas(recorder, canvasRect);
+
+  // The whole-collage filter wraps background+grid+doodle (never the
+  // text/sticker overlay, same convention `photo_exporter.dart` uses for
+  // its own filter vs. its text/sticker layers) — isolated in its own
+  // layer so the ColorFilter applies to everything painted before restore.
+  final look = project.filter.toPreviewLook(
+    filterPresetName: FilterCatalog.presetNameForId(project.filter.filterId),
+  );
+  canvas.saveLayer(
+    canvasRect,
+    ui.Paint()..colorFilter = ui.ColorFilter.matrix(look.colorMatrix()),
+  );
 
   // Background shows through the inter-cell spacing.
   canvas.drawRect(
@@ -30,16 +49,26 @@ Future<String> exportCollageProject(CollageProject project) async {
     ui.Paint()..color = ui.Color(project.backgroundColor),
   );
 
+  // Outer border insets the whole grid from the canvas edge FIRST — cell
+  // fractions then map against that smaller area, so inner (between-cell)
+  // and outer (edge) spacing can be sized independently instead of sharing
+  // one value.
+  final outer = project.outerSpacing.clamp(
+    0.0,
+    math.min(width, height) / 2 - 1,
+  );
+  final gridWidth = width - outer * 2;
+  final gridHeight = height - outer * 2;
   final half = project.spacing / 2;
   for (var i = 0; i < project.layout.cells.length; i++) {
     final path = project.imagePaths[i];
     if (path == null) continue;
     final cell = project.layout.cells[i];
     final rect = ui.Rect.fromLTWH(
-      cell.x * width,
-      cell.y * height,
-      cell.width * width,
-      cell.height * height,
+      outer + cell.x * gridWidth,
+      outer + cell.y * gridHeight,
+      cell.width * gridWidth,
+      cell.height * gridHeight,
     ).deflate(half);
     if (rect.width <= 0 || rect.height <= 0) continue;
 
@@ -51,19 +80,31 @@ Future<String> exportCollageProject(CollageProject project) async {
     final transform = project.transforms[i];
     final odd = transform.quarterTurns.isOdd;
     // When rotated 90°/270°, the content's local width/height swap relative
-    // to the cell rect — compute the crop against that swapped aspect so
-    // the rotated image still exactly fills the cell.
+    // to the cell rect — lay out against that swapped box so the rotated
+    // image still lines up with the cell.
     final drawWidth = odd ? rect.height : rect.width;
     final drawHeight = odd ? rect.width : rect.height;
 
-    final srcRect = coverFitSrcRect(
-      imageWidth: image.width.toDouble(),
-      imageHeight: image.height.toDouble(),
-      destAspect: drawWidth / drawHeight,
-      zoom: transform.scale,
-      panX: transform.panX,
-      panY: transform.panY,
+    // No auto-crop — this ALWAYS draws the full, un-cropped source image
+    // (srcRect = the whole image), contain-fit into the cell at
+    // transform.scale 1.0 (letterboxed, exactly what's shown live). Zoom
+    // and pan only change the DESTINATION size/position (which then
+    // overflows the clip as it grows), never which pixels are sampled —
+    // cropping only happens as a side effect of the user zooming in
+    // themselves, never automatically. Mirrors the live cell tile's own
+    // Transform.scale(child: FractionalTranslation(child: Image)) stack
+    // exactly: a translation fraction of the box size, then the whole
+    // thing scaled around center, works out to a net pixel shift of
+    // `pan * (scale - 1) / 2 * boxSize`.
+    final containScale = math.min(
+      drawWidth / image.width,
+      drawHeight / image.height,
     );
+    final dispScale = containScale * transform.scale;
+    final dispWidth = image.width * dispScale;
+    final dispHeight = image.height * dispScale;
+    final shiftX = transform.panX * (transform.scale - 1) / 2 * drawWidth;
+    final shiftY = transform.panY * (transform.scale - 1) / 2 * drawHeight;
 
     canvas.save();
     canvas.clipRRect(
@@ -77,20 +118,72 @@ Future<String> exportCollageProject(CollageProject project) async {
       canvas.rotate(transform.quarterTurns * math.pi / 2);
     }
     canvas.scale(transform.flipH ? -1.0 : 1.0, transform.flipV ? -1.0 : 1.0);
-    final localRect = ui.Rect.fromCenter(
-      center: ui.Offset.zero,
-      width: drawWidth,
-      height: drawHeight,
+    final srcRect = ui.Rect.fromLTWH(
+      0,
+      0,
+      image.width.toDouble(),
+      image.height.toDouble(),
     );
-    canvas.drawImageRect(image, srcRect, localRect, ui.Paint());
+    final destRect = ui.Rect.fromCenter(
+      center: ui.Offset(shiftX, shiftY),
+      width: dispWidth,
+      height: dispHeight,
+    );
+    canvas.drawImageRect(image, srcRect, destRect, ui.Paint());
     canvas.restore();
     image.dispose();
   }
 
+  _paintCollageDoodle(canvas, ui.Size(width, height), project.doodleStrokes);
+  canvas.restore(); // closes the filter saveLayer opened above.
+
+  for (final sticker in project.stickerLayers) {
+    final overlay = sticker.isEmoji
+        ? await rasterizeEmojiSticker(
+            layer: sticker,
+            outputWidth: width.round(),
+            outputHeight: height.round(),
+          )
+        : await rasterizeImageSticker(
+            layer: sticker,
+            outputWidth: width.round(),
+            outputHeight: height.round(),
+          );
+    if (overlay == null) continue;
+    await _drawCollageOverlay(
+      canvas: canvas,
+      overlay: overlay,
+      x: sticker.x,
+      y: sticker.y,
+      rotationDegrees: sticker.rotation,
+      canvasWidth: width.round(),
+      canvasHeight: height.round(),
+    );
+  }
+
+  for (final text in project.textLayers) {
+    final overlay = await rasterizeTextLayer(
+      layer: text,
+      outputWidth: width.round(),
+      outputHeight: height.round(),
+      canvasWidth: width.round(),
+      canvasHeight: height.round(),
+    );
+    if (overlay == null) continue;
+    await _drawCollageOverlay(
+      canvas: canvas,
+      overlay: overlay,
+      x: text.x,
+      y: text.y,
+      rotationDegrees: text.rotation,
+      canvasWidth: width.round(),
+      canvasHeight: height.round(),
+    );
+  }
+
   final picture = recorder.endRecording();
   final finalImage = await picture.toImage(width.round(), height.round());
-  final byteData =
-      await finalImage.toByteData(format: ui.ImageByteFormat.png);
+  final byteData = await finalImage.toByteData(format: ui.ImageByteFormat.png);
   finalImage.dispose();
   picture.dispose();
 
@@ -106,11 +199,81 @@ Future<String> exportCollageProject(CollageProject project) async {
   return outPath;
 }
 
+/// Whole-collage doodle overlay — same stroke/eraser math as the live
+/// `_CollageDoodlePainter` (collage_editor_screen.dart) and the photo
+/// editor's own `_paintDoodle` (photo_compositor.dart): grouped into its
+/// own layer so an eraser stroke's `BlendMode.clear` only erases earlier
+/// INK here, never the grid photos underneath.
+void _paintCollageDoodle(
+  ui.Canvas canvas,
+  ui.Size size,
+  List<DoodleStroke> strokes,
+) {
+  if (strokes.isEmpty) return;
+  canvas.saveLayer(ui.Rect.fromLTWH(0, 0, size.width, size.height), ui.Paint());
+  for (final stroke in strokes) {
+    if (stroke.points.length < 2) continue;
+    final path = ui.Path()
+      ..moveTo(
+        stroke.points.first.x * size.width,
+        stroke.points.first.y * size.height,
+      );
+    for (final point in stroke.points.skip(1)) {
+      path.lineTo(point.x * size.width, point.y * size.height);
+    }
+    canvas.drawPath(
+      path,
+      ui.Paint()
+        ..color = stroke.isEraser
+            ? const ui.Color(0xFFFFFFFF)
+            : ui.Color(stroke.colorArgb)
+        ..blendMode = stroke.isEraser
+            ? ui.BlendMode.clear
+            : ui.BlendMode.srcOver
+        ..style = ui.PaintingStyle.stroke
+        ..strokeWidth = stroke.strokeWidth
+        ..strokeCap = ui.StrokeCap.round
+        ..strokeJoin = ui.StrokeJoin.round,
+    );
+  }
+  canvas.restore();
+}
+
+/// Draws a rasterized text/sticker overlay centered at normalized ([x],[y])
+/// in -1..1 space (matches [TextLayer]/[StickerLayer] position convention),
+/// same as `photo_exporter.dart`'s own `_drawOverlay`.
+Future<void> _drawCollageOverlay({
+  required ui.Canvas canvas,
+  required RasterizedOverlay overlay,
+  required double x,
+  required double y,
+  required int rotationDegrees,
+  required int canvasWidth,
+  required int canvasHeight,
+}) async {
+  final codec = await ui.instantiateImageCodec(overlay.pngBytes);
+  final frame = await codec.getNextFrame();
+  final image = frame.image;
+
+  final centerX = (x + 1) / 2 * canvasWidth;
+  final centerY = (y + 1) / 2 * canvasHeight;
+
+  canvas.save();
+  canvas.translate(centerX, centerY);
+  if (rotationDegrees != 0) {
+    canvas.rotate(rotationDegrees * math.pi / 180);
+  }
+  canvas.translate(-image.width / 2, -image.height / 2);
+  canvas.drawImage(image, ui.Offset.zero, ui.Paint());
+  canvas.restore();
+  image.dispose();
+}
+
 /// Source crop rect that fills [destAspect] without distorting the image
 /// (cover fit — crops the longer axis, same as `BoxFit.cover`), then
-/// optionally zooms in by [zoom] (>=1) and pans within the resulting slack
-/// by [panX]/[panY] (-1…1). The panned+zoomed rect always stays fully
-/// inside the base cover rect, so it can never sample outside the image.
+/// optionally zooms in by [zoom] (>=1) and pans by [panX]/[panY]. Panning
+/// is intentionally unbounded — see the comment at its use below — so
+/// large values can push the crop outside the base cover rect.
 /// Pure math, exposed (no leading `_`) so it's unit-testable without
 /// decoding images.
 ui.Rect coverFitSrcRect({
@@ -144,7 +307,14 @@ ui.Rect coverFitSrcRect({
   final marginY = base.height - zoomedHeight;
   final centerX = base.left + base.width / 2;
   final centerY = base.top + base.height / 2;
-  final x = centerX - zoomedWidth / 2 + panX.clamp(-1.0, 1.0) * (marginX / 2);
-  final y = centerY - zoomedHeight / 2 + panY.clamp(-1.0, 1.0) * (marginY / 2);
+  // panX/panY are deliberately NOT clamped to ±1 here — that was the exact
+  // "crop still fully covers the cell" boundary, which made dragging feel
+  // like it hit a wall. Past that point the crop can go outside the
+  // source image; `drawImageRect` simply doesn't paint the part of the
+  // destination rect that maps outside the image (looks like the photo
+  // sliding off, not a crash/distortion) — the explicit tradeoff for
+  // unrestricted drag.
+  final x = centerX - zoomedWidth / 2 + panX * (marginX / 2);
+  final y = centerY - zoomedHeight / 2 + panY * (marginY / 2);
   return ui.Rect.fromLTWH(x, y, zoomedWidth, zoomedHeight);
 }

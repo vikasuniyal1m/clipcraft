@@ -2,6 +2,7 @@
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../models/collage_project.dart' show CollageCellTransform;
 import '../models/stitch_project.dart';
 
 final stitchProvider = NotifierProvider<StitchNotifier, StitchProject?>(
@@ -37,6 +38,31 @@ class StitchNotifier extends Notifier<StitchProject?> {
     state = current.withSwapped(a, b);
   }
 
+  /// Full reordering — e.g. from the drag-and-drop reorder tray.
+  void reorder(List<int> newOrder) {
+    final current = state;
+    if (current == null) return;
+    state = current.withReordered(newOrder);
+  }
+
+  void replaceAt(int index, String path) {
+    final current = state;
+    if (current == null) return;
+    state = current.withReplacedAt(index, path);
+  }
+
+  void setTransformAt(int index, CollageCellTransform transform) {
+    final current = state;
+    if (current == null) return;
+    state = current.withTransformAt(index, transform);
+  }
+
+  void setFilterAt(int index, String? filterId) {
+    final current = state;
+    if (current == null) return;
+    state = current.withFilterAt(index, filterId);
+  }
+
   void setDirection(StitchDirection value) {
     final current = state;
     if (current == null) return;
@@ -49,9 +75,27 @@ class StitchNotifier extends Notifier<StitchProject?> {
     state = current.withSpacing(value);
   }
 
+  void setOuterMargin(double value) {
+    final current = state;
+    if (current == null) return;
+    state = current.withOuterMargin(value);
+  }
+
   void setBackgroundColor(int argb) {
     final current = state;
     if (current == null) return;
     state = current.withBackgroundColor(argb);
+  }
+
+  void setBackgroundMode(StitchBackgroundMode mode) {
+    final current = state;
+    if (current == null) return;
+    state = current.withBackgroundMode(mode);
+  }
+
+  void setGradientColors(int start, int end) {
+    final current = state;
+    if (current == null) return;
+    state = current.withGradientColors(start, end);
   }
 }

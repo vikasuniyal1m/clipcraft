@@ -725,6 +725,11 @@ String _stampDate() {
 void _paintDoodle(ui.Canvas canvas, ui.Size size, List<DoodleStroke> strokes) {
   if (strokes.isEmpty) return;
   final scale = size.width / 1000.0;
+  // Grouped into its own layer so an eraser stroke's BlendMode.clear only
+  // punches through ink from EARLIER strokes in this doodle layer — without
+  // saveLayer, clearing would punch through to the photo underneath instead
+  // (there's no separate "doodle layer" pixel buffer otherwise).
+  canvas.saveLayer(ui.Rect.fromLTWH(0, 0, size.width, size.height), ui.Paint());
   for (final stroke in strokes) {
     if (stroke.points.length < 2) continue;
     final path = ui.Path()
@@ -738,11 +743,17 @@ void _paintDoodle(ui.Canvas canvas, ui.Size size, List<DoodleStroke> strokes) {
     canvas.drawPath(
       path,
       ui.Paint()
-        ..color = ui.Color(stroke.colorArgb)
+        ..color = stroke.isEraser
+            ? const ui.Color(0xFFFFFFFF)
+            : ui.Color(stroke.colorArgb)
+        ..blendMode = stroke.isEraser
+            ? ui.BlendMode.clear
+            : ui.BlendMode.srcOver
         ..style = ui.PaintingStyle.stroke
         ..strokeWidth = stroke.strokeWidth * scale
         ..strokeCap = ui.StrokeCap.round
         ..strokeJoin = ui.StrokeJoin.round,
     );
   }
+  canvas.restore();
 }

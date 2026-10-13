@@ -1,14 +1,21 @@
 // In-memory collage editing session — layout + one image path per cell,
-// plus per-cell pan/zoom/rotate/flip and overall spacing/background/ratio.
+// plus per-cell pan/zoom/rotate/flip, overall spacing/background/ratio, and
+// a whole-collage filter/text/sticker/doodle overlay (same models/widgets
+// the photo editor uses, reused as-is — see collage_editor_screen.dart).
 
+import '../../photo/models/doodle_stroke.dart';
+import '../../projects/models/clip_filter_state.dart';
+import '../../projects/models/sticker_layer.dart';
+import '../../projects/models/text_layer.dart';
 import 'collage_layout.dart';
 
 /// Per-cell crop/orientation adjustment.
 ///
-/// [scale] >= 1 zooms in; [panX]/[panY] (-1…1) shift the crop within the
-/// slack the zoom creates, so the image always stays fully covering the
-/// cell (see `coverFitSrcRect`). [quarterTurns] rotates in 90° steps;
-/// [flipH]/[flipV] mirror the image before rotation.
+/// [scale] >= 1 zooms in; [panX]/[panY] shift the crop — deliberately
+/// unbounded (no ±1 clamp) so dragging never hits an artificial wall, at
+/// the cost of being able to pan the crop outside the image entirely (see
+/// `coverFitSrcRect`). [quarterTurns] rotates in 90° steps; [flipH]/
+/// [flipV] mirror the image before rotation.
 class CollageCellTransform {
   const CollageCellTransform({
     this.scale = 1.0,
@@ -38,8 +45,12 @@ class CollageCellTransform {
   }) {
     return CollageCellTransform(
       scale: (scale ?? this.scale).clamp(1.0, 6.0),
-      panX: (panX ?? this.panX).clamp(-1.0, 1.0),
-      panY: (panY ?? this.panY).clamp(-1.0, 1.0),
+      // No boundary on pan — -1..1 was the exact "crop still fully covers
+      // the cell" slack, which made the drag feel like it hit a wall the
+      // moment it was reached. Deliberately unclamped now so there's no
+      // such stop; `coverFitSrcRect` no longer clamps it either.
+      panX: panX ?? this.panX,
+      panY: panY ?? this.panY,
       quarterTurns: (quarterTurns ?? this.quarterTurns) % 4,
       flipH: flipH ?? this.flipH,
       flipV: flipV ?? this.flipV,
@@ -49,6 +60,9 @@ class CollageCellTransform {
   CollageCellTransform rotatedClockwise() =>
       copyWith(quarterTurns: (quarterTurns + 1) % 4);
 
+  /// Also the default for a freshly placed photo — at scale 1.0 the whole
+  /// image shows uncropped (contain-fit) in its cell; zooming/panning from
+  /// there is entirely up to the user, not forced automatically.
   static const identity = CollageCellTransform();
 
   factory CollageCellTransform.fromJson(Map<String, dynamic>? json) {
@@ -81,9 +95,14 @@ class CollageProject {
     required this.imagePaths,
     required this.transforms,
     this.spacing = 8,
+    this.outerSpacing = 0,
     this.backgroundColor = 0xFFFFFFFF,
     this.cornerRadius = 0,
     this.canvasRatio = 1.0,
+    this.filter = ClipFilterState.identity,
+    this.textLayers = const [],
+    this.stickerLayers = const [],
+    this.doodleStrokes = const [],
   });
 
   /// Starts a session with [layout] and no images picked yet.
@@ -106,8 +125,13 @@ class CollageProject {
   /// One crop/orientation transform per cell, same order as [imagePaths].
   final List<CollageCellTransform> transforms;
 
-  /// Gap between cells in output pixels.
+  /// Inner border — gap BETWEEN cells, in output pixels.
   final double spacing;
+
+  /// Outer border — margin from the canvas edge to the grid itself, in
+  /// output pixels. Independent of [spacing] so the frame around the whole
+  /// collage can be wider/narrower than the gaps between individual photos.
+  final double outerSpacing;
 
   /// ARGB background color shown through the spacing gaps.
   final int backgroundColor;
@@ -118,31 +142,69 @@ class CollageProject {
   /// Canvas width / height for the finished collage.
   final double canvasRatio;
 
+  /// Color filter applied to the WHOLE composited collage (same
+  /// [ClipFilterState] model/panel the photo editor uses).
+  final ClipFilterState filter;
+
+  /// Text overlays drawn on top of the whole grid (reuses the video
+  /// editor's [TextLayer] model, same as the photo editor; timeline fields
+  /// are unused here).
+  final List<TextLayer> textLayers;
+
+  /// Sticker/emoji overlays drawn on top of the whole grid (reuses
+  /// [StickerLayer], same as the photo editor).
+  final List<StickerLayer> stickerLayers;
+
+  /// Freehand doodle strokes drawn on top of the whole grid (reuses the
+  /// photo editor's [DoodleStroke]/[DoodlePoint] model, eraser included).
+  final List<DoodleStroke> doodleStrokes;
+
   bool get isComplete => imagePaths.every((p) => p != null);
 
   CollageProject _copyWith({
     List<String?>? imagePaths,
     List<CollageCellTransform>? transforms,
     double? spacing,
+    double? outerSpacing,
     int? backgroundColor,
     double? cornerRadius,
     double? canvasRatio,
     CollageLayout? layout,
+    ClipFilterState? filter,
+    List<TextLayer>? textLayers,
+    List<StickerLayer>? stickerLayers,
+    List<DoodleStroke>? doodleStrokes,
   }) {
     return CollageProject(
       layout: layout ?? this.layout,
       imagePaths: imagePaths ?? this.imagePaths,
       transforms: transforms ?? this.transforms,
       spacing: spacing ?? this.spacing,
+      outerSpacing: outerSpacing ?? this.outerSpacing,
       backgroundColor: backgroundColor ?? this.backgroundColor,
       cornerRadius: cornerRadius ?? this.cornerRadius,
       canvasRatio: canvasRatio ?? this.canvasRatio,
+      filter: filter ?? this.filter,
+      textLayers: textLayers ?? this.textLayers,
+      stickerLayers: stickerLayers ?? this.stickerLayers,
+      doodleStrokes: doodleStrokes ?? this.doodleStrokes,
     );
   }
 
   CollageProject withImageAt(int index, String path) {
     final next = [...imagePaths];
     next[index] = path;
+    final nextTransforms = [...transforms];
+    nextTransforms[index] = CollageCellTransform.identity;
+    return _copyWith(imagePaths: next, transforms: nextTransforms);
+  }
+
+  /// Clears a cell back to empty (shows the "+" placeholder again) without
+  /// removing the cell itself from the layout — the explicit Delete action
+  /// on a selected, filled cell.
+  CollageProject withImageRemovedAt(int index) {
+    final next = [...imagePaths];
+    next[index] = null;
     final nextTransforms = [...transforms];
     nextTransforms[index] = CollageCellTransform.identity;
     return _copyWith(imagePaths: next, transforms: nextTransforms);
@@ -168,8 +230,29 @@ class CollageProject {
     return _copyWith(imagePaths: paths, transforms: trans);
   }
 
+  /// Pulls any sticker/text overlay whose saved position lies outside
+  /// its touchable bounds back into range — see the matching clamp in
+  /// TransformableStickerLayer/TransformableTextLayer's onScaleEnd.
+  /// Flutter only hit-tests within a RenderBox's own laid-out size, so a
+  /// position left outside those bounds (saved before the clamp existed)
+  /// is permanently untouchable until pulled back in — this runs that
+  /// pull-back once, on resume.
+  CollageProject withClampedPositions() => _copyWith(
+    textLayers: [
+      for (final layer in textLayers)
+        layer.copyWith(x: layer.x.clamp(-1.0, 1.0), y: layer.y.clamp(-1.0, 1.0)),
+    ],
+    stickerLayers: [
+      for (final layer in stickerLayers)
+        layer.copyWith(x: layer.x.clamp(-1.0, 1.0), y: layer.y.clamp(-1.0, 1.0)),
+    ],
+  );
+
   CollageProject withSpacing(double value) =>
       _copyWith(spacing: value.clamp(0.0, 40.0));
+
+  CollageProject withOuterSpacing(double value) =>
+      _copyWith(outerSpacing: value.clamp(0.0, 80.0));
 
   CollageProject withBackgroundColor(int argb) =>
       _copyWith(backgroundColor: argb);
@@ -194,6 +277,115 @@ class CollageProject {
       layout: newLayout,
       imagePaths: nextPaths,
       transforms: nextTransforms,
+    );
+  }
+
+  CollageProject withFilter(ClipFilterState value) => _copyWith(filter: value);
+
+  CollageProject withAddedText(TextLayer layer) =>
+      _copyWith(textLayers: [...textLayers, layer]);
+
+  CollageProject withUpdatedText(TextLayer layer) => _copyWith(
+    textLayers: [
+      for (final existing in textLayers)
+        if (existing.id == layer.id) layer else existing,
+    ],
+  );
+
+  CollageProject withRemovedText(String id) => _copyWith(
+    textLayers: textLayers.where((layer) => layer.id != id).toList(),
+  );
+
+  CollageProject withAddedSticker(StickerLayer layer) =>
+      _copyWith(stickerLayers: [...stickerLayers, layer]);
+
+  CollageProject withUpdatedSticker(StickerLayer layer) => _copyWith(
+    stickerLayers: [
+      for (final existing in stickerLayers)
+        if (existing.id == layer.id) layer else existing,
+    ],
+  );
+
+  CollageProject withRemovedSticker(String id) => _copyWith(
+    stickerLayers: stickerLayers.where((layer) => layer.id != id).toList(),
+  );
+
+  CollageProject withAddedDoodleStroke(DoodleStroke stroke) =>
+      _copyWith(doodleStrokes: [...doodleStrokes, stroke]);
+
+  CollageProject withAppendedToLastDoodleStroke(DoodlePoint point) {
+    if (doodleStrokes.isEmpty) return this;
+    final strokes = [...doodleStrokes];
+    strokes[strokes.length - 1] = strokes.last.withPoint(point);
+    return _copyWith(doodleStrokes: strokes);
+  }
+
+  CollageProject withoutLastDoodleStroke() {
+    if (doodleStrokes.isEmpty) return this;
+    final strokes = [...doodleStrokes]..removeLast();
+    return _copyWith(doodleStrokes: strokes);
+  }
+
+  CollageProject withClearedDoodle() => _copyWith(doodleStrokes: const []);
+
+  /// [layout] is stored by its unique `id` and resolved back against
+  /// [kCollageLayouts] on load (every entry, including the generated
+  /// 10..20 even grids, has a unique id — see collage_layout.dart).
+  Map<String, dynamic> toJson() => {
+    'layoutId': layout.id,
+    'imagePaths': imagePaths,
+    'transforms': transforms.map((t) => t.toJson()).toList(),
+    'spacing': spacing,
+    'outerSpacing': outerSpacing,
+    'backgroundColor': backgroundColor,
+    'cornerRadius': cornerRadius,
+    'canvasRatio': canvasRatio,
+    'filter': filter.toJson(),
+    'textLayers': textLayers.map((t) => t.toJson()).toList(),
+    'stickerLayers': stickerLayers.map((s) => s.toJson()).toList(),
+    'doodleStrokes': doodleStrokes.map((d) => d.toJson()).toList(),
+  };
+
+  factory CollageProject.fromJson(Map<String, dynamic> json) {
+    final layout = kCollageLayouts.firstWhere(
+      (l) => l.id == json['layoutId'],
+      orElse: () => kCollageLayouts.first,
+    );
+    final rawTransforms = (json['transforms'] as List? ?? [])
+        .map((t) => CollageCellTransform.fromJson(Map<String, dynamic>.from(t)))
+        .toList();
+    final rawPaths = (json['imagePaths'] as List? ?? [])
+        .map((p) => p as String?)
+        .toList();
+    // Pad/trim to the resolved layout's cell count in case of a mismatch.
+    final imagePaths = List<String?>.filled(layout.cellCount, null);
+    final transforms = List<CollageCellTransform>.filled(
+      layout.cellCount,
+      CollageCellTransform.identity,
+    );
+    for (var i = 0; i < layout.cellCount; i++) {
+      if (i < rawPaths.length) imagePaths[i] = rawPaths[i];
+      if (i < rawTransforms.length) transforms[i] = rawTransforms[i];
+    }
+    return CollageProject(
+      layout: layout,
+      imagePaths: imagePaths,
+      transforms: transforms,
+      spacing: (json['spacing'] as num?)?.toDouble() ?? 8,
+      outerSpacing: (json['outerSpacing'] as num?)?.toDouble() ?? 0,
+      backgroundColor: json['backgroundColor'] as int? ?? 0xFFFFFFFF,
+      cornerRadius: (json['cornerRadius'] as num?)?.toDouble() ?? 0,
+      canvasRatio: (json['canvasRatio'] as num?)?.toDouble() ?? 1.0,
+      filter: ClipFilterState.fromJson(json['filter'] as Map<String, dynamic>?),
+      textLayers: (json['textLayers'] as List? ?? [])
+          .map((t) => TextLayer.fromJson(Map<String, dynamic>.from(t)))
+          .toList(),
+      stickerLayers: (json['stickerLayers'] as List? ?? [])
+          .map((s) => StickerLayer.fromJson(Map<String, dynamic>.from(s)))
+          .toList(),
+      doodleStrokes: (json['doodleStrokes'] as List? ?? [])
+          .map((d) => DoodleStroke.fromJson(Map<String, dynamic>.from(d)))
+          .toList(),
     );
   }
 }

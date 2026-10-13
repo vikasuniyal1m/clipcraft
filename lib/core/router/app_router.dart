@@ -16,6 +16,7 @@ import '../../features/auth/screens/signup_screen.dart';
 import '../../features/editor/screens/editor_screen.dart';
 import '../../features/collage/models/collage_mode.dart';
 import '../../features/collage/screens/collage_editor_screen.dart';
+import '../../features/collage/screens/collage_gallery_screen.dart';
 import '../../features/media_gallery/screens/video_media_gallery_screen.dart';
 import '../../features/photo/screens/photo_editor_screen.dart';
 import '../../features/profile/screens/profile_screen.dart';
@@ -56,6 +57,10 @@ abstract final class AppRoutes {
   /// Full-screen collage editor.
   static const collageEditor = '/collage-editor';
 
+  /// Full-screen Gallery/Layout/Border picker shown before the Grid
+  /// collage editor opens.
+  static const collageGallery = '/collage-gallery';
+
   /// Subscribe feed screen.
   static const subscribe = '/subscribe';
 
@@ -75,6 +80,7 @@ abstract final class AppRoutes {
     videoMediaGallery,
     photoEditor,
     collageEditor,
+    collageGallery,
     subscribe,
   };
 }
@@ -97,6 +103,12 @@ final goRouterRefreshProvider = Provider<GoRouterRefreshNotifier>((ref) {
 /// so they sit above the [StatefulShellRoute] and can pop back.
 final rootNavigatorKey = GlobalKey<NavigatorState>(debugLabel: 'root');
 
+/// Temporarily lets the app be used without signing in — flip back to
+/// `true` to restore the normal "must be logged in" redirect below. Nothing
+/// else about the auth system changes; this only short-circuits the
+/// redirect check.
+const _kRequireLogin = false;
+
 /// App-wide [GoRouter] with auth redirects and a tabbed shell.
 final goRouterProvider = Provider<GoRouter>((ref) {
   final refresh = ref.watch(goRouterRefreshProvider);
@@ -107,6 +119,7 @@ final goRouterProvider = Provider<GoRouter>((ref) {
     refreshListenable: refresh,
     debugLogDiagnostics: kDebugMode,
     redirect: (context, state) {
+      if (!_kRequireLogin) return null;
       final authAsync = ref.read(authStateProvider);
 
       if (authAsync.isLoading) return null;
@@ -159,6 +172,12 @@ final goRouterProvider = Provider<GoRouter>((ref) {
         name: 'photoEditor',
         parentNavigatorKey: rootNavigatorKey,
         builder: (context, state) => const PhotoEditorScreen(),
+      ),
+      GoRoute(
+        path: AppRoutes.collageGallery,
+        name: 'collageGallery',
+        parentNavigatorKey: rootNavigatorKey,
+        builder: (context, state) => const CollageGalleryScreen(),
       ),
       GoRoute(
         path: AppRoutes.collageEditor,

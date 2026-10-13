@@ -22,16 +22,33 @@ class AlbumGalleryPanel extends ConsumerStatefulWidget {
     super.key,
     required this.filter,
     required this.onVideoSelected,
-    required this.onPhotoSelected,
+    this.onPhotoSelected,
     this.onSystemVideoPicked,
-  });
+    this.onPhotoToggled,
+    this.selectionNumberOf,
+  }) : assert(
+         onPhotoSelected != null || onPhotoToggled != null,
+         'Pass onPhotoSelected for single-select, or onPhotoToggled '
+         '(+ optionally selectionNumberOf) for multi-select.',
+       );
 
   final AlbumMediaFilter filter;
   final ValueChanged<AssetEntity> onVideoSelected;
-  final ValueChanged<AssetEntity> onPhotoSelected;
+
+  /// Single-select tap handler — fires once per tap.
+  final ValueChanged<AssetEntity>? onPhotoSelected;
 
   /// Fallback when full album access is denied — system Photo Picker path.
   final void Function(String path, String displayName)? onSystemVideoPicked;
+
+  /// Multi-select mode switch: when set, every photo tap calls this
+  /// instead of [onPhotoSelected], so the caller can toggle the asset
+  /// in/out of its own selection set.
+  final ValueChanged<AssetEntity>? onPhotoToggled;
+
+  /// In multi-select mode, the 1-based selection order to badge a tile
+  /// with (null = not selected). Ignored when [onPhotoToggled] is null.
+  final int? Function(AssetEntity asset)? selectionNumberOf;
 
   @override
   ConsumerState<AlbumGalleryPanel> createState() => _AlbumGalleryPanelState();
@@ -103,9 +120,7 @@ class _AlbumGalleryPanelState extends ConsumerState<AlbumGalleryPanel>
         sizeConstraint: SizeConstraint(ignoreSize: true),
         durationConstraint: DurationConstraint(allowNullable: true),
       ),
-      orders: const [
-        OrderOption(type: OrderOptionType.createDate, asc: false),
-      ],
+      orders: const [OrderOption(type: OrderOptionType.createDate, asc: false)],
     );
   }
 
@@ -117,7 +132,9 @@ class _AlbumGalleryPanelState extends ConsumerState<AlbumGalleryPanel>
     // Settings can show Allow while this plugin still reports denied, and
     // PhotoManager is what actually unlocks the MediaStore.
     try {
-      await ref.read(permissionServiceProvider).requestAlbumGalleryPermission(
+      await ref
+          .read(permissionServiceProvider)
+          .requestAlbumGalleryPermission(
             includeVideo: includeVideo,
             includePhoto: includePhoto,
           );
@@ -141,7 +158,8 @@ class _AlbumGalleryPanelState extends ConsumerState<AlbumGalleryPanel>
     }
 
     _limitedAccess = false;
-    _permanentlyDenied = photoState == PermissionState.restricted ||
+    _permanentlyDenied =
+        photoState == PermissionState.restricted ||
         photoState == PermissionState.denied;
     _error = _permanentlyDenied
         ? 'Gallery access is turned off. Open Settings to allow it, or pick videos below.'
@@ -223,7 +241,7 @@ class _AlbumGalleryPanelState extends ConsumerState<AlbumGalleryPanel>
   }
 
   Future<({AssetPathEntity? album, List<AssetEntity> assets})>
-      _fetchFirstPage() async {
+  _fetchFirstPage() async {
     // Prefer filtered "All" album; fall back to unfiltered list on OEM quirks.
     var paths = await PhotoManager.getAssetPathList(
       type: _requestType,
@@ -299,7 +317,9 @@ class _AlbumGalleryPanelState extends ConsumerState<AlbumGalleryPanel>
     if (onPicked == null || _pickingSystem) return;
     setState(() => _pickingSystem = true);
     try {
-      await ref.read(permissionServiceProvider).prepareSystemMediaPicker(
+      await ref
+          .read(permissionServiceProvider)
+          .prepareSystemMediaPicker(
             includeVideo: true,
             includePhoto: widget.filter != AlbumMediaFilter.video,
           );
@@ -354,7 +374,12 @@ class _AlbumGalleryPanelState extends ConsumerState<AlbumGalleryPanel>
     if (asset.type == AssetType.video) {
       widget.onVideoSelected(asset);
     } else if (asset.type == AssetType.image) {
-      widget.onPhotoSelected(asset);
+      final toggle = widget.onPhotoToggled;
+      if (toggle != null) {
+        toggle(asset);
+      } else {
+        widget.onPhotoSelected!(asset);
+      }
     }
   }
 
@@ -372,7 +397,8 @@ class _AlbumGalleryPanelState extends ConsumerState<AlbumGalleryPanel>
         message: _error!,
         permanentlyDenied: _permanentlyDenied,
         picking: _pickingSystem,
-        showSystemPicker: widget.onSystemVideoPicked != null &&
+        showSystemPicker:
+            widget.onSystemVideoPicked != null &&
             widget.filter != AlbumMediaFilter.photo,
         onRetry: () => unawaited(_loadAssets()),
         onOpenSettings: () => unawaited(_openSettings()),
@@ -382,9 +408,10 @@ class _AlbumGalleryPanelState extends ConsumerState<AlbumGalleryPanel>
     if (_assets.isEmpty) {
       return Column(
         children: [
-          if (_limitedAccess) _LimitedAccessBanner(
-            onManage: () => unawaited(_manageLimitedSelection()),
-          ),
+          if (_limitedAccess)
+            _LimitedAccessBanner(
+              onManage: () => unawaited(_manageLimitedSelection()),
+            ),
           Expanded(
             child: Center(
               child: Text(
@@ -393,8 +420,8 @@ class _AlbumGalleryPanelState extends ConsumerState<AlbumGalleryPanel>
                     : 'No media found',
                 textAlign: TextAlign.center,
                 style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                      color: home.actionLabelColor.withValues(alpha: 0.7),
-                    ),
+                  color: home.actionLabelColor.withValues(alpha: 0.7),
+                ),
               ),
             ),
           ),
@@ -414,6 +441,9 @@ class _AlbumGalleryPanelState extends ConsumerState<AlbumGalleryPanel>
             onEndReached: () => unawaited(_loadMore()),
             itemBuilder: (context, index) {
               final asset = _assets[index];
+              final selectionNumber = widget.onPhotoToggled == null
+                  ? null
+                  : widget.selectionNumberOf?.call(asset);
               return GestureDetector(
                 onTap: () => _onTap(asset),
                 child: ClipRRect(
@@ -432,6 +462,47 @@ class _AlbumGalleryPanelState extends ConsumerState<AlbumGalleryPanel>
                           bottom: 6,
                           child: GalleryDurationBadge(
                             label: _formatDuration(asset.duration),
+                          ),
+                        ),
+                      if (selectionNumber != null)
+                        Positioned.fill(
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              border: Border.all(
+                                color: home.linkTextColor,
+                                width: 3,
+                              ),
+                            ),
+                          ),
+                        ),
+                      if (widget.onPhotoToggled != null)
+                        Positioned(
+                          right: 6,
+                          top: 6,
+                          child: Container(
+                            width: 22,
+                            height: 22,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: selectionNumber != null
+                                  ? home.linkTextColor
+                                  : Colors.black.withValues(alpha: 0.35),
+                              border: Border.all(
+                                color: Colors.white,
+                                width: 1.5,
+                              ),
+                            ),
+                            child: selectionNumber != null
+                                ? Text(
+                                    '$selectionNumber',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  )
+                                : null,
                           ),
                         ),
                     ],
@@ -568,8 +639,9 @@ class _PermissionPrompt extends StatelessWidget {
               const SizedBox(height: 10),
             ],
             CustomButton(
-              label:
-                  permanentlyDenied ? 'Open Settings' : 'Allow gallery access',
+              label: permanentlyDenied
+                  ? 'Open Settings'
+                  : 'Allow gallery access',
               onPressed: permanentlyDenied ? onOpenSettings : onRetry,
             ),
             if (!permanentlyDenied) ...[

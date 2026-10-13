@@ -14,8 +14,11 @@ import 'package:image_picker/image_picker.dart';
 
 import '../../editor/widgets/editor_emoji_browser.dart';
 import '../../editor/widgets/editor_filter_panel.dart';
+import '../../editor/widgets/editor_sticker_transform_panel.dart';
 import '../../editor/widgets/editor_text_input_dialog.dart';
 import '../../editor/widgets/editor_text_style_panel.dart';
+import '../../editor/widgets/transformable_sticker_layer.dart';
+import '../../editor/widgets/transformable_text_layer.dart';
 import '../../projects/data/emoji_catalog.dart';
 import '../../projects/models/filter_catalog.dart';
 import '../../projects/models/sticker_layer.dart';
@@ -105,14 +108,42 @@ const double _kMinPanelHeight = 220.0;
 /// floor keeps it from taking preview space it doesn't need.
 const double _kCropPanelMinHeight = 128.0;
 
-class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
+/// EditorTextStylePanel is a compact, tabbed panel (its own
+/// EditorToolPanelShell asks for only ~162 design-px) — reusing the generic
+/// 220px floor wasted space the image preview could have had instead.
+const double _kTextStylePanelMinHeight = 170.0;
+
+/// EditorStickerTransformPanel (shared with sticker/emoji/PIP — all the
+/// same StickerLayer model) scrolls internally, so it doesn't need the full
+/// 220px floor either — a smaller one still leaves room for Position/
+/// Scale/Rotation to show without scrolling, while giving the preview more
+/// space than the generic floor would.
+const double _kStickerStylePanelMinHeight = 190.0;
+
+class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
+    with WidgetsBindingObserver {
   _PhotoTool _tool = _PhotoTool.none;
   String? _selectedTextId;
   String? _selectedStickerId;
   bool _exporting = false;
   bool _textComposerOpen = false;
+
+  /// Mirrors the composer's text on every keystroke so the canvas shows a
+  /// live preview of what's being typed, InShot-style, instead of only
+  /// revealing it once the composer is confirmed. For an edit, this carries
+  /// the EXISTING layer's id (so its on-canvas text swaps live); for a new
+  /// add, the id doesn't match anything in [PhotoProject.textLayers] yet,
+  /// so it's rendered as a separate, non-interactive centered preview.
+  TextLayer? _liveTextPreview;
+
+  /// Keyed to the canvas Stack so drags can convert the finger's global
+  /// position into that Stack's own local space (see
+  /// TransformableTextLayer/TransformableStickerLayer's canvasKey) instead
+  /// of assuming raw global-pixel deltas already line up with it.
+  final GlobalKey _canvasKey = GlobalKey();
   int _doodleColor = _kDoodleColors.first;
   double _doodleWidth = 6;
+  bool _doodleEraser = false;
   int _effectCategoryIndex = 0;
   int _backgroundCategoryIndex = 0;
   CollageCellTransform? _shapeGestureBase;
@@ -126,6 +157,76 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
   /// Fraction of available body height the tool panel occupies; the drag
   /// handle lets the user pull it up to reveal more sliders/options.
   double _panelHeightFraction = 0.30;
+
+  Timer? _autoSaveDebounce;
+  bool _autoSaving = false;
+  ProviderSubscription<PhotoProject?>? _autoSaveSub;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    // Silently keeps a resumable draft up to date as the user edits, so an
+    // accidental app close (OS kill, swipe-away, crash) never loses work —
+    // only the explicit "Discard changes?" path (PopScope below) removes
+    // it, since that's the one place the user actually asked to throw the
+    // edit away.
+    _autoSaveSub = ref.listenManual<PhotoProject?>(
+      photoEditorProvider,
+      (previous, next) => _scheduleAutoSave(),
+    );
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _autoSaveDebounce?.cancel();
+    _autoSaveSub?.close();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // paused/detached is the last reliable callback before the OS can
+    // actually kill the process — save immediately instead of waiting out
+    // the debounce, which a kill could cut off mid-timer.
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      _autoSaveDebounce?.cancel();
+      unawaited(_autoSaveNow());
+    }
+  }
+
+  void _scheduleAutoSave() {
+    _autoSaveDebounce?.cancel();
+    _autoSaveDebounce = Timer(
+      const Duration(milliseconds: 1200),
+      () => unawaited(_autoSaveNow()),
+    );
+  }
+
+  /// Best-effort, silent draft save — no snackbar, no navigation, no
+  /// [_exporting] flag (that's reserved for the user-visible Save button).
+  /// Reuses/overwrites the same draft id across calls so editing doesn't
+  /// spawn a new draft file every autosave tick.
+  Future<void> _autoSaveNow() async {
+    if (_autoSaving || !mounted) return;
+    final project = ref.read(photoEditorProvider);
+    if (project == null) return;
+    _autoSaving = true;
+    try {
+      final existingId = ref.read(activePhotoDraftIdProvider);
+      final id = await ref
+          .read(photoDraftRepositoryProvider)
+          .saveDraft(project, existingId: existingId);
+      if (!mounted) return;
+      ref.read(activePhotoDraftIdProvider.notifier).state = id;
+    } catch (_) {
+      // Best-effort — a failed autosave shouldn't interrupt editing.
+    } finally {
+      _autoSaving = false;
+    }
+  }
 
   Future<void> _ensureSourceImageLoaded(String path) async {
     if (_sourceImagePath == path && _sourceImage != null) return;
@@ -142,7 +243,18 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
   Future<void> _addPipImage() async {
     final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
     if (!mounted || picked == null) return;
-    ref.read(photoEditorProvider.notifier).addPipImage(picked.path);
+    // Built directly (same shape as PhotoEditorNotifier.addPipImage) so the
+    // new layer's id is known here and can be selected immediately —
+    // opening its (shared, StickerLayer-based) Style panel right away.
+    final layer = StickerLayer(
+      id: StickerLayer.newId(),
+      stickerId: 'image',
+      timelineStartMs: 0,
+      sourcePath: picked.path,
+      scale: 0.5,
+    );
+    ref.read(photoEditorProvider.notifier).addSticker(layer);
+    _selectSticker(layer.id);
     setState(() => _tool = _PhotoTool.none);
   }
 
@@ -153,7 +265,11 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
           DoodleStroke(
             points: [DoodlePoint(nx, ny)],
             colorArgb: _doodleColor,
-            strokeWidth: _doodleWidth,
+            // Eraser strokes are drawn noticeably thicker than ink by
+            // default — matching real apps, since a precise 6px eraser is
+            // too fiddly to actually clear anything with a finger.
+            strokeWidth: _doodleEraser ? _doodleWidth * 3 : _doodleWidth,
+            isEraser: _doodleEraser,
           ),
         );
   }
@@ -179,38 +295,83 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
   }
 
   // Matches the video editor's own addText flow exactly (editor_screen.dart
-  // _onTextAction/EditorTextAction.addText): show the composer first, and
-  // only add the real layer once text is actually confirmed non-empty —
-  // nothing is ever added to the project while the user is still typing.
-  // The photo editor used to pre-create an empty draft so it could preview
-  // live on the canvas while typing, but that draft could be orphaned (e.g.
-  // a double-tap before its cleanup ran) and sit forever as an invisible,
-  // stuck-selected layer. This approach has no such state to leak.
+  // _onTextAction/EditorTextAction.addText): only add the real layer once
+  // text is actually confirmed non-empty — nothing is ever added to the
+  // PROJECT while the user is still typing. Unlike that approach, though,
+  // the live keystrokes ARE mirrored onto the canvas via [_liveTextPreview]
+  // — purely local widget state, never written to the project — so there's
+  // no orphaned-draft risk (it's unconditionally cleared the moment the
+  // composer closes, confirmed or cancelled) while still letting the user
+  // see what/how they're writing as they type, like real text tools do.
   Future<void> _addText() async {
     if (_textComposerOpen) return;
-    setState(() => _textComposerOpen = true);
+    final draftId = TextLayer.newId();
+    setState(() {
+      _textComposerOpen = true;
+      // fontSize: 24 (the model default) reads as tiny against a full
+      // photo canvas — start noticeably larger, like real apps' text tool.
+      _liveTextPreview = TextLayer(
+        id: draftId,
+        text: '',
+        timelineStartMs: 0,
+        fontSize: 42,
+      );
+    });
 
     final result = await showEditorTextInputDialog(
       context: context,
       title: 'Add Text',
+      onChanged: (text) => setState(
+        () => _liveTextPreview = _liveTextPreview?.copyWith(text: text),
+      ),
     );
-    if (mounted) setState(() => _textComposerOpen = false);
+    if (mounted) {
+      setState(() {
+        _textComposerOpen = false;
+        _liveTextPreview = null;
+      });
+    }
     if (!mounted) return;
 
     if (result?.confirmed != true || result!.text.trim().isEmpty) return;
 
-    // fontSize: 24 (the model default) reads as tiny against a full photo
-    // canvas — start noticeably larger, like real apps' text tool does.
     final layer = TextLayer(
-      id: TextLayer.newId(),
+      id: draftId,
       text: result.text.trim(),
       timelineStartMs: 0,
       fontSize: 42,
     );
     ref.read(photoEditorProvider.notifier).addText(layer);
+    _selectText(layer.id);
+    setState(() => _tool = _PhotoTool.none);
+  }
+
+  /// Selects a text layer, opening its (compact) Style panel. Like crop's
+  /// own small default, this shrinks the panel height fraction so the
+  /// panel doesn't reserve the generic 220px floor's worth of preview
+  /// space it doesn't need — but only when the panel was CLOSED a moment
+  /// ago, so tapping between different text layers while it's already
+  /// open doesn't fight a height the user may have dragged manually.
+  void _selectText(String id) {
     setState(() {
-      _selectedTextId = layer.id;
-      _tool = _PhotoTool.none;
+      final opening = _selectedTextId == null;
+      _selectedTextId = id;
+      if (opening) {
+        _panelHeightFraction = 0.22;
+      }
+    });
+  }
+
+  /// Selects a sticker/emoji/PIP layer (all the same [StickerLayer] model),
+  /// opening its shared Style panel — same compact-default idea as
+  /// [_selectText].
+  void _selectSticker(String id) {
+    setState(() {
+      final opening = _selectedStickerId == null;
+      _selectedStickerId = id;
+      if (opening) {
+        _panelHeightFraction = 0.28;
+      }
     });
   }
 
@@ -220,14 +381,25 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
   /// (top-right on a selected text layer) is what triggers this.
   Future<void> _editText(TextLayer layer) async {
     if (_textComposerOpen) return;
-    setState(() => _textComposerOpen = true);
+    setState(() {
+      _textComposerOpen = true;
+      _liveTextPreview = layer;
+    });
 
     final result = await showEditorTextInputDialog(
       context: context,
       title: 'Edit Text',
       initialText: layer.text,
+      onChanged: (text) => setState(
+        () => _liveTextPreview = _liveTextPreview?.copyWith(text: text),
+      ),
     );
-    if (mounted) setState(() => _textComposerOpen = false);
+    if (mounted) {
+      setState(() {
+        _textComposerOpen = false;
+        _liveTextPreview = null;
+      });
+    }
     if (!mounted) return;
 
     if (result?.confirmed != true || result!.text.trim().isEmpty) return;
@@ -244,10 +416,8 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
       glyph: glyph,
     );
     ref.read(photoEditorProvider.notifier).addSticker(layer);
-    setState(() {
-      _selectedStickerId = layer.id;
-      _tool = _PhotoTool.none;
-    });
+    _selectSticker(layer.id);
+    setState(() => _tool = _PhotoTool.none);
   }
 
   Future<void> _onSavePressed() async {
@@ -323,11 +493,12 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
         context,
       ).showSnackBar(const SnackBar(content: Text('Saved to gallery')));
       Navigator.of(context).pop();
-    } catch (_) {
+    } catch (e, st) {
+      debugPrint('Photo export failed: $e\n$st');
       if (!mounted) return;
       ScaffoldMessenger.of(
         context,
-      ).showSnackBar(const SnackBar(content: Text('Could not save photo')));
+      ).showSnackBar(SnackBar(content: Text('Could not save photo: $e')));
     } finally {
       if (mounted) setState(() => _exporting = false);
     }
@@ -415,6 +586,16 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
         final nav = Navigator.of(context);
         final discard = await _confirmDiscard(context);
         if (!discard || !mounted) return;
+        _autoSaveDebounce?.cancel();
+        // Explicit discard is the one place that should actually throw the
+        // edit away — including whatever the silent autosave already
+        // wrote, or confirming here would "discard" on screen while really
+        // leaving a resumable draft behind.
+        final draftId = ref.read(activePhotoDraftIdProvider);
+        if (draftId != null) {
+          await ref.read(photoDraftRepositoryProvider).deleteDraft(draftId);
+        }
+        if (!mounted) return;
         ref.read(activePhotoDraftIdProvider.notifier).state = null;
         ref.read(photoEditorProvider.notifier).clear();
         nav.pop();
@@ -430,6 +611,25 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
           foregroundColor: Colors.white,
           title: const Text('Edit Photo'),
           actions: [
+            // The shared TransformableTextLayer (same widget the video
+            // editor uses) has no on-canvas corner "Edit" handle of its
+            // own — unlike the old _DraggableOverlay, it only selects/
+            // drags/pinches. Re-opening the composer to change the actual
+            // words now lives here instead, next to Delete.
+            if (_selectedTextId != null)
+              IconButton(
+                icon: const Icon(Icons.edit_rounded, color: Colors.white),
+                tooltip: 'Edit text',
+                onPressed: () {
+                  final layer = project.textLayers
+                      .cast<TextLayer?>()
+                      .firstWhere(
+                        (l) => l?.id == _selectedTextId,
+                        orElse: () => null,
+                      );
+                  if (layer != null) unawaited(_editText(layer));
+                },
+              ),
             if (hasSelection)
               IconButton(
                 icon: const Icon(Icons.delete_outline, color: Colors.white),
@@ -470,18 +670,27 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
               // tab's swatch row + intensity slider never overflow; ceiling
               // leaves at least ~22% of the screen for the preview + toolbar.
               final maxPanelHeight = constraints.maxHeight * 0.75;
-              // Crop's content (ratio row + flip/rotate) is much shorter than
-              // Filter/Effect/etc. — give it a smaller floor so it doesn't eat
-              // preview space; still draggable up via the handle if wanted.
-              final panelFloor = _tool == _PhotoTool.crop
+              final showTextPanel = _selectedTextId != null;
+              final showStickerPanel =
+                  !showTextPanel && _selectedStickerId != null;
+              // Crop's content (ratio row + flip/rotate) and the Text/
+              // Sticker Style panels are both much shorter than Filter/
+              // Effect/etc. — give them a smaller floor so they don't
+              // reserve preview space they don't need; still draggable up
+              // via the handle if wanted.
+              final panelFloor = showTextPanel
+                  ? _kTextStylePanelMinHeight
+                  : showStickerPanel
+                  ? _kStickerStylePanelMinHeight
+                  : _tool == _PhotoTool.crop
                   ? _kCropPanelMinHeight
                   : _kMinPanelHeight;
               final panelCeiling = math.max(panelFloor, maxPanelHeight);
               final panelHeight = (_panelHeightFraction * constraints.maxHeight)
                   .clamp(panelFloor, panelCeiling)
                   .toDouble();
-              final showTextPanel = _selectedTextId != null;
-              final showPanel = showTextPanel || _tool != _PhotoTool.none;
+              final showPanel =
+                  showTextPanel || showStickerPanel || _tool != _PhotoTool.none;
 
               void onHandleDrag(DragUpdateDetails details) {
                 setState(() {
@@ -498,6 +707,8 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
                   if (showPanel) _buildDragHandle(onHandleDrag),
                   if (showTextPanel)
                     _buildTextStylePanel(project, panelHeight)
+                  else if (showStickerPanel)
+                    _buildStickerStylePanel(project, panelHeight)
                   else
                     _buildToolArea(project, panelHeight),
                   _buildToolBar(),
@@ -639,278 +850,275 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
         child: AspectRatio(
           aspectRatio: aspectRatio,
           child: ClipRect(
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                LayoutBuilder(
-                  builder: (context, constraints) {
-                    final shapeAdjustActive =
-                        _tool == _PhotoTool.frame &&
-                        project.frameShapeId != FrameShapeId.none;
-                    // Crop tool: a fixed ratio uses pinch-to-zoom/drag-to-pan
-                    // to pick which part of that ratio-shaped window to keep;
-                    // Free uses the drag-box overlay below instead (so the two
-                    // gestures don't fight over the same touch).
-                    final cropAdjustActive =
-                        _tool == _PhotoTool.crop && project.cropRatio != null;
-                    final scaleAdjustActive =
-                        shapeAdjustActive || cropAdjustActive;
-                    return GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onPanStart: _tool == _PhotoTool.doodle
-                          ? (details) => _startDoodleStroke(
-                              details.localPosition.dx / constraints.maxWidth,
-                              details.localPosition.dy / constraints.maxHeight,
-                            )
-                          : null,
-                      onPanUpdate: _tool == _PhotoTool.doodle
-                          ? (details) => _continueDoodleStroke(
-                              details.localPosition.dx / constraints.maxWidth,
-                              details.localPosition.dy / constraints.maxHeight,
-                            )
-                          : null,
-                      onScaleStart: scaleAdjustActive
-                          ? (_) {
-                              // ScaleUpdateDetails.scale is cumulative from
-                              // THIS start, not a per-tick delta — the base
-                              // transform must stay fixed for the whole
-                              // gesture, or repeated multiplication makes zoom
-                              // run away / feel unresponsive. focalPointDelta
-                              // IS a per-tick delta, so it's accumulated
-                              // separately below.
-                              if (cropAdjustActive) {
-                                _cropGestureBase = project.cropImageTransform;
-                                _cropPanAccum = Offset.zero;
-                              } else {
-                                _shapeGestureBase = project.frameImageTransform;
-                                _shapePanAccum = Offset.zero;
-                              }
-                            }
-                          : null,
-                      onScaleUpdate: scaleAdjustActive
-                          ? (details) {
-                              if (cropAdjustActive) {
-                                final base =
-                                    _cropGestureBase ??
-                                    project.cropImageTransform;
-                                _cropPanAccum += details.focalPointDelta;
-                                // Map the finger's on-screen drag to the crop's
-                                // ACTUAL available pan range (in source-image
-                                // pixels) at the gesture's zoom — a fixed
-                                // half-screen-width denominator made the drag
-                                // feel "stuck"/arbitrary once margin shrank or
-                                // grew relative to it. This keeps finger
-                                // movement tracking the image 1:1 regardless
-                                // of zoom.
-                                final destAspect =
-                                    project.cropRatio ??
-                                    (image.width / image.height);
-                                final margins = _cropSourceMargins(
-                                  imageWidth: image.width.toDouble(),
-                                  imageHeight: image.height.toDouble(),
-                                  destAspect: destAspect,
-                                  zoom: base.scale,
-                                );
-                                final panDeltaX = margins.marginX > 0
-                                    ? (_cropPanAccum.dx *
-                                              (margins.cropWidth /
-                                                  constraints.maxWidth)) /
-                                          (margins.marginX / 2)
-                                    : 0.0;
-                                final panDeltaY = margins.marginY > 0
-                                    ? (_cropPanAccum.dy *
-                                              (margins.cropHeight /
-                                                  constraints.maxHeight)) /
-                                          (margins.marginY / 2)
-                                    : 0.0;
-                                // Negated: panX/panY move the crop VIEWPORT
-                                // inside the source image, so the photo itself
-                                // visually moves the opposite way — negate so
-                                // the photo follows the finger (drag right ->
-                                // photo moves right), matching how every
-                                // direct-manipulation crop/pan UI behaves.
-                                final next = base.copyWith(
-                                  scale: base.scale * details.scale,
-                                  panX: base.panX - panDeltaX,
-                                  panY: base.panY - panDeltaY,
-                                );
-                                ref
-                                    .read(photoEditorProvider.notifier)
-                                    .setCropImageTransform(next);
-                                return;
-                              }
-                              final base =
-                                  _shapeGestureBase ??
-                                  project.frameImageTransform;
-                              _shapePanAccum += details.focalPointDelta;
-                              // Negated: panX/panY move the source VIEWPORT
-                              // inside the image (coverFitSrcRect), so the
-                              // photo itself visually moves the opposite way
-                              // — negate so it follows the finger, same fix
-                              // as the crop pinch-pan gesture. Sensitivity is
-                              // scaled to the shape's own drawn size (not the
-                              // full canvas) — same convention Collage uses
-                              // for its cells — so the same finger movement
-                              // covers proportionally more of the available
-                              // range instead of feeling capped early.
-                              final shapeW =
-                                  constraints.maxWidth *
-                                  project.frameShapeScale;
-                              final shapeH =
-                                  constraints.maxHeight *
-                                  project.frameShapeScale;
-                              final next = base.copyWith(
-                                scale: base.scale * details.scale,
-                                panX:
-                                    base.panX -
-                                    _shapePanAccum.dx / (shapeW / 2),
-                                panY:
-                                    base.panY -
-                                    _shapePanAccum.dy / (shapeH / 2),
-                              );
-                              ref
-                                  .read(photoEditorProvider.notifier)
-                                  .setFrameImageTransform(next);
-                            }
-                          : null,
-                      child: CustomPaint(
-                        size: Size(constraints.maxWidth, constraints.maxHeight),
-                        painter: _PhotoPreviewPainter(
-                          image: image,
-                          project: project,
-                          layout: layout,
-                          filterPaint: filterPaint,
+            child: LayoutBuilder(
+              builder: (context, canvasConstraints) {
+                final canvasSize = canvasConstraints.biggest;
+                // Doodle/Crop/Frame all take direct gestures on the base
+                // image itself — without this, a sticker/text layer sitting
+                // on top of wherever the finger lands can steal that touch
+                // (opening its own selection/edit, or just swallowing the
+                // point so the stroke silently breaks there) instead of
+                // letting it reach the canvas gesture these tools expect.
+                final blockOverlayTaps =
+                    _tool == _PhotoTool.doodle ||
+                    _tool == _PhotoTool.crop ||
+                    _tool == _PhotoTool.frame;
+                return Stack(
+                  key: _canvasKey,
+                  fit: StackFit.expand,
+                  children: [
+                    LayoutBuilder(
+                      builder: (context, constraints) {
+                        final shapeAdjustActive =
+                            _tool == _PhotoTool.frame &&
+                            project.frameShapeId != FrameShapeId.none;
+                        // Crop tool: a fixed ratio uses pinch-to-zoom/drag-to-pan
+                        // to pick which part of that ratio-shaped window to keep;
+                        // Free uses the drag-box overlay below instead (so the two
+                        // gestures don't fight over the same touch).
+                        final cropAdjustActive =
+                            _tool == _PhotoTool.crop &&
+                            project.cropRatio != null;
+                        final scaleAdjustActive =
+                            shapeAdjustActive || cropAdjustActive;
+                        return GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onPanStart: _tool == _PhotoTool.doodle
+                              ? (details) => _startDoodleStroke(
+                                  details.localPosition.dx /
+                                      constraints.maxWidth,
+                                  details.localPosition.dy /
+                                      constraints.maxHeight,
+                                )
+                              : null,
+                          onPanUpdate: _tool == _PhotoTool.doodle
+                              ? (details) => _continueDoodleStroke(
+                                  details.localPosition.dx /
+                                      constraints.maxWidth,
+                                  details.localPosition.dy /
+                                      constraints.maxHeight,
+                                )
+                              : null,
+                          onScaleStart: scaleAdjustActive
+                              ? (_) {
+                                  // ScaleUpdateDetails.scale is cumulative from
+                                  // THIS start, not a per-tick delta — the base
+                                  // transform must stay fixed for the whole
+                                  // gesture, or repeated multiplication makes zoom
+                                  // run away / feel unresponsive. focalPointDelta
+                                  // IS a per-tick delta, so it's accumulated
+                                  // separately below.
+                                  if (cropAdjustActive) {
+                                    _cropGestureBase =
+                                        project.cropImageTransform;
+                                    _cropPanAccum = Offset.zero;
+                                  } else {
+                                    _shapeGestureBase =
+                                        project.frameImageTransform;
+                                    _shapePanAccum = Offset.zero;
+                                  }
+                                }
+                              : null,
+                          onScaleUpdate: scaleAdjustActive
+                              ? (details) {
+                                  if (cropAdjustActive) {
+                                    final base =
+                                        _cropGestureBase ??
+                                        project.cropImageTransform;
+                                    _cropPanAccum += details.focalPointDelta;
+                                    // Map the finger's on-screen drag to the crop's
+                                    // ACTUAL available pan range (in source-image
+                                    // pixels) at the gesture's zoom — a fixed
+                                    // half-screen-width denominator made the drag
+                                    // feel "stuck"/arbitrary once margin shrank or
+                                    // grew relative to it. This keeps finger
+                                    // movement tracking the image 1:1 regardless
+                                    // of zoom.
+                                    final destAspect =
+                                        project.cropRatio ??
+                                        (image.width / image.height);
+                                    final margins = _cropSourceMargins(
+                                      imageWidth: image.width.toDouble(),
+                                      imageHeight: image.height.toDouble(),
+                                      destAspect: destAspect,
+                                      zoom: base.scale,
+                                    );
+                                    final panDeltaX = margins.marginX > 0
+                                        ? (_cropPanAccum.dx *
+                                                  (margins.cropWidth /
+                                                      constraints.maxWidth)) /
+                                              (margins.marginX / 2)
+                                        : 0.0;
+                                    final panDeltaY = margins.marginY > 0
+                                        ? (_cropPanAccum.dy *
+                                                  (margins.cropHeight /
+                                                      constraints.maxHeight)) /
+                                              (margins.marginY / 2)
+                                        : 0.0;
+                                    // Negated: panX/panY move the crop VIEWPORT
+                                    // inside the source image, so the photo itself
+                                    // visually moves the opposite way — negate so
+                                    // the photo follows the finger (drag right ->
+                                    // photo moves right), matching how every
+                                    // direct-manipulation crop/pan UI behaves.
+                                    final next = base.copyWith(
+                                      scale: base.scale * details.scale,
+                                      panX: base.panX - panDeltaX,
+                                      panY: base.panY - panDeltaY,
+                                    );
+                                    ref
+                                        .read(photoEditorProvider.notifier)
+                                        .setCropImageTransform(next);
+                                    return;
+                                  }
+                                  final base =
+                                      _shapeGestureBase ??
+                                      project.frameImageTransform;
+                                  _shapePanAccum += details.focalPointDelta;
+                                  // Negated: panX/panY move the source VIEWPORT
+                                  // inside the image (coverFitSrcRect), so the
+                                  // photo itself visually moves the opposite way
+                                  // — negate so it follows the finger, same fix
+                                  // as the crop pinch-pan gesture. Sensitivity is
+                                  // scaled to the shape's own drawn size (not the
+                                  // full canvas) — same convention Collage uses
+                                  // for its cells — so the same finger movement
+                                  // covers proportionally more of the available
+                                  // range instead of feeling capped early.
+                                  final shapeW =
+                                      constraints.maxWidth *
+                                      project.frameShapeScale;
+                                  final shapeH =
+                                      constraints.maxHeight *
+                                      project.frameShapeScale;
+                                  final next = base.copyWith(
+                                    scale: base.scale * details.scale,
+                                    panX:
+                                        base.panX -
+                                        _shapePanAccum.dx / (shapeW / 2),
+                                    panY:
+                                        base.panY -
+                                        _shapePanAccum.dy / (shapeH / 2),
+                                  );
+                                  ref
+                                      .read(photoEditorProvider.notifier)
+                                      .setFrameImageTransform(next);
+                                }
+                              : null,
+                          child: CustomPaint(
+                            size: Size(
+                              constraints.maxWidth,
+                              constraints.maxHeight,
+                            ),
+                            // isComplex+willChange: the doodle layer's
+                            // saveLayer+BlendMode.clear (eraser) composites
+                            // correctly on every individual paint, but
+                            // without these hints the engine can cache/
+                            // reuse a previous raster of this picture and
+                            // skip recompositing it — the erase is applied
+                            // (export reflects it) but the live frame on
+                            // screen doesn't visibly update until something
+                            // else forces a full repaint.
+                            isComplex: project.doodleStrokes.isNotEmpty,
+                            willChange: project.doodleStrokes.isNotEmpty,
+                            painter: _PhotoPreviewPainter(
+                              image: image,
+                              project: project,
+                              layout: layout,
+                              filterPaint: filterPaint,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                    if (cropBoxEditing)
+                      Positioned.fill(
+                        child: _CropBoxOverlay(
+                          box: project.cropBox,
+                          onChanged: (box) => ref
+                              .read(photoEditorProvider.notifier)
+                              .setCropBox(box),
                         ),
                       ),
-                    );
-                  },
-                ),
-                if (cropBoxEditing)
-                  Positioned.fill(
-                    child: _CropBoxOverlay(
-                      box: project.cropBox,
-                      onChanged: (box) => ref
-                          .read(photoEditorProvider.notifier)
-                          .setCropBox(box),
-                    ),
-                  ),
-                for (final layer in project.stickerLayers)
-                  if (layer.sourcePath != null && !layer.isEmoji)
-                    _DraggableOverlay(
-                      // Guarantees this exact drag gesture's State (and its
-                      // mid-gesture base/accumulator) survives the rebuilds
-                      // that each onMoved tick triggers, instead of relying
-                      // on implicit position-in-list matching.
-                      key: ValueKey('pip-${layer.id}'),
-                      x: layer.x,
-                      y: layer.y,
-                      selected: layer.id == _selectedStickerId,
-                      scale: layer.scale,
-                      rotationDeg: layer.rotation,
-                      onTap: () =>
-                          setState(() => _selectedStickerId = layer.id),
-                      onMoved: (x, y) => ref
-                          .read(photoEditorProvider.notifier)
-                          .updateSticker(layer.copyWith(x: x, y: y)),
-                      onScaleChanged: (s) => ref
-                          .read(photoEditorProvider.notifier)
-                          .updateSticker(layer.copyWith(scale: s)),
-                      onRotationChanged: (r) => ref
-                          .read(photoEditorProvider.notifier)
-                          .updateSticker(layer.copyWith(rotation: r)),
-                      onDelete: () {
-                        ref
-                            .read(photoEditorProvider.notifier)
-                            .removeSticker(layer.id);
-                        setState(() => _selectedStickerId = null);
-                      },
-                      // Capped — otherwise pinch/resize-handle could blow a
-                      // PIP photo up to dwarf the whole canvas.
-                      maxScale: 2.5,
-                      // Bounded on BOTH axes — a width-only constraint let a
-                      // tall/portrait PIP photo render at full proportional
-                      // height, which could end up covering most of the
-                      // canvas (and threw off the drag hitbox to match).
-                      child: SizedBox(
-                        width: 100,
-                        height: 100,
-                        child: Image.file(
-                          File(layer.sourcePath!),
-                          fit: BoxFit.contain,
+                    // Same widget the video editor's canvas uses for its sticker
+                    // layers (emoji/image/GIF, blend modes, in/out/loop
+                    // animations, pinch-to-resize/rotate) — reused as-is instead
+                    // of re-implemented, so photo stickers behave identically.
+                    // playbackPositionMs is pinned past each layer's in-animation
+                    // (there's no timeline/playhead here) so it always renders
+                    // fully settled-in; the loop animation still runs on its own
+                    // controller regardless.
+                    for (final layer in project.stickerLayers)
+                      IgnorePointer(
+                        ignoring: blockOverlayTaps,
+                        child: TransformableStickerLayer(
+                          key: ValueKey('sticker-${layer.id}'),
+                          layer: layer,
+                          canvasSize: canvasSize,
+                          canvasKey: _canvasKey,
+                          isSelected: layer.id == _selectedStickerId,
+                          onTap: () => _selectSticker(layer.id),
+                          onUpdateLayer: (updated) => ref
+                              .read(photoEditorProvider.notifier)
+                              .updateSticker(updated),
+                          playbackPositionMs:
+                              layer.timelineStartMs +
+                              layer.inAnimationDurationMs,
                         ),
                       ),
-                    ),
-                for (final layer in project.textLayers)
-                  _DraggableOverlay(
-                    key: ValueKey('text-${layer.id}'),
-                    x: layer.x,
-                    y: layer.y,
-                    selected: !_textComposerOpen && layer.id == _selectedTextId,
-                    scale: layer.scale,
-                    rotationDeg: layer.rotation,
-                    onTap: () => setState(() => _selectedTextId = layer.id),
-                    onMoved: (x, y) => ref
-                        .read(photoEditorProvider.notifier)
-                        .updateText(layer.copyWith(x: x, y: y)),
-                    onScaleChanged: (s) => ref
-                        .read(photoEditorProvider.notifier)
-                        .updateText(layer.copyWith(scale: s)),
-                    onRotationChanged: (r) => ref
-                        .read(photoEditorProvider.notifier)
-                        .updateText(layer.copyWith(rotation: r)),
-                    onDelete: () {
-                      ref
-                          .read(photoEditorProvider.notifier)
-                          .removeText(layer.id);
-                      setState(() => _selectedTextId = null);
-                    },
-                    onEdit: () => unawaited(_editText(layer)),
-                    child: Text(
-                      layer.text,
-                      style: TextStyle(
-                        color: _parseHexColor(layer.color),
-                        fontSize: layer.fontSize.toDouble(),
-                        fontWeight: layer.bold
-                            ? FontWeight.bold
-                            : FontWeight.normal,
-                        fontStyle: layer.italic
-                            ? FontStyle.italic
-                            : FontStyle.normal,
+                    // Same widget the video editor's canvas uses for its
+                    // text layers — reused as-is so text drags/pinches/
+                    // rotates identically instead of the old, separately
+                    // implemented _DraggableOverlay mechanism.
+                    for (final layer in project.textLayers)
+                      IgnorePointer(
+                        ignoring: blockOverlayTaps,
+                        child: TransformableTextLayer(
+                          key: ValueKey('text-${layer.id}'),
+                          // While this exact layer is being edited, show the
+                          // composer's live keystrokes instead of the still-
+                          // unconfirmed old text underneath it.
+                          layer: _liveTextPreview?.id == layer.id
+                              ? layer.copyWith(text: _liveTextPreview!.text)
+                              : layer,
+                          canvasSize: canvasSize,
+                          canvasKey: _canvasKey,
+                          isSelected:
+                              !_textComposerOpen && layer.id == _selectedTextId,
+                          onTap: () => _selectText(layer.id),
+                          onUpdateLayer: (updated) => ref
+                              .read(photoEditorProvider.notifier)
+                              .updateText(updated),
+                          playbackPositionMs:
+                              layer.timelineStartMs +
+                              layer.inAnimationDurationMs,
+                        ),
                       ),
-                    ),
-                  ),
-                for (final layer in project.stickerLayers)
-                  if (layer.isEmoji)
-                    _DraggableOverlay(
-                      key: ValueKey('emoji-${layer.id}'),
-                      x: layer.x,
-                      y: layer.y,
-                      selected: layer.id == _selectedStickerId,
-                      scale: layer.scale,
-                      rotationDeg: layer.rotation,
-                      onTap: () =>
-                          setState(() => _selectedStickerId = layer.id),
-                      onMoved: (x, y) => ref
-                          .read(photoEditorProvider.notifier)
-                          .updateSticker(layer.copyWith(x: x, y: y)),
-                      onScaleChanged: (s) => ref
-                          .read(photoEditorProvider.notifier)
-                          .updateSticker(layer.copyWith(scale: s)),
-                      onRotationChanged: (r) => ref
-                          .read(photoEditorProvider.notifier)
-                          .updateSticker(layer.copyWith(rotation: r)),
-                      onDelete: () {
-                        ref
-                            .read(photoEditorProvider.notifier)
-                            .removeSticker(layer.id);
-                        setState(() => _selectedStickerId = null);
-                      },
-                      child: Text(
-                        layer.glyph ?? '',
-                        style: const TextStyle(fontSize: 48),
+                    // Adding brand-new text: the draft isn't in
+                    // project.textLayers yet (nothing's added to the
+                    // project until the composer is confirmed), so it gets
+                    // its own centered, non-interactive preview — purely
+                    // visual, so the user can see what they're writing
+                    // without it being draggable before it's even real.
+                    if (_liveTextPreview != null &&
+                        !project.textLayers.any(
+                          (l) => l.id == _liveTextPreview!.id,
+                        ))
+                      IgnorePointer(
+                        child: Center(
+                          child: Text(
+                            _liveTextPreview!.text,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: _parseHexColor(_liveTextPreview!.color),
+                              fontSize: _liveTextPreview!.fontSize.toDouble(),
+                            ),
+                          ),
+                        ),
                       ),
-                    ),
-              ],
+                  ],
+                );
+              },
             ),
           ),
         ),
@@ -956,6 +1164,42 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
         onShadowOpacity: (v) => update(selected.copyWith(shadowOpacity: v)),
         onShadowBlur: (v) => update(selected.copyWith(shadowBlur: v)),
         onAlignment: (v) => update(selected.copyWith(alignment: v)),
+      ),
+    );
+  }
+
+  /// Shared with sticker, emoji, AND PIP — photo's "PIP" is just a
+  /// non-emoji [StickerLayer] (see [_addPipImage]), so the same panel the
+  /// video editor uses for sticker transforms (Position/Scale/Rotation/
+  /// Opacity) covers all three here without re-implementing anything.
+  Widget _buildStickerStylePanel(PhotoProject project, double panelHeight) {
+    final selectedId = _selectedStickerId;
+    if (selectedId == null) return const SizedBox.shrink();
+    StickerLayer? layer;
+    for (final candidate in project.stickerLayers) {
+      if (candidate.id == selectedId) {
+        layer = candidate;
+        break;
+      }
+    }
+    if (layer == null) return const SizedBox.shrink();
+    final selected = layer;
+
+    void update(StickerLayer next) {
+      ref.read(photoEditorProvider.notifier).updateSticker(next);
+    }
+
+    return SizedBox(
+      height: panelHeight,
+      child: EditorStickerTransformPanel(
+        layer: selected,
+        onConfirm: () => setState(() => _selectedStickerId = null),
+        onBack: () => setState(() => _selectedStickerId = null),
+        onX: (v) => update(selected.copyWith(x: v)),
+        onY: (v) => update(selected.copyWith(y: v)),
+        onScale: (v) => update(selected.copyWith(scale: v)),
+        onRotation: (v) => update(selected.copyWith(rotation: v)),
+        onOpacity: (v) => update(selected.copyWith(opacity: v)),
       ),
     );
   }
@@ -1536,36 +1780,74 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           _buildPanelHeader('Doodle'),
-          SizedBox(
-            height: 32,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: _kDoodleColors.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 8),
-              itemBuilder: (context, index) {
-                final argb = _kDoodleColors[index];
-                final selected = argb == _doodleColor;
-                return GestureDetector(
-                  onTap: () => setState(() => _doodleColor = argb),
-                  child: Container(
-                    width: 28,
-                    height: 28,
-                    decoration: BoxDecoration(
-                      color: Color(argb),
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: selected ? Colors.blueAccent : Colors.white24,
-                        width: selected ? 2 : 1,
+          Row(
+            children: [
+              Expanded(
+                child: _buildDoodleModeButton(
+                  icon: Icons.brush_rounded,
+                  label: 'Pen',
+                  selected: !_doodleEraser,
+                  onTap: () => setState(() => _doodleEraser = false),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _buildDoodleModeButton(
+                  icon: Icons.auto_fix_normal_rounded,
+                  label: 'Eraser',
+                  selected: _doodleEraser,
+                  onTap: () => setState(() => _doodleEraser = true),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          // Color picker is meaningless for the eraser (it only clears
+          // previously-drawn ink, never paints) — dimmed and disabled
+          // instead of hidden, so switching back to Pen doesn't lose the
+          // last-picked color or jump the panel layout around.
+          IgnorePointer(
+            ignoring: _doodleEraser,
+            child: Opacity(
+              opacity: _doodleEraser ? 0.35 : 1.0,
+              child: SizedBox(
+                height: 32,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: _kDoodleColors.length,
+                  separatorBuilder: (_, _) => const SizedBox(width: 8),
+                  itemBuilder: (context, index) {
+                    final argb = _kDoodleColors[index];
+                    final selected = argb == _doodleColor;
+                    return GestureDetector(
+                      onTap: () => setState(() => _doodleColor = argb),
+                      child: Container(
+                        width: 28,
+                        height: 28,
+                        decoration: BoxDecoration(
+                          color: Color(argb),
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: selected
+                                ? Colors.blueAccent
+                                : Colors.white24,
+                            width: selected ? 2 : 1,
+                          ),
+                        ),
                       ),
-                    ),
-                  ),
-                );
-              },
+                    );
+                  },
+                ),
+              ),
             ),
           ),
           Row(
             children: [
-              const Icon(Icons.brush, color: Colors.white54, size: 16),
+              Icon(
+                _doodleEraser ? Icons.auto_fix_normal_rounded : Icons.brush,
+                color: Colors.white54,
+                size: 16,
+              ),
               Expanded(
                 child: Slider(
                   value: _doodleWidth,
@@ -1590,6 +1872,49 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
             ],
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildDoodleModeButton({
+    required IconData icon,
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: onTap,
+      child: Container(
+        height: 36,
+        decoration: BoxDecoration(
+          color: selected
+              ? Colors.white.withValues(alpha: 0.12)
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: selected ? Colors.blueAccent : Colors.white24,
+          ),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(
+              icon,
+              size: 16,
+              color: selected ? Colors.white : Colors.white54,
+            ),
+            const SizedBox(width: 6),
+            Text(
+              label,
+              style: TextStyle(
+                color: selected ? Colors.white : Colors.white54,
+                fontSize: 13,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -2008,263 +2333,6 @@ class _ToolBarButton extends StatelessWidget {
           ],
         ),
       ),
-    );
-  }
-}
-
-/// A draggable overlay positioned via normalized (-1..1) [x]/[y], matching
-/// [TextLayer]/[StickerLayer] position convention used by export.
-/// A draggable overlay (text/sticker/PIP) positioned via normalized -1..1
-/// [x]/[y] — supports single-finger drag AND two-finger pinch-to-resize /
-/// twist-to-rotate (via [onScaleChanged]/[onRotationChanged]), matching
-/// how real photo-editor apps let you move AND resize the same gesture.
-class _DraggableOverlay extends StatefulWidget {
-  const _DraggableOverlay({
-    super.key,
-    required this.x,
-    required this.y,
-    required this.child,
-    required this.onMoved,
-    required this.onTap,
-    required this.selected,
-    this.scale = 1.0,
-    this.rotationDeg = 0,
-    this.onScaleChanged,
-    this.onRotationChanged,
-    this.onDelete,
-    this.onEdit,
-    this.maxScale = 5.0,
-  });
-
-  final double x;
-  final double y;
-  final Widget child;
-  final void Function(double x, double y) onMoved;
-  final VoidCallback onTap;
-  final bool selected;
-  final double scale;
-  final int rotationDeg;
-  final ValueChanged<double>? onScaleChanged;
-  final ValueChanged<int>? onRotationChanged;
-
-  /// Shows a delete "×" button on the selected element when provided —
-  /// explicit per-element delete, not just the app bar's trash icon.
-  final VoidCallback? onDelete;
-
-  /// Shows an "Edit" button (top-right, opposite delete) when provided —
-  /// InShot-style third handle, e.g. re-opening the text composer to
-  /// change the actual typed content (distinct from the Style panel,
-  /// which only touches color/font/etc., not the words themselves).
-  final VoidCallback? onEdit;
-  final double maxScale;
-
-  @override
-  State<_DraggableOverlay> createState() => _DraggableOverlayState();
-}
-
-class _DraggableOverlayState extends State<_DraggableOverlay> {
-  double _baseScale = 1.0;
-  int _baseRotationDeg = 0;
-  Offset _baseOffsetPx = Offset.zero;
-  Offset _dragAccumPx = Offset.zero;
-  double _resizeBaseScale = 1.0;
-  Offset _resizeAccumPx = Offset.zero;
-
-  @override
-  Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final left = (widget.x + 1) / 2 * constraints.maxWidth;
-        final top = (widget.y + 1) / 2 * constraints.maxHeight;
-        // NOT Positioned — Positioned requires a Stack as its DIRECT
-        // ancestor (through non-RenderObjectWidgets only), but this sits
-        // inside a LayoutBuilder, which has its own RenderObject in between
-        // and only accepts plain box parent data. Flutter throws (and
-        // silently fails to reposition) on every rebuild this causes —
-        // which is every drag tick. Align+Transform.translate has no such
-        // restriction and works inside any parent.
-        return Align(
-          alignment: Alignment.topLeft,
-          child: Transform.translate(
-            offset: Offset(left - 32, top - 24),
-            // Stack (not the move GestureDetector alone) so the delete/
-            // resize handles below are real, always-visible, explicit
-            // controls on the selected element — matching how InShot/
-            // CapCut-style editors expose resize/delete, instead of only
-            // an undiscoverable pinch gesture.
-            child: Stack(
-              clipBehavior: Clip.none,
-              children: [
-                GestureDetector(
-                  // Without this, hit testing defers to the child's painted
-                  // bounds — short text / small stickers end up with a hit box
-                  // too tiny to reliably grab with a finger.
-                  behavior: HitTestBehavior.opaque,
-                  onTap: widget.onTap,
-                  onScaleStart: (_) {
-                    _baseScale = widget.scale;
-                    _baseRotationDeg = widget.rotationDeg;
-                    // Fixed for the whole gesture — NOT recomputed from `left`/
-                    // `top` on every tick. Each onMoved call triggers a provider
-                    // rebuild, and if pointer-move events arrive faster than that
-                    // rebuild lands (very common), re-deriving the base from the
-                    // latest build drops whatever movement happened in between —
-                    // it feels like dragging randomly stalls/ignores input.
-                    _baseOffsetPx = Offset(left, top);
-                    _dragAccumPx = Offset.zero;
-                  },
-                  onScaleUpdate: (details) {
-                    _dragAccumPx += details.focalPointDelta;
-                    final newLeft = (_baseOffsetPx.dx + _dragAccumPx.dx).clamp(
-                      0.0,
-                      constraints.maxWidth,
-                    );
-                    final newTop = (_baseOffsetPx.dy + _dragAccumPx.dy).clamp(
-                      0.0,
-                      constraints.maxHeight,
-                    );
-                    widget.onMoved(
-                      (newLeft / constraints.maxWidth) * 2 - 1,
-                      (newTop / constraints.maxHeight) * 2 - 1,
-                    );
-                    widget.onScaleChanged?.call(
-                      (_baseScale * details.scale).clamp(0.3, widget.maxScale),
-                    );
-                    if (widget.onRotationChanged != null) {
-                      final deg =
-                          (_baseRotationDeg + details.rotation * 180 / math.pi)
-                              .round();
-                      widget.onRotationChanged!(deg);
-                    }
-                  },
-                  child: Container(
-                    // Hugs the actual content — no forced minimum size.
-                    // There's now a dedicated delete/resize handle for
-                    // exactly this reason: the selection box doesn't need
-                    // to be artificially inflated just to stay grabbable,
-                    // matching InShot's tight box around short text.
-                    // NO `alignment` here — Container+alignment with no
-                    // explicit size EXPANDS TO FILL available space (so it
-                    // can center its child within that larger area) instead
-                    // of shrink-wrapping to the child. That's exactly what
-                    // blew the box back up to canvas-filling size the
-                    // moment the minWidth/minHeight constraints were
-                    // removed — a well-known Container gotcha.
-                    padding: const EdgeInsets.all(4),
-                    decoration: widget.selected
-                        ? BoxDecoration(
-                            border: Border.all(color: Colors.white, width: 1),
-                          )
-                        : null,
-                    child: Transform.scale(
-                      scale: widget.scale,
-                      child: widget.child,
-                    ),
-                  ),
-                ),
-                if (widget.selected && widget.onDelete != null)
-                  Positioned(
-                    // Inside the bounds, not overflowing outside them —
-                    // negative offsets depend on every single ancestor
-                    // correctly propagating Clip.none (LayoutBuilder/
-                    // Align/Transform.translate/the outer ClipRect all sit
-                    // in that chain), which isn't safely verifiable here.
-                    // A small badge tucked just inside the corner can never
-                    // be clipped by anything, full stop.
-                    // Top-LEFT — matches InShot's own layout exactly.
-                    left: 2,
-                    top: 2,
-                    child: GestureDetector(
-                      onTap: widget.onDelete,
-                      child: Container(
-                        width: 24,
-                        height: 24,
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFEF4444),
-                          shape: BoxShape.circle,
-                          border: Border.all(color: Colors.white, width: 1.5),
-                          boxShadow: const [
-                            BoxShadow(color: Colors.black45, blurRadius: 3),
-                          ],
-                        ),
-                        child: const Icon(
-                          Icons.close_rounded,
-                          size: 14,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ),
-                  ),
-                if (widget.selected && widget.onEdit != null)
-                  Positioned(
-                    right: 2,
-                    top: 2,
-                    child: GestureDetector(
-                      onTap: widget.onEdit,
-                      child: Container(
-                        width: 24,
-                        height: 24,
-                        decoration: const BoxDecoration(
-                          color: Color(0xFF6366F1),
-                          shape: BoxShape.circle,
-                          boxShadow: [
-                            BoxShadow(color: Colors.black45, blurRadius: 3),
-                          ],
-                        ),
-                        child: const Icon(
-                          Icons.edit_rounded,
-                          size: 13,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ),
-                  ),
-                if (widget.selected)
-                  Positioned(
-                    right: 2,
-                    bottom: 2,
-                    child: GestureDetector(
-                      // Explicit drag-to-resize handle, independent of the
-                      // pinch gesture on the element itself — a single
-                      // finger on this corner always resizes, discoverable
-                      // the way a real app's resize handle is.
-                      onPanStart: (_) {
-                        _resizeBaseScale = widget.scale;
-                        _resizeAccumPx = Offset.zero;
-                      },
-                      onPanUpdate: (details) {
-                        _resizeAccumPx += details.delta;
-                        final delta =
-                            (_resizeAccumPx.dx + _resizeAccumPx.dy) / 2;
-                        final next = (_resizeBaseScale + delta / 100).clamp(
-                          0.3,
-                          widget.maxScale,
-                        );
-                        widget.onScaleChanged?.call(next);
-                      },
-                      child: Container(
-                        width: 24,
-                        height: 24,
-                        decoration: const BoxDecoration(
-                          color: Colors.white,
-                          shape: BoxShape.circle,
-                          boxShadow: [
-                            BoxShadow(color: Colors.black45, blurRadius: 3),
-                          ],
-                        ),
-                        child: const Icon(
-                          Icons.open_in_full_rounded,
-                          size: 14,
-                          color: Colors.black87,
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        );
-      },
     );
   }
 }

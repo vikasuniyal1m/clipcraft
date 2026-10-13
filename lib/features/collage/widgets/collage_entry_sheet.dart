@@ -103,7 +103,10 @@ class _ModeOptionCard extends StatelessWidget {
               Container(
                 width: 48,
                 height: 48,
-                decoration: BoxDecoration(color: accentColor, shape: BoxShape.circle),
+                decoration: BoxDecoration(
+                  color: accentColor,
+                  shape: BoxShape.circle,
+                ),
                 child: Icon(icon, color: home.actionIconColor),
               ),
               const SizedBox(width: 14),
@@ -120,7 +123,9 @@ class _ModeOptionCard extends StatelessWidget {
                     ),
                     Text(
                       subtitle,
-                      style: theme.textTheme.bodySmall?.copyWith(color: home.actionLabelColor),
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: home.actionLabelColor,
+                      ),
                     ),
                   ],
                 ),

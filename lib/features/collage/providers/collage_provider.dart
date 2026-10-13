@@ -2,6 +2,11 @@
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../photo/models/doodle_stroke.dart';
+import '../../projects/models/clip_filter_state.dart';
+import '../../projects/models/sticker_layer.dart';
+import '../../projects/models/text_layer.dart';
+import '../data/collage_draft_repository.dart';
 import '../models/collage_layout.dart';
 import '../models/collage_project.dart';
 
@@ -9,12 +14,27 @@ final collageProvider = NotifierProvider<CollageNotifier, CollageProject?>(
   CollageNotifier.new,
 );
 
+/// Same resumable-draft pattern as the photo editor — see
+/// photo_editor_provider.dart's matching pair.
+final collageDraftRepositoryProvider = Provider<CollageDraftRepository>(
+  (ref) => CollageDraftRepository(),
+);
+
+/// Id of the draft file the current session is autosaving over, if any.
+final activeCollageDraftIdProvider = StateProvider<String?>((ref) => null);
+
 class CollageNotifier extends Notifier<CollageProject?> {
   @override
   CollageProject? build() => null;
 
   void start(CollageLayout layout) {
     state = CollageProject.empty(layout);
+  }
+
+  /// Loads a saved draft back into the editor — same spot [start] sets a
+  /// fresh empty session, just with the loaded project instead.
+  void resume(CollageProject project) {
+    state = project.withClampedPositions();
   }
 
   void clear() {
@@ -25,6 +45,38 @@ class CollageNotifier extends Notifier<CollageProject?> {
     final current = state;
     if (current == null) return;
     state = current.withImageAt(index, path);
+  }
+
+  /// Clears a cell back to empty — the Delete action on a selected cell.
+  void removeImageAt(int index) {
+    final current = state;
+    if (current == null) return;
+    state = current.withImageRemovedAt(index);
+  }
+
+  /// Adds one more photo from the editor's own Gallery tool — fills the
+  /// first empty cell if there is one, otherwise grows the layout by one
+  /// cell (same cell count the entry picker caps at: up to 20) and places
+  /// it there. Returns false (and changes nothing) once already full at 20
+  /// cells with every cell occupied, so the caller can tell the user why.
+  bool addImage(String path) {
+    final current = state;
+    if (current == null) return false;
+
+    final emptyIndex = current.imagePaths.indexOf(null);
+    if (emptyIndex != -1) {
+      state = current.withImageAt(emptyIndex, path);
+      return true;
+    }
+
+    final nextCount = current.layout.cellCount + 1;
+    if (nextCount > 20) return false;
+    final nextLayout = kCollageLayouts.firstWhere(
+      (l) => l.cellCount == nextCount,
+    );
+    final grown = current.withLayout(nextLayout);
+    state = grown.withImageAt(current.layout.cellCount, path);
+    return true;
   }
 
   void setTransformAt(int index, CollageCellTransform transform) {
@@ -72,6 +124,12 @@ class CollageNotifier extends Notifier<CollageProject?> {
     state = current.withSpacing(value);
   }
 
+  void setOuterSpacing(double value) {
+    final current = state;
+    if (current == null) return;
+    state = current.withOuterSpacing(value);
+  }
+
   void setBackgroundColor(int argb) {
     final current = state;
     if (current == null) return;
@@ -88,5 +146,75 @@ class CollageNotifier extends Notifier<CollageProject?> {
     final current = state;
     if (current == null) return;
     state = current.withCanvasRatio(ratio);
+  }
+
+  // Whole-collage overlay — filter/text/sticker/doodle on top of the grid,
+  // same models and provider shape as PhotoEditorNotifier (see
+  // photo_editor_provider.dart) so the UI code can be reused as-is.
+
+  void updateFilter(ClipFilterState filter) {
+    final current = state;
+    if (current == null) return;
+    state = current.withFilter(filter);
+  }
+
+  void addText(TextLayer layer) {
+    final current = state;
+    if (current == null) return;
+    state = current.withAddedText(layer);
+  }
+
+  void updateText(TextLayer layer) {
+    final current = state;
+    if (current == null) return;
+    state = current.withUpdatedText(layer);
+  }
+
+  void removeText(String id) {
+    final current = state;
+    if (current == null) return;
+    state = current.withRemovedText(id);
+  }
+
+  void addOverlaySticker(StickerLayer layer) {
+    final current = state;
+    if (current == null) return;
+    state = current.withAddedSticker(layer);
+  }
+
+  void updateOverlaySticker(StickerLayer layer) {
+    final current = state;
+    if (current == null) return;
+    state = current.withUpdatedSticker(layer);
+  }
+
+  void removeOverlaySticker(String id) {
+    final current = state;
+    if (current == null) return;
+    state = current.withRemovedSticker(id);
+  }
+
+  void addDoodleStroke(DoodleStroke stroke) {
+    final current = state;
+    if (current == null) return;
+    state = current.withAddedDoodleStroke(stroke);
+  }
+
+  void appendToLastDoodleStroke(DoodlePoint point) {
+    final current = state;
+    if (current == null) return;
+    state = current.withAppendedToLastDoodleStroke(point);
+  }
+
+  void undoLastDoodleStroke() {
+    final current = state;
+    if (current == null) return;
+    state = current.withoutLastDoodleStroke();
+  }
+
+  void clearDoodle() {
+    final current = state;
+    if (current == null) return;
+    state = current.withClearedDoodle();
   }
 }

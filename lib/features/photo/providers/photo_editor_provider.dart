@@ -35,8 +35,31 @@ class PhotoEditorNotifier extends Notifier<PhotoProject?> {
   }
 
   /// Resumes an in-progress session saved by [PhotoDraftRepository].
+  ///
+  /// Also pulls any sticker/text overlay whose saved position lies
+  /// outside its touchable bounds back into range — see the matching
+  /// clamp in TransformableStickerLayer/TransformableTextLayer's
+  /// onScaleEnd. Flutter only hit-tests within a RenderBox's own
+  /// laid-out size, so a position left outside those bounds (saved
+  /// before the clamp existed) is permanently untouchable until pulled
+  /// back in.
   void resume(PhotoProject project) {
-    state = project;
+    state = project.copyWith(
+      textLayers: [
+        for (final layer in project.textLayers)
+          layer.copyWith(
+            x: layer.x.clamp(-1.0, 1.0),
+            y: layer.y.clamp(-1.0, 1.0),
+          ),
+      ],
+      stickerLayers: [
+        for (final layer in project.stickerLayers)
+          layer.copyWith(
+            x: layer.x.clamp(-1.0, 1.0),
+            y: layer.y.clamp(-1.0, 1.0),
+          ),
+      ],
+    );
   }
 
   /// Clears the session (call after export or when leaving the editor).
@@ -100,21 +123,6 @@ class PhotoEditorNotifier extends Notifier<PhotoProject?> {
           .where((layer) => layer.id != id)
           .toList(),
     );
-  }
-
-  /// Adds a picture-in-picture overlay — just a non-emoji [StickerLayer]
-  /// pointing at [imagePath].
-  void addPipImage(String imagePath) {
-    final current = state;
-    if (current == null) return;
-    final layer = StickerLayer(
-      id: StickerLayer.newId(),
-      stickerId: 'image',
-      timelineStartMs: 0,
-      sourcePath: imagePath,
-      scale: 0.5,
-    );
-    state = current.copyWith(stickerLayers: [...current.stickerLayers, layer]);
   }
 
   void rotateClockwise() {

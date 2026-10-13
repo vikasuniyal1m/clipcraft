@@ -1,39 +1,17 @@
-// Riverpod state for the single active AI Blend editing session.
+// AI Blend is the exact same freestyle-canvas engine InShot itself uses —
+// photos scattered on one canvas, each with the full per-item toolbar
+// (Cutout/Outline/Border/Flip/Rotate/Crop/Replace/Delete) — confirmed
+// against real InShot screenshots. The live session is a plain
+// [FreestyleProject] via [freestyleProvider]; this file only adds AI
+// Blend's own separate drafts list so it doesn't mix into Freestyle's.
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../models/ai_blend_project.dart';
+import '../data/ai_blend_draft_repository.dart';
 
-final aiBlendProvider = NotifierProvider<AiBlendNotifier, AiBlendProject?>(
-  AiBlendNotifier.new,
+final aiBlendDraftRepositoryProvider = Provider<FreestyleDraftRepository>(
+  (ref) => FreestyleDraftRepository(folderName: 'ai_blend_drafts'),
 );
 
-class AiBlendNotifier extends Notifier<AiBlendProject?> {
-  @override
-  AiBlendProject? build() => null;
-
-  void start() {
-    state = AiBlendProject.empty();
-  }
-
-  void clear() {
-    state = null;
-  }
-
-  void setImageAt(int index, String path) {
-    final current = state ?? AiBlendProject.empty();
-    state = current.withImageAt(index, path);
-  }
-
-  void setDirection(BlendDirection value) {
-    final current = state;
-    if (current == null) return;
-    state = current.withDirection(value);
-  }
-
-  void setFeather(double value) {
-    final current = state;
-    if (current == null) return;
-    state = current.withFeather(value);
-  }
-}
+/// Id of the draft file the current AI Blend session is autosaving over.
+final activeAiBlendDraftIdProvider = StateProvider<String?>((ref) => null);
