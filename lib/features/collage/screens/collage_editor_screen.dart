@@ -746,6 +746,30 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
     );
   }
 
+  /// OCR + image labeling: suggests and adds a one-line caption per placed
+  /// photo, centered over that cell.
+  Future<void> _addSmartCaptions() async {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Reading photos…'),
+        duration: Duration(seconds: 2),
+      ),
+    );
+    final count = await ref.read(collageProvider.notifier).addSmartCaptions();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          count == 0
+              ? 'Could not suggest a caption for any photo.'
+              : count == 1
+                  ? 'Added 1 caption.'
+                  : 'Added $count captions.',
+        ),
+      ),
+    );
+  }
+
   Future<void> _pickImageFor(int index) async {
     final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
     if (!mounted || picked == null) return;
@@ -4004,6 +4028,12 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
                   'Harmonize',
                   active: false,
                   onTap: () => unawaited(_harmonizeColors()),
+                ),
+                button(
+                  Icons.subtitles_outlined,
+                  'Captions',
+                  active: false,
+                  onTap: () => unawaited(_addSmartCaptions()),
                 ),
                 button(
                   Icons.tune,

@@ -12,6 +12,7 @@ import '../../projects/models/text_layer.dart';
 import '../data/collage_draft_repository.dart';
 import '../../photo/ml/image_labeling_processor.dart';
 import '../../photo/utils/auto_enhance.dart';
+import '../ml/cell_caption_suggester.dart';
 import '../ml/face_center_processor.dart';
 import '../models/collage_layout.dart';
 import '../models/collage_project.dart';
@@ -39,6 +40,9 @@ final collageOrderSuggestBusyProvider = StateProvider<bool>((ref) => false);
 
 /// True while [CollageNotifier.harmonizeColors] is sampling photos.
 final collageHarmonizeBusyProvider = StateProvider<bool>((ref) => false);
+
+/// True while [CollageNotifier.addSmartCaptions] is running OCR/labeling.
+final collageCaptionBusyProvider = StateProvider<bool>((ref) => false);
 
 /// Same resumable-draft pattern as the photo editor — see
 /// photo_editor_provider.dart's matching pair.
@@ -305,6 +309,48 @@ class CollageNotifier extends Notifier<CollageProject?> {
       return true;
     } finally {
       ref.read(collageHarmonizeBusyProvider.notifier).state = false;
+    }
+  }
+
+  /// Suggests a one-line caption per placed photo (OCR text if the photo
+  /// has any, else an image-labeling fallback like "A photo of dog") and
+  /// drops each one in as its own text layer centered over that cell.
+  /// Returns how many captions were added.
+  Future<int> addSmartCaptions() async {
+    final current = state;
+    if (current == null) return 0;
+    if (ref.read(collageCaptionBusyProvider)) return 0;
+    ref.read(collageCaptionBusyProvider.notifier).state = true;
+    try {
+      final newLayers = <TextLayer>[];
+      for (var i = 0; i < current.imagePaths.length; i++) {
+        final path = current.imagePaths[i];
+        if (path == null) continue;
+        final caption = await suggestCellCaption(path);
+        if (caption == null || caption.isEmpty) continue;
+        final cell = current.layout.cells[i];
+        final x = (cell.x + cell.width / 2) * 2 - 1;
+        final y = (cell.y + cell.height / 2) * 2 - 1;
+        newLayers.add(
+          TextLayer(
+            id: TextLayer.newId(),
+            text: caption,
+            timelineStartMs: 0,
+            x: x.clamp(-1.0, 1.0),
+            y: y.clamp(-1.0, 1.0),
+          ),
+        );
+      }
+      if (newLayers.isEmpty) return 0;
+      if (state?.layout.id != current.layout.id) return 0;
+      var updated = state!;
+      for (final layer in newLayers) {
+        updated = updated.withAddedText(layer);
+      }
+      state = updated;
+      return newLayers.length;
+    } finally {
+      ref.read(collageCaptionBusyProvider.notifier).state = false;
     }
   }
 
