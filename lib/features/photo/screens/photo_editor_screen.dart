@@ -37,6 +37,7 @@ import '../ml/pose_detection_processor.dart';
 import '../ml/selfie_cutout_processor.dart';
 import '../ml/text_scan_processor.dart';
 import '../utils/auto_enhance.dart';
+import '../utils/blur_detector.dart';
 import '../models/frame_shape.dart';
 import '../models/photo_project.dart';
 import '../providers/photo_editor_provider.dart';
@@ -608,6 +609,77 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
     );
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('Photo enhanced.')),
+    );
+  }
+
+  /// ML-Kit object detection, reused: finds the main subject's own aspect
+  /// ratio and picks whichever preset in [_kCropRatios] is the closest
+  /// match, then applies it — a dedicated "best standard ratio" suggestion,
+  /// distinct from the Object tool's "Smart Crop to Subject" (which crops
+  /// tightly to an arbitrary box instead of a named preset ratio).
+  Future<void> _suggestCropRatio() async {
+    final image = _sourceImage;
+    final project = ref.read(photoEditorProvider);
+    if (image == null || project == null) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Finding best crop ratio…'),
+        duration: Duration(seconds: 2),
+      ),
+    );
+    try {
+      final result = await ObjectDetectionProcessor.computeAutoCropFraction(
+        project.imagePath,
+      );
+      final boxWidth = (result.right - result.left) * image.width;
+      final boxHeight = (result.bottom - result.top) * image.height;
+      if (boxHeight <= 0) return;
+      final subjectAspect = boxWidth / boxHeight;
+
+      (String, double?)? best;
+      var bestScore = double.infinity;
+      for (final option in _kCropRatios) {
+        final ratio = option.$2;
+        if (ratio == null) continue;
+        final score = (math.log(ratio / subjectAspect)).abs();
+        if (score < bestScore) {
+          bestScore = score;
+          best = option;
+        }
+      }
+      if (best == null) return;
+      ref.read(photoEditorProvider.notifier).setCropRatio(best.$2);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Suggested ${best.$1} based on ${result.label}'),
+        ),
+      );
+    } on NoObjectDetectedException {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No object detected to suggest a ratio.')),
+      );
+    }
+  }
+
+  /// Laplacian-variance blur heuristic on the current photo (no ML model —
+  /// see blur_detector.dart). Duplicate detection isn't attempted here: it
+  /// needs a multi-photo gallery to compare against, which this
+  /// single-photo-session editor doesn't have.
+  Future<void> _checkSharpness() async {
+    final image = _sourceImage;
+    if (image == null) return;
+    final result = await computeBlurCheck(image);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          result.isBlurry
+              ? 'This photo looks blurry — consider a sharper shot.'
+              : 'This photo looks sharp.',
+        ),
+      ),
     );
   }
 
@@ -1934,6 +2006,11 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
                 onPressed: () =>
                     ref.read(photoEditorProvider.notifier).rotateClockwise(),
               ),
+              IconButton(
+                icon: const Icon(Icons.auto_awesome, color: Colors.white70),
+                tooltip: 'Suggest best ratio for the subject',
+                onPressed: () => unawaited(_suggestCropRatio()),
+              ),
               const Spacer(),
               // Always visible (not just once changed) so it's never hidden
               // when the user is looking for a way back to the original.
@@ -2667,6 +2744,12 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
               label: 'Tags',
               active: false,
               onTap: () => unawaited(_suggestHashtags()),
+            ),
+            _ToolBarButton(
+              icon: Icons.blur_on,
+              label: 'Sharpness',
+              active: false,
+              onTap: () => unawaited(_checkSharpness()),
             ),
             _ToolBarButton(
               icon: Icons.accessibility_new,
