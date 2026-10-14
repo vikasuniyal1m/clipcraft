@@ -147,6 +147,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   ChromaKeyState? _chromaDraft;
   bool _reverseBusy = false;
   bool _freezeBusy = false;
+  bool _reframeBusy = false;
   bool _immersivePreview = false;
   double _pinchBaseScale = 0;
   Timer? _mixDebounce;
@@ -1067,6 +1068,30 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             const SnackBar(content: Text('Could not reverse this clip.')),
           );
         }
+      case EditorVideoClipAction.reframe:
+        setState(() => _reframeBusy = true);
+        final reframeMessenger = ScaffoldMessenger.of(context);
+        reframeMessenger.showSnackBar(
+          const SnackBar(
+            content: Text('Looking for a face…'),
+            duration: Duration(seconds: 2),
+          ),
+        );
+        final result = await actions.autoReframeClip(
+          projectId: widget.projectId,
+          clipId: clip.id,
+        );
+        if (mounted) setState(() => _reframeBusy = false);
+        if (!mounted) return;
+        reframeMessenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              result.success
+                  ? 'Reframed to keep the face centered.'
+                  : result.errorMessage ?? 'Could not auto-reframe this clip.',
+            ),
+          ),
+        );
       case EditorVideoClipAction.split:
         final ok = await actions.splitVideoClip(
           projectId: widget.projectId,
@@ -1270,6 +1295,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         cutoutSelected: cutoutOpen,
         cutoutActive: selected?.chromaKey.isActive ?? false,
         freezeBusy: _freezeBusy,
+        reframeBusy: _reframeBusy,
         onAction: (action) => unawaited(
           _onVideoClipAction(action: action, project: project),
         ),

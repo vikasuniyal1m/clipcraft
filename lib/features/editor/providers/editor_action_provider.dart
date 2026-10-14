@@ -24,6 +24,8 @@ import '../models/caption_cue.dart';
 import '../utils/caption_audio_bake.dart';
 import '../utils/featured_music_audio_factory.dart';
 import '../utils/freeze_frame_bake.dart';
+import '../../export/utils/clip_crop_export_mapper.dart';
+import '../ml/reframe_face_processor.dart';
 import '../utils/reverse_clip_bake.dart';
 import '../utils/scene_detect.dart';
 import '../utils/silence_detect.dart';
@@ -1184,6 +1186,83 @@ class EditorActionNotifier extends AsyncNotifier<void> {
       }
     } catch (_) {
       return false;
+    }
+  }
+
+  /// "Auto Reframe": detects the largest face in the clip (one
+  /// representative frame at its visual midpoint) and sets
+  /// [VideoClip.cropOffsetX] so the clip's EXISTING crop-aspect-ratio pan
+  /// (already a manual feature — Crop tool's aspect + zoom + offset)
+  /// centers on it instead of the frame's geometric middle. Requires the
+  /// clip to already have a crop aspect ratio chosen (e.g. 9:16) — this
+  /// only aims the existing pan, it doesn't pick an aspect itself. Bumps
+  /// zoom up a bit from the default (if still at 0) so there's meaningful
+  /// panning room; leaves a manually-chosen zoom alone.
+  Future<({bool success, String? errorMessage})> autoReframeClip({
+    required String projectId,
+    required String clipId,
+  }) async {
+    final projectResult =
+        await ref.read(projectRepositoryProvider).getProject(projectId);
+    late final EditorProject project;
+    switch (projectResult) {
+      case Failure(:final message):
+        return (success: false, errorMessage: message);
+      case Success(:final data):
+        project = data;
+    }
+
+    final index = project.videoClips.indexWhere((c) => c.id == clipId);
+    if (index < 0) {
+      return (success: false, errorMessage: 'Select a video clip first.');
+    }
+    final clip = project.videoClips[index];
+    final aspectRatio = clipCropExportSpec(clip).aspectRatio;
+    if (aspectRatio == null) {
+      return (
+        success: false,
+        errorMessage: 'Pick a crop ratio (e.g. 9:16) first, then Auto Reframe.',
+      );
+    }
+
+    final sampleAtMs =
+        clip.trimStartMs + (clip.effectiveTrimEndMs - clip.trimStartMs) ~/ 2;
+    final ReframeFaceResult face;
+    try {
+      face = await ReframeFaceProcessor.detectFace(
+        sourcePath: clip.sourcePath,
+        sampleAtMs: sampleAtMs,
+      );
+    } on NoFaceDetectedException {
+      return (
+        success: false,
+        errorMessage: 'No face detected in this clip.',
+      );
+    }
+
+    final nextZoomSteps = clip.cropZoom == 0 ? 35 : clip.cropZoom;
+    final nextZoom = 1.0 + (nextZoomSteps / 50.0) * 0.45;
+    final offsetX = computeAutoReframeOffsetX(
+      faceCenterXPx: face.faceCenterX,
+      originalWidth: face.frameWidth.toDouble(),
+      originalHeight: face.frameHeight.toDouble(),
+      aspectRatio: aspectRatio,
+      zoom: nextZoom,
+    );
+
+    final clips = [...project.videoClips];
+    clips[index] = clip.copyWith(cropZoom: nextZoomSteps, cropOffsetX: offsetX);
+
+    final saveResult = await _persist(
+      projectId,
+      project.copyWith(videoClips: clips),
+    );
+    switch (saveResult) {
+      case Failure(:final message):
+        return (success: false, errorMessage: message);
+      case Success():
+        ref.invalidate(editorProjectProvider(projectId));
+        return (success: true, errorMessage: null);
     }
   }
 

@@ -11,6 +11,7 @@ enum EditorVideoClipAction {
   reverse,
   rotate,
   cutout,
+  reframe,
   split,
   freeze,
   duplicate,
@@ -30,6 +31,7 @@ class EditorVideoClipPanel extends StatelessWidget {
     this.cutoutSelected = false,
     this.cutoutActive = false,
     this.freezeBusy = false,
+    this.reframeBusy = false,
   });
 
   final VoidCallback onConfirm;
@@ -55,6 +57,9 @@ class EditorVideoClipPanel extends StatelessWidget {
 
   /// True while a freeze-frame bake is running.
   final bool freezeBusy;
+
+  /// True while Auto Reframe is detecting a face.
+  final bool reframeBusy;
 
   @override
   Widget build(BuildContext context) {
@@ -90,6 +95,14 @@ class EditorVideoClipPanel extends StatelessWidget {
         color: home.actionCollageColor,
         enabled: true,
         selected: cutoutSelected || cutoutActive,
+      ),
+      (
+        id: EditorVideoClipAction.reframe,
+        label: reframeBusy ? '…' : 'Reframe',
+        icon: Icons.center_focus_strong_rounded,
+        color: const Color(0xFFF59E0B),
+        enabled: !reframeBusy,
+        selected: false,
       ),
       (
         id: EditorVideoClipAction.split,

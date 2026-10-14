@@ -120,6 +120,49 @@ String prependClipCropToVideoFilter(
   return '$crop,$filter';
 }
 
+/// Solves for the [VideoClip.cropOffsetX] value that centers a detected
+/// face within the clip's existing aspect-ratio crop, at [zoom] — the
+/// exact inverse of the offset term in [ffmpegClipCropFilterChain]
+/// (`(iw-iw/z)/2+(ox)*iw*0.12`, applied AFTER the aspect crop, so `iw`
+/// there is the aspect-cropped width, not the original frame's). Returns
+/// 0 (centered, no-op) if [aspectRatio] is null/non-positive or the
+/// aspect-cropped width/height can't be computed.
+double computeAutoReframeOffsetX({
+  required double faceCenterXPx,
+  required double originalWidth,
+  required double originalHeight,
+  required double? aspectRatio,
+  required double zoom,
+}) {
+  if (aspectRatio == null || aspectRatio <= 0) return 0;
+  if (originalWidth <= 0 || originalHeight <= 0) return 0;
+
+  // Same aspect-crop math as ffmpegClipCropFilterChain's first crop() —
+  // centered on the original frame.
+  final croppedWidth = originalWidth < originalHeight * aspectRatio
+      ? originalWidth
+      : originalHeight * aspectRatio;
+  final cropLeftInOriginal = (originalWidth - croppedWidth) / 2;
+
+  // Face position relative to that aspect-cropped frame (what the zoom/pan
+  // crop step then operates on as its own `iw`).
+  final faceCenterXInCropped = faceCenterXPx - cropLeftInOriginal;
+
+  final z = zoom <= 0 ? 1.0 : zoom;
+  final finalWidth = croppedWidth / z;
+  // Valid pan range so the panned window stays inside the aspect-cropped
+  // frame.
+  final minCenter = finalWidth / 2;
+  final maxCenter = croppedWidth - finalWidth / 2;
+  final desiredCenter = faceCenterXInCropped.clamp(
+    minCenter < maxCenter ? minCenter : maxCenter,
+    minCenter < maxCenter ? maxCenter : minCenter,
+  );
+
+  if (croppedWidth <= 0) return 0;
+  return (desiredCenter - croppedWidth / 2) / (croppedWidth * 0.12);
+}
+
 /// PVE clockwise quarter turns (0…3).
 int pveRotateTurnsFromDegrees(int degrees) =>
     (((degrees % 360) + 360) % 360) ~/ 90;
