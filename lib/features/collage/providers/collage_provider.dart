@@ -11,6 +11,7 @@ import '../../projects/models/sticker_layer.dart';
 import '../../projects/models/text_layer.dart';
 import '../data/collage_draft_repository.dart';
 import '../../photo/ml/image_labeling_processor.dart';
+import '../../photo/utils/auto_enhance.dart';
 import '../ml/face_center_processor.dart';
 import '../models/collage_layout.dart';
 import '../models/collage_project.dart';
@@ -35,6 +36,9 @@ final collageLayoutSuggestBusyProvider = StateProvider<bool>((ref) => false);
 
 /// True while [CollageNotifier.suggestContentOrder] is labeling photos.
 final collageOrderSuggestBusyProvider = StateProvider<bool>((ref) => false);
+
+/// True while [CollageNotifier.harmonizeColors] is sampling photos.
+final collageHarmonizeBusyProvider = StateProvider<bool>((ref) => false);
 
 /// Same resumable-draft pattern as the photo editor — see
 /// photo_editor_provider.dart's matching pair.
@@ -242,6 +246,65 @@ class CollageNotifier extends Notifier<CollageProject?> {
       return true;
     } finally {
       ref.read(collageOrderSuggestBusyProvider.notifier).state = false;
+    }
+  }
+
+  /// Samples every placed photo (same pixel-statistics heuristic as the
+  /// Photo editor's Auto Enhance, run once per photo and averaged) and
+  /// applies ONE whole-grid brightness/contrast/saturation adjustment
+  /// tuned to the combined set — the single global filter can't correct
+  /// one outlier photo independently of the others, but it does pull the
+  /// collage's overall look toward a consistent, well-balanced default
+  /// instead of whatever each photo's own exposure happened to be.
+  /// Returns false if fewer than 2 photos are placed, or the result is a
+  /// no-op.
+  Future<bool> harmonizeColors() async {
+    final current = state;
+    if (current == null) return false;
+    final paths = current.imagePaths.whereType<String>().toList();
+    if (paths.length < 2) return false;
+    if (ref.read(collageHarmonizeBusyProvider)) return false;
+    ref.read(collageHarmonizeBusyProvider.notifier).state = true;
+    try {
+      var sumBrightness = 0.0;
+      var sumContrast = 0.0;
+      var sumSaturation = 0.0;
+      var samples = 0;
+      for (final path in paths) {
+        try {
+          final bytes = await File(path).readAsBytes();
+          final codec = await ui.instantiateImageCodec(bytes);
+          final frame = await codec.getNextFrame();
+          final adjustments = await computeAutoEnhance(frame.image);
+          frame.image.dispose();
+          sumBrightness += adjustments.brightness;
+          sumContrast += adjustments.contrast;
+          sumSaturation += adjustments.saturation;
+          samples++;
+        } catch (_) {
+          // One unreadable photo shouldn't abort the whole suggestion —
+          // it's just excluded from the average.
+        }
+      }
+      if (samples == 0) return false;
+      if (state?.layout.id != current.layout.id) return false;
+
+      final adjustments = AutoEnhanceAdjustments(
+        brightness: sumBrightness / samples,
+        contrast: sumContrast / samples,
+        saturation: sumSaturation / samples,
+      );
+      if (adjustments.isNoOp) return false;
+      state = state?.withFilter(
+        current.filter.copyWith(
+          brightness: adjustments.brightness,
+          contrast: adjustments.contrast,
+          saturation: adjustments.saturation,
+        ),
+      );
+      return true;
+    } finally {
+      ref.read(collageHarmonizeBusyProvider.notifier).state = false;
     }
   }
 

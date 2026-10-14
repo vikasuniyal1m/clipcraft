@@ -724,6 +724,28 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
     );
   }
 
+  /// Samples every placed photo's exposure/saturation and applies one
+  /// whole-grid filter adjustment tuned to the combined set.
+  Future<void> _harmonizeColors() async {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Analyzing colors…'),
+        duration: Duration(seconds: 2),
+      ),
+    );
+    final changed = await ref.read(collageProvider.notifier).harmonizeColors();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          changed
+              ? 'Harmonized colors across the collage.'
+              : 'Add at least 2 photos to harmonize, or the look already fits.',
+        ),
+      ),
+    );
+  }
+
   Future<void> _pickImageFor(int index) async {
     final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
     if (!mounted || picked == null) return;
@@ -3976,6 +3998,12 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
                   'Smart Order',
                   active: false,
                   onTap: () => unawaited(_suggestContentOrder()),
+                ),
+                button(
+                  Icons.palette_outlined,
+                  'Harmonize',
+                  active: false,
+                  onTap: () => unawaited(_harmonizeColors()),
                 ),
                 button(
                   Icons.tune,
