@@ -11,6 +11,9 @@ import '../ml/face_beauty_processor.dart';
 import '../ml/object_detection_processor.dart';
 import '../ml/pose_detection_processor.dart';
 import '../ml/selfie_cutout_processor.dart';
+import '../models/photo_creative_mode.dart';
+import '../utils/sky_replacer.dart';
+import '../utils/style_filter_processor.dart';
 import '../models/doodle_stroke.dart';
 import '../models/frame_shape.dart';
 import '../models/photo_project.dart';
@@ -48,6 +51,9 @@ final photoPoseBusyProvider = StateProvider<bool>((ref) => false);
 
 /// Set when ML Kit found no body pose in the photo.
 final photoPoseErrorProvider = StateProvider<String?>((ref) => null);
+
+/// True while a Creative bake (sky replacement / style filter) is running.
+final photoCreativeBusyProvider = StateProvider<bool>((ref) => false);
 
 /// Id of the draft currently being edited (null for a brand-new photo) —
 /// lets Save-as-Draft overwrite the same entry instead of duplicating it.
@@ -349,6 +355,7 @@ class PhotoEditorNotifier extends Notifier<PhotoProject?> {
       clearFaceBeauty: true,
       clearObjectMode: true,
       clearPoseMode: true,
+      clearCreative: true,
     );
     try {
       final outPath = await SelfieCutoutProcessor.process(
@@ -379,19 +386,25 @@ class PhotoEditorNotifier extends Notifier<PhotoProject?> {
     if (ref.read(photoFaceBeautyBusyProvider)) return;
     ref.read(photoFaceBeautyBusyProvider.notifier).state = true;
     ref.read(photoFaceBeautyErrorProvider.notifier).state = null;
+    final isFirstTurnOn = intensity == null && mode == FaceBeautyMode.smoothSkin &&
+        current.faceBeautyMode != FaceBeautyMode.smoothSkin;
+    final effectiveIntensity = isFirstTurnOn
+        ? await FaceBeautyProcessor.suggestIntensity(current.imagePath)
+        : (intensity ?? current.faceBeautyIntensity);
     state = current.copyWith(
       faceBeautyMode: mode,
-      faceBeautyIntensity: intensity,
+      faceBeautyIntensity: effectiveIntensity,
       faceBeautyImagePath: null,
       clearCutout: true,
       clearObjectMode: true,
       clearPoseMode: true,
+      clearCreative: true,
     );
     try {
       final outPath = await FaceBeautyProcessor.process(
         sourcePath: current.imagePath,
         mode: mode,
-        intensity: intensity ?? current.faceBeautyIntensity,
+        intensity: effectiveIntensity,
       );
       if (state?.imagePath != current.imagePath) return;
       state = state?.copyWith(
@@ -446,6 +459,7 @@ class PhotoEditorNotifier extends Notifier<PhotoProject?> {
       clearCutout: true,
       clearFaceBeauty: true,
       clearPoseMode: true,
+      clearCreative: true,
     );
     try {
       final outPath = await ObjectDetectionProcessor.process(
@@ -484,6 +498,7 @@ class PhotoEditorNotifier extends Notifier<PhotoProject?> {
       clearCutout: true,
       clearFaceBeauty: true,
       clearObjectMode: true,
+      clearCreative: true,
     );
     try {
       final outPath = await PoseDetectionProcessor.bakeSkeleton(
@@ -499,6 +514,56 @@ class PhotoEditorNotifier extends Notifier<PhotoProject?> {
           'No body pose detected in this photo.';
     } finally {
       ref.read(photoPoseBusyProvider.notifier).state = false;
+    }
+  }
+
+  /// Sky replacement (color-heuristic mask + gradient) or a style-transfer
+  /// look-alike filter (cartoon/sketch/oil painting via classic pixel
+  /// processing) — both share one bake slot since they're mutually
+  /// exclusive with each other and with Cutout/Face/Object/Pose.
+  Future<void> setCreativeMode(PhotoCreativeMode mode) async {
+    final current = state;
+    if (current == null) return;
+    if (mode == PhotoCreativeMode.none) {
+      state = current.copyWith(clearCreative: true);
+      return;
+    }
+    if (ref.read(photoCreativeBusyProvider)) return;
+    ref.read(photoCreativeBusyProvider.notifier).state = true;
+    state = current.copyWith(
+      creativeMode: mode,
+      creativeImagePath: null,
+      clearCutout: true,
+      clearFaceBeauty: true,
+      clearObjectMode: true,
+      clearPoseMode: true,
+    );
+    try {
+      String outPath;
+      switch (mode) {
+        case PhotoCreativeMode.skyBlue:
+          outPath = await replaceSky(sourcePath: current.imagePath, preset: SkyPreset.blueSky);
+        case PhotoCreativeMode.skySunset:
+          outPath = await replaceSky(sourcePath: current.imagePath, preset: SkyPreset.sunset);
+        case PhotoCreativeMode.skyDramatic:
+          outPath = await replaceSky(sourcePath: current.imagePath, preset: SkyPreset.dramatic);
+        case PhotoCreativeMode.styleCartoon:
+          outPath = await StyleFilterProcessor.bake(sourcePath: current.imagePath, mode: StyleFilterMode.cartoon);
+        case PhotoCreativeMode.styleSketch:
+          outPath = await StyleFilterProcessor.bake(sourcePath: current.imagePath, mode: StyleFilterMode.sketch);
+        case PhotoCreativeMode.styleOilPainting:
+          outPath = await StyleFilterProcessor.bake(sourcePath: current.imagePath, mode: StyleFilterMode.oilPainting);
+        case PhotoCreativeMode.none:
+          return;
+      }
+      if (state?.imagePath != current.imagePath) return;
+      state = state?.copyWith(creativeMode: mode, creativeImagePath: outPath);
+    } on NoSkyDetectedException {
+      if (state?.imagePath == current.imagePath) {
+        state = state?.copyWith(clearCreative: true);
+      }
+    } finally {
+      ref.read(photoCreativeBusyProvider.notifier).state = false;
     }
   }
 

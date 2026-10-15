@@ -148,6 +148,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   bool _reverseBusy = false;
   bool _freezeBusy = false;
   bool _reframeBusy = false;
+  bool _privacyBlurBusy = false;
   bool _immersivePreview = false;
   double _pinchBaseScale = 0;
   Timer? _mixDebounce;
@@ -367,6 +368,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       _aiStatus = switch (action) {
         EditorAiAction.autoCaption => 'Listening to your video…',
         EditorAiAction.sceneCut => 'Looking for scene changes…',
+        EditorAiAction.beatSync => 'Listening for beats…',
+        EditorAiAction.highlightReel => 'Ranking your clips…',
         EditorAiAction.aiCut => 'Looking for silent gaps…',
       };
     });
@@ -402,6 +405,27 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         return;
       }
 
+      if (action == EditorAiAction.highlightReel) {
+        final result = await actions.buildHighlightReel(
+          projectId: widget.projectId,
+        );
+        if (!mounted) return;
+        setState(() {
+          _aiError = result.errorMessage;
+          _aiStatus = result.errorMessage == null
+              ? 'Kept ${result.keptCount} highlight clips'
+              : null;
+        });
+        if (result.errorMessage == null) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Highlight Reel · ${result.keptCount} clips kept'),
+            ),
+          );
+        }
+        return;
+      }
+
       final clips = project.videoClips;
       if (clips.isEmpty) {
         if (!mounted) return;
@@ -428,6 +452,26 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         if (result.errorMessage == null) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text('Scene Cut · ${result.pieceCount} clips')),
+          );
+        }
+        return;
+      }
+
+      if (action == EditorAiAction.beatSync) {
+        final result = await actions.beatSyncSplit(
+          projectId: widget.projectId,
+          clipId: clips[index].id,
+        );
+        if (!mounted) return;
+        setState(() {
+          _aiError = result.errorMessage;
+          _aiStatus = result.errorMessage == null
+              ? 'Split into ${result.pieceCount} beats'
+              : null;
+        });
+        if (result.errorMessage == null) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Beat Sync · ${result.pieceCount} clips')),
           );
         }
         return;
@@ -1092,6 +1136,28 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             ),
           ),
         );
+      case EditorVideoClipAction.privacyBlur:
+        setState(() => _privacyBlurBusy = true);
+        final blurMessenger = ScaffoldMessenger.of(context);
+        blurMessenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              clip.privacyBlur ? 'Turning blur off…' : 'Applying privacy blur…',
+            ),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+        final blurOk = await actions.toggleVideoClipPrivacyBlur(
+          projectId: widget.projectId,
+          clipId: clip.id,
+        );
+        if (mounted) setState(() => _privacyBlurBusy = false);
+        if (!mounted) return;
+        if (!blurOk) {
+          blurMessenger.showSnackBar(
+            const SnackBar(content: Text('Could not apply privacy blur.')),
+          );
+        }
       case EditorVideoClipAction.split:
         final ok = await actions.splitVideoClip(
           projectId: widget.projectId,
@@ -1296,6 +1362,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         cutoutActive: selected?.chromaKey.isActive ?? false,
         freezeBusy: _freezeBusy,
         reframeBusy: _reframeBusy,
+        privacyBlur: selected?.privacyBlur ?? false,
+        privacyBlurBusy: _privacyBlurBusy,
         onAction: (action) => unawaited(
           _onVideoClipAction(action: action, project: project),
         ),

@@ -155,6 +155,16 @@ class ObjectDetectionProcessor {
     return _detector.processImage(InputImage.fromFilePath(sourcePath));
   }
 
+  /// Number of distinct objects detected in [sourcePath] — used to weigh
+  /// how much cell area a photo "deserves" in a collage layout suggestion.
+  static Future<int> detectObjectCount(String sourcePath) async {
+    try {
+      return (await _detect(sourcePath)).length;
+    } catch (_) {
+      return 0;
+    }
+  }
+
   /// Blurs each detected object's bounding box (expanded slightly so the
   /// blur fully covers the subject, not just its tightest box) — useful
   /// for blurring out faces/plates/screens for privacy, or any gesture the

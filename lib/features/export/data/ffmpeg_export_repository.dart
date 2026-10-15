@@ -251,7 +251,12 @@ class FfmpegExportRepository implements IExportRepository {
     required List<String> overlayStack,
     void Function(double localProgress)? onProgress,
   }) async {
-    final input = clip.sourcePath;
+    // Privacy Blur bakes a blurred region into its own cached file ahead of
+    // time (see VideoPrivacyBlurProcessor) rather than a live export-time
+    // filter, so export just reads from that file instead of the original.
+    final input = (clip.privacyBlur && clip.privacyBlurCachePath != null)
+        ? clip.privacyBlurCachePath!
+        : clip.sourcePath;
     if (!File(input).existsSync()) {
       return const Failure(
         message: 'A source video file is missing.',

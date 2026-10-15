@@ -21,9 +21,32 @@ class FaceBeautyProcessor {
     options: FaceDetectorOptions(
       enableContours: true,
       enableLandmarks: true,
+      enableClassification: true,
       performanceMode: FaceDetectorMode.accurate,
     ),
   );
+
+  /// Expression-aware default smoothing intensity: less smoothing on a big
+  /// smile (teeth/skin-texture detail reads as fake if over-blurred), more
+  /// on a neutral/serious expression. ML Kit has no on-device age
+  /// classifier, so this covers "expression-aware", not "age-aware".
+  /// Falls back to 0.6 if no face/smile data is available.
+  static Future<double> suggestIntensity(String sourcePath) async {
+    try {
+      final faces = await _detector.processImage(
+        InputImage.fromFilePath(sourcePath),
+      );
+      final probs = [
+        for (final f in faces)
+          if (f.smilingProbability != null) f.smilingProbability!,
+      ];
+      if (probs.isEmpty) return 0.6;
+      final avgSmile = probs.reduce((a, b) => a + b) / probs.length;
+      return (0.75 - 0.3 * avgSmile).clamp(0.3, 0.8);
+    } catch (_) {
+      return 0.6;
+    }
+  }
 
   /// Runs face detection on [sourcePath] and bakes [mode] into a new PNG
   /// saved under the app's temp directory. Returns its file path. Throws

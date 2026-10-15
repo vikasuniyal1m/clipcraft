@@ -17,6 +17,7 @@ CollageLayout? suggestBestLayout({
   required List<CollageLayout> candidates,
   required List<double?> photoAspects,
   required double canvasRatio,
+  List<int?>? subjectCounts,
 }) {
   if (candidates.isEmpty) return null;
 
@@ -36,6 +37,16 @@ CollageLayout? suggestBestLayout({
       // larger, and 0 only for an exact match.
       score += (math.log(cellAspect / photoAspect)).abs();
       scored = true;
+
+      // Photos with more detected subjects deserve more cell area —
+      // penalize a crowded photo landing in a small cell.
+      final count = subjectCounts != null && i < subjectCounts.length
+          ? subjectCounts[i]
+          : null;
+      if (count != null && count > 1) {
+        final cellArea = cell.width * cell.height;
+        score += (count - 1) * (1 - cellArea).clamp(0, 1) * 0.5;
+      }
     }
     if (!scored) continue;
     if (score < bestScore) {

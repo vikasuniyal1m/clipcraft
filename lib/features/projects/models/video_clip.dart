@@ -22,6 +22,8 @@ class VideoClip {
     this.speedCurveMid = 0.45,
     this.reversed = false,
     this.reversedCachePath,
+    this.privacyBlur = false,
+    this.privacyBlurCachePath,
     this.rotation = 0,
     this.flipHorizontal = false,
     this.thumbnailPath,
@@ -58,6 +60,8 @@ class VideoClip {
           ((json['speedCurveMid'] as num?)?.toDouble() ?? 0.45).clamp(0.25, 1.6),
       reversed: json['reversed'] as bool? ?? false,
       reversedCachePath: json['reversedCachePath'] as String?,
+      privacyBlur: json['privacyBlur'] as bool? ?? false,
+      privacyBlurCachePath: json['privacyBlurCachePath'] as String?,
       rotation: json['rotation'] as int? ?? 0,
       flipHorizontal: json['flipHorizontal'] as bool? ?? false,
       thumbnailPath: json['thumbnailPath'] as String?,
@@ -109,6 +113,15 @@ class VideoClip {
 
   /// Local MP4 of the trimmed segment already reversed (preview only).
   final String? reversedCachePath;
+
+  /// When true, export reads from [privacyBlurCachePath] instead of
+  /// [sourcePath] — a static face-detected (or center-fallback) blurred
+  /// region baked in once via ffmpeg, not live per-frame tracking.
+  final bool privacyBlur;
+
+  /// Baked blurred-region video file; null until [privacyBlur] has been
+  /// turned on and successfully baked at least once.
+  final String? privacyBlurCachePath;
 
   /// Clockwise rotation in degrees (0, 90, 180, 270).
   final int rotation;
@@ -239,6 +252,8 @@ class VideoClip {
       'speedCurveMid': speedCurveMid,
       'reversed': reversed,
       if (reversedCachePath != null) 'reversedCachePath': reversedCachePath,
+      'privacyBlur': privacyBlur,
+      if (privacyBlurCachePath != null) 'privacyBlurCachePath': privacyBlurCachePath,
       'rotation': rotation,
       'flipHorizontal': flipHorizontal,
       'cropZoom': cropZoom,
@@ -268,6 +283,9 @@ class VideoClip {
     bool? reversed,
     String? reversedCachePath,
     bool clearReversedCachePath = false,
+    bool? privacyBlur,
+    String? privacyBlurCachePath,
+    bool clearPrivacyBlurCachePath = false,
     int? rotation,
     bool? flipHorizontal,
     String? thumbnailPath,
@@ -302,6 +320,10 @@ class VideoClip {
       reversedCachePath: clearReversedCachePath
           ? null
           : (reversedCachePath ?? this.reversedCachePath),
+      privacyBlur: privacyBlur ?? this.privacyBlur,
+      privacyBlurCachePath: clearPrivacyBlurCachePath
+          ? null
+          : (privacyBlurCachePath ?? this.privacyBlurCachePath),
       rotation: rotation ?? this.rotation,
       flipHorizontal: flipHorizontal ?? this.flipHorizontal,
       thumbnailPath: thumbnailPath ?? this.thumbnailPath,

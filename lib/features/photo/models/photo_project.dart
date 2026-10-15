@@ -10,6 +10,7 @@ import '../ml/object_detection_processor.dart' show ObjectDetectionMode;
 import '../ml/pose_detection_processor.dart' show PoseOverlayMode;
 import '../ml/selfie_cutout_processor.dart' show SelfieCutoutMode;
 import 'doodle_stroke.dart';
+import 'photo_creative_mode.dart';
 import 'frame_shape.dart';
 
 /// A manually-dragged crop rectangle, as fractions (0..1) of the FULL
@@ -114,6 +115,8 @@ class PhotoProject {
     this.objectImagePath,
     this.poseMode = PoseOverlayMode.none,
     this.poseImagePath,
+    this.creativeMode = PhotoCreativeMode.none,
+    this.creativeImagePath,
   });
 
   /// Local file path of the source image.
@@ -160,14 +163,24 @@ class PhotoProject {
   /// while a newly-picked mode is still processing.
   final String? poseImagePath;
 
+  /// Sky-replacement/style-filter bake; `none` = no effect. Mutually
+  /// exclusive with the other four ML/heuristic bakes for the same reason
+  /// as [objectMode].
+  final PhotoCreativeMode creativeMode;
+
+  /// Baked-in result for [creativeMode] — null while it's `none`, or
+  /// briefly while a newly-picked mode is still processing.
+  final String? creativeImagePath;
+
   /// What every renderer (preview/export/thumbnails) should actually
-  /// decode — whichever ML bake (face beauty, cutout, object detection, or
-  /// pose) is ready, otherwise the plain source.
+  /// decode — whichever bake (face beauty, cutout, object detection, pose,
+  /// or creative) is ready, otherwise the plain source.
   String get renderImagePath =>
       faceBeautyImagePath ??
       cutoutImagePath ??
       objectImagePath ??
       poseImagePath ??
+      creativeImagePath ??
       imagePath;
 
   /// Color filter / adjustments applied to the whole image.
@@ -301,6 +314,9 @@ class PhotoProject {
     PoseOverlayMode? poseMode,
     String? poseImagePath,
     bool clearPoseMode = false,
+    PhotoCreativeMode? creativeMode,
+    String? creativeImagePath,
+    bool clearCreative = false,
   }) {
     return PhotoProject(
       imagePath: imagePath ?? this.imagePath,
@@ -363,6 +379,12 @@ class PhotoProject {
       poseImagePath: clearPoseMode
           ? null
           : (poseImagePath ?? this.poseImagePath),
+      creativeMode: clearCreative
+          ? PhotoCreativeMode.none
+          : (creativeMode ?? this.creativeMode),
+      creativeImagePath: clearCreative
+          ? null
+          : (creativeImagePath ?? this.creativeImagePath),
     );
   }
 
@@ -441,6 +463,11 @@ class PhotoProject {
         orElse: () => PoseOverlayMode.none,
       ),
       poseImagePath: json['poseImagePath'] as String?,
+      creativeMode: PhotoCreativeMode.values.firstWhere(
+        (v) => v.name == json['creativeMode'],
+        orElse: () => PhotoCreativeMode.none,
+      ),
+      creativeImagePath: json['creativeImagePath'] as String?,
     );
   }
 
@@ -476,5 +503,7 @@ class PhotoProject {
     if (objectImagePath != null) 'objectImagePath': objectImagePath,
     'poseMode': poseMode.name,
     if (poseImagePath != null) 'poseImagePath': poseImagePath,
+    'creativeMode': creativeMode.name,
+    if (creativeImagePath != null) 'creativeImagePath': creativeImagePath,
   };
 }

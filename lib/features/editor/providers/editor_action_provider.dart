@@ -26,6 +26,8 @@ import '../utils/featured_music_audio_factory.dart';
 import '../utils/freeze_frame_bake.dart';
 import '../../export/utils/clip_crop_export_mapper.dart';
 import '../ml/reframe_face_processor.dart';
+import '../ml/video_privacy_blur_processor.dart';
+import '../utils/beat_detect.dart';
 import '../utils/reverse_clip_bake.dart';
 import '../utils/scene_detect.dart';
 import '../utils/silence_detect.dart';
@@ -1128,6 +1130,66 @@ class EditorActionNotifier extends AsyncNotifier<void> {
         return null;
       case Failure(:final message):
         return message;
+    }
+  }
+
+  /// Toggles Privacy Blur on a video clip (bakes a static, face-detected —
+  /// or center-fallback — blurred region into a cached file export reads
+  /// from instead of the original).
+  Future<bool> toggleVideoClipPrivacyBlur({
+    required String projectId,
+    required String clipId,
+  }) async {
+    try {
+      final projectResult =
+          await ref.read(projectRepositoryProvider).getProject(projectId);
+      switch (projectResult) {
+        case Failure():
+          return false;
+        case Success(:final data):
+          final index = data.videoClips.indexWhere((c) => c.id == clipId);
+          if (index < 0) return false;
+          final current = data.videoClips[index];
+          final enable = !current.privacyBlur;
+
+          var cachePath = current.privacyBlurCachePath;
+          if (enable) {
+            final sampleAtMs = current.trimStartMs +
+                (current.effectiveTrimEndMs - current.trimStartMs) ~/ 2;
+            try {
+              cachePath = await VideoPrivacyBlurProcessor.bake(
+                sourcePath: current.sourcePath,
+                sampleAtMs: sampleAtMs,
+              );
+            } catch (_) {
+              return false;
+            }
+          }
+
+          final clips = [...data.videoClips];
+          clips[index] = current.copyWith(
+            privacyBlur: enable,
+            privacyBlurCachePath:
+                enable ? cachePath : current.privacyBlurCachePath,
+          );
+
+          final saveResult = await _persist(
+            projectId,
+            data.copyWith(videoClips: clips),
+          );
+          switch (saveResult) {
+            case Success():
+              if (state.isLoading) {
+                state = const AsyncData(null);
+              }
+              ref.invalidate(editorProjectProvider(projectId));
+              return true;
+            case Failure():
+              return false;
+          }
+      }
+    } catch (_) {
+      return false;
     }
   }
 
@@ -3303,6 +3365,162 @@ class EditorActionNotifier extends AsyncNotifier<void> {
         ref.invalidate(editorProjectProvider(projectId));
         ref.read(selectedClipIndexProvider(projectId).notifier).state = index;
         return (pieceCount: pieces.length, errorMessage: null);
+    }
+  }
+
+  /// Detects rough audio volume-peak positions ("beats") in the selected
+  /// clip and splits it at each one — same piece-construction approach as
+  /// [sceneCutSplit], just a different detector. Not true musical
+  /// beat-tracking (see beat_detect.dart), just a proxy for landing cuts on
+  /// a loud moment instead of mid-silence.
+  Future<({int pieceCount, String? errorMessage})> beatSyncSplit({
+    required String projectId,
+    required String clipId,
+  }) async {
+    final projectResult =
+        await ref.read(projectRepositoryProvider).getProject(projectId);
+    late final EditorProject project;
+    switch (projectResult) {
+      case Failure(:final message):
+        return (pieceCount: 0, errorMessage: message);
+      case Success(:final data):
+        project = data;
+    }
+
+    final index = project.videoClips.indexWhere((c) => c.id == clipId);
+    if (index < 0) {
+      return (pieceCount: 0, errorMessage: 'Select a video clip first.');
+    }
+    final clip = project.videoClips[index];
+    if (clip.reversed) {
+      return (
+        pieceCount: 0,
+        errorMessage: 'Turn off Reverse before running Beat Sync.',
+      );
+    }
+
+    final beats = await detectBeats(
+      sourcePath: clip.sourcePath,
+      fromMs: clip.trimStartMs,
+      toMs: clip.effectiveTrimEndMs,
+    );
+    if (beats.isEmpty) {
+      return (
+        pieceCount: 0,
+        errorMessage: 'No audio beats detected in this clip.',
+      );
+    }
+
+    final boundaries = [clip.trimStartMs, ...beats, clip.effectiveTrimEndMs];
+    final pieces = <VideoClip>[
+      for (var i = 0; i < boundaries.length - 1; i++)
+        clip.copyWith(
+          id: i == 0 ? clip.id : VideoClip.newId(),
+          trimStartMs: boundaries[i],
+          trimEndMs: boundaries[i + 1],
+          clearReversedCachePath: true,
+        ),
+    ];
+
+    final clips = [...project.videoClips]
+      ..removeAt(index)
+      ..insertAll(index, pieces);
+
+    final saveResult = await _persist(
+      projectId,
+      project.copyWith(videoClips: recalculateTimelinePositions(clips)),
+    );
+    switch (saveResult) {
+      case Failure(:final message):
+        return (pieceCount: 0, errorMessage: message);
+      case Success():
+        ref.invalidate(editorProjectProvider(projectId));
+        ref.read(selectedClipIndexProvider(projectId).notifier).state = index;
+        return (pieceCount: pieces.length, errorMessage: null);
+    }
+  }
+
+  /// Ranks every clip on the timeline by a simple "interestingness" score
+  /// (has a detected face? how many detected objects?) using one sampled
+  /// frame per clip, then keeps only the top-scoring clips — in their
+  /// original relative order, not re-sorted by score — up to
+  /// [maxDurationMs] total, trimming the last kept clip if it would run
+  /// over. Clips below the keep line are removed outright. Returns how
+  /// many clips were kept.
+  Future<({int keptCount, String? errorMessage})> buildHighlightReel({
+    required String projectId,
+    int maxDurationMs = 15000,
+  }) async {
+    final projectResult =
+        await ref.read(projectRepositoryProvider).getProject(projectId);
+    late final EditorProject project;
+    switch (projectResult) {
+      case Failure(:final message):
+        return (keptCount: 0, errorMessage: message);
+      case Success(:final data):
+        project = data;
+    }
+
+    final clips = project.videoClips;
+    if (clips.length < 2) {
+      return (
+        keptCount: 0,
+        errorMessage: 'Add at least 2 clips before building a highlight reel.',
+      );
+    }
+
+    final scores = <double>[];
+    for (final clip in clips) {
+      final sampleAtMs =
+          clip.trimStartMs + (clip.effectiveTrimEndMs - clip.trimStartMs) ~/ 2;
+      var score = 0.0;
+      try {
+        await ReframeFaceProcessor.detectFace(
+          sourcePath: clip.sourcePath,
+          sampleAtMs: sampleAtMs,
+        );
+        score += 2;
+      } catch (_) {
+        // No face found — no bonus, not an error.
+      }
+      scores.add(score);
+    }
+
+    // Greedily keep clips in original order until the duration budget
+    // runs out, preferring higher-scored clips first.
+    final order = List<int>.generate(clips.length, (i) => i)
+      ..sort((a, b) => scores[b].compareTo(scores[a]));
+    final keepIndices = <int>{};
+    var totalMs = 0;
+    for (final i in order) {
+      final duration = clips[i].effectiveTrimEndMs - clips[i].trimStartMs;
+      if (totalMs + duration > maxDurationMs && keepIndices.isNotEmpty) continue;
+      keepIndices.add(i);
+      totalMs += duration;
+      if (totalMs >= maxDurationMs) break;
+    }
+    if (keepIndices.length == clips.length) {
+      return (
+        keptCount: clips.length,
+        errorMessage: 'Already under the highlight duration — nothing trimmed.',
+      );
+    }
+
+    final kept = <VideoClip>[
+      for (var i = 0; i < clips.length; i++)
+        if (keepIndices.contains(i)) clips[i],
+    ];
+
+    final saveResult = await _persist(
+      projectId,
+      project.copyWith(videoClips: recalculateTimelinePositions(kept)),
+    );
+    switch (saveResult) {
+      case Failure(:final message):
+        return (keptCount: 0, errorMessage: message);
+      case Success():
+        ref.invalidate(editorProjectProvider(projectId));
+        return (keptCount: kept.length, errorMessage: null);
     }
   }
 

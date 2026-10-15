@@ -34,9 +34,11 @@ import '../ml/face_beauty_processor.dart';
 import '../ml/image_labeling_processor.dart';
 import '../ml/object_detection_processor.dart';
 import '../ml/pose_detection_processor.dart';
+import '../models/photo_creative_mode.dart';
 import '../ml/selfie_cutout_processor.dart';
 import '../ml/text_scan_processor.dart';
 import '../utils/auto_enhance.dart';
+import '../utils/background_color_suggester.dart';
 import '../utils/blur_detector.dart';
 import '../models/frame_shape.dart';
 import '../models/photo_project.dart';
@@ -62,6 +64,7 @@ enum _PhotoTool {
   object,
   lottie,
   pose,
+  creative,
 }
 
 const _kCropRatios = <(String, double?)>[
@@ -1520,6 +1523,8 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
         return SizedBox(height: panelHeight, child: _buildObjectPanel(project));
       case _PhotoTool.pose:
         return SizedBox(height: panelHeight, child: _buildPosePanel(project));
+      case _PhotoTool.creative:
+        return SizedBox(height: panelHeight, child: _buildCreativePanel(project));
       case _PhotoTool.lottie:
         return SizedBox(height: panelHeight, child: _buildLottiePanel());
       case _PhotoTool.text:
@@ -1584,9 +1589,30 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
                 ],
               ),
             ),
+          if (!busy &&
+              project.cutoutMode == SelfieCutoutMode.removeBackground &&
+              project.cutoutImagePath != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: TextButton.icon(
+                onPressed: () => unawaited(_suggestCutoutBackground(project)),
+                icon: const Icon(Icons.palette_outlined, size: 16),
+                label: const Text('Suggest Background'),
+              ),
+            ),
         ],
       ),
     );
+  }
+
+  /// Samples the cutout subject's dominant color and sets a complementary
+  /// canvas background color (pure pixel stats, no ML model).
+  Future<void> _suggestCutoutBackground(PhotoProject project) async {
+    final path = project.cutoutImagePath;
+    if (path == null) return;
+    final color = await suggestComplementaryBackground(path);
+    if (color == null || !mounted) return;
+    ref.read(photoEditorProvider.notifier).setCanvasBackgroundColor(color);
   }
 
   static const _kFaceBeautyOptions = <(FaceBeautyMode, String, IconData)>[
@@ -1876,6 +1902,70 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
               child: Text(
                 error,
                 style: const TextStyle(color: Colors.orangeAccent, fontSize: 12),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  static const _kCreativeOptions = <(PhotoCreativeMode, String, IconData)>[
+    (PhotoCreativeMode.none, 'Original', Icons.image_outlined),
+    (PhotoCreativeMode.skyBlue, 'Blue Sky', Icons.wb_sunny_outlined),
+    (PhotoCreativeMode.skySunset, 'Sunset', Icons.wb_twilight),
+    (PhotoCreativeMode.skyDramatic, 'Dramatic Sky', Icons.cloud_outlined),
+    (PhotoCreativeMode.styleCartoon, 'Cartoon', Icons.brush),
+    (PhotoCreativeMode.styleSketch, 'Sketch', Icons.edit_outlined),
+    (PhotoCreativeMode.styleOilPainting, 'Oil Painting', Icons.palette),
+  ];
+
+  /// Sky replacement (color-heuristic mask) and style-transfer look-alike
+  /// filters (cartoon/sketch/oil painting via pixel processing), baked to
+  /// [PhotoProject.creativeImagePath].
+  Widget _buildCreativePanel(PhotoProject project) {
+    final busy = ref.watch(photoCreativeBusyProvider);
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _buildPanelHeader('Creative'),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (final option in _kCreativeOptions)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 10),
+                    child: _CutoutOptionChip(
+                      label: option.$2,
+                      icon: option.$3,
+                      selected: project.creativeMode == option.$1,
+                      busy: busy,
+                      onTap: () => ref
+                          .read(photoEditorProvider.notifier)
+                          .setCreativeMode(option.$1),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          if (busy)
+            const Padding(
+              padding: EdgeInsets.only(top: 12),
+              child: Row(
+                children: [
+                  SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                  SizedBox(width: 10),
+                  Text(
+                    'Applying…',
+                    style: TextStyle(color: Colors.white54, fontSize: 12),
+                  ),
+                ],
               ),
             ),
         ],
@@ -2756,6 +2846,12 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
               label: 'Pose',
               active: _tool == _PhotoTool.pose,
               onTap: () => _setTool(_PhotoTool.pose),
+            ),
+            _ToolBarButton(
+              icon: Icons.auto_fix_normal,
+              label: 'Creative',
+              active: _tool == _PhotoTool.creative,
+              onTap: () => _setTool(_PhotoTool.creative),
             ),
             _ToolBarButton(
               icon: Icons.brush_outlined,

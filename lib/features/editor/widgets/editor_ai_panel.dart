@@ -17,6 +17,13 @@ enum EditorAiAction {
 
   /// Detect scene changes in the selected clip and split at each one.
   sceneCut,
+
+  /// Detect audio volume-peak positions and split the clip at each one.
+  beatSync,
+
+  /// Keep only the most "interesting" clips on the timeline, up to a
+  /// target duration.
+  highlightReel,
 }
 
 /// Language choices for Auto Caption. `null` means auto-detect.
@@ -166,6 +173,32 @@ class EditorAiPanel extends StatelessWidget {
                         enabled: !busy && canAiCut,
                         selected: busyAction == EditorAiAction.sceneCut,
                         onTap: () => onAction(EditorAiAction.sceneCut),
+                      ),
+                    ),
+                    SizedBox(
+                      width: 110,
+                      child: EditorToolActionTile(
+                        label: 'Beat Sync',
+                        icon: Icons.graphic_eq_rounded,
+                        color: const Color(0xFFEC4899),
+                        iconSize: 42,
+                        showAddBadge: false,
+                        enabled: !busy && canAiCut,
+                        selected: busyAction == EditorAiAction.beatSync,
+                        onTap: () => onAction(EditorAiAction.beatSync),
+                      ),
+                    ),
+                    SizedBox(
+                      width: 110,
+                      child: EditorToolActionTile(
+                        label: 'Highlights',
+                        icon: Icons.star_outline_rounded,
+                        color: const Color(0xFFFBBF24),
+                        iconSize: 42,
+                        showAddBadge: false,
+                        enabled: !busy && canAiCut,
+                        selected: busyAction == EditorAiAction.highlightReel,
+                        onTap: () => onAction(EditorAiAction.highlightReel),
                       ),
                     ),
                   ],

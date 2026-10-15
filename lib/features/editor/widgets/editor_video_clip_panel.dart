@@ -12,6 +12,7 @@ enum EditorVideoClipAction {
   rotate,
   cutout,
   reframe,
+  privacyBlur,
   split,
   freeze,
   duplicate,
@@ -32,6 +33,8 @@ class EditorVideoClipPanel extends StatelessWidget {
     this.cutoutActive = false,
     this.freezeBusy = false,
     this.reframeBusy = false,
+    this.privacyBlur = false,
+    this.privacyBlurBusy = false,
   });
 
   final VoidCallback onConfirm;
@@ -60,6 +63,12 @@ class EditorVideoClipPanel extends StatelessWidget {
 
   /// True while Auto Reframe is detecting a face.
   final bool reframeBusy;
+
+  /// Whether Privacy Blur is currently enabled on the selected clip.
+  final bool privacyBlur;
+
+  /// True while a privacy-blur bake is running.
+  final bool privacyBlurBusy;
 
   @override
   Widget build(BuildContext context) {
@@ -103,6 +112,14 @@ class EditorVideoClipPanel extends StatelessWidget {
         color: const Color(0xFFF59E0B),
         enabled: !reframeBusy,
         selected: false,
+      ),
+      (
+        id: EditorVideoClipAction.privacyBlur,
+        label: privacyBlurBusy ? '…' : (privacyBlur ? 'Blur On' : 'Privacy Blur'),
+        icon: Icons.blur_circular,
+        color: const Color(0xFF64748B),
+        enabled: !privacyBlurBusy,
+        selected: privacyBlur,
       ),
       (
         id: EditorVideoClipAction.split,

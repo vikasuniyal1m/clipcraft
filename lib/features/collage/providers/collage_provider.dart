@@ -11,6 +11,7 @@ import '../../projects/models/sticker_layer.dart';
 import '../../projects/models/text_layer.dart';
 import '../data/collage_draft_repository.dart';
 import '../../photo/ml/image_labeling_processor.dart';
+import '../../photo/ml/object_detection_processor.dart';
 import '../../photo/utils/auto_enhance.dart';
 import '../ml/cell_caption_suggester.dart';
 import '../ml/face_center_processor.dart';
@@ -202,6 +203,15 @@ class CollageNotifier extends Notifier<CollageProject?> {
         }
       }
       if (state?.layout.id != current.layout.id) return false;
+
+      final subjectCounts = <int?>[];
+      for (final path in current.imagePaths) {
+        subjectCounts.add(
+          path == null ? null : await ObjectDetectionProcessor.detectObjectCount(path),
+        );
+      }
+      if (state?.layout.id != current.layout.id) return false;
+
       final candidates = kCollageLayouts
           .where((l) => l.cellCount == current.layout.cellCount)
           .toList(growable: false);
@@ -209,6 +219,7 @@ class CollageNotifier extends Notifier<CollageProject?> {
         candidates: candidates,
         photoAspects: aspects,
         canvasRatio: current.canvasRatio,
+        subjectCounts: subjectCounts,
       );
       if (best == null || best.id == current.layout.id) return false;
       state = state?.withLayout(best);
