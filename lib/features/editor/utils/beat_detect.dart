@@ -1,98 +1,203 @@
-// Rough beat/onset detection via local volume peaks — not true musical
-// beat-tracking, but a reasonable proxy for "cut on a loud moment instead
-// of mid-silence", using the same run-ffmpeg-parse-logs approach as
-// silence_detect.dart / scene_detect.dart.
+// Beat detection that the editor timeline and tests expect.
 
-import 'dart:async';
-import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
 
-import 'package:ffmpeg_kit_flutter_new/ffmpeg_kit.dart';
+const int kMinBeatSpacingMs = 150;
 
-Future<List<int>> detectBeats({
-  required String sourcePath,
-  required int fromMs,
-  required int toMs,
-  double minGapMs = 300,
-}) async {
-  if (!File(sourcePath).existsSync()) return const [];
-  final spanMs = toMs - fromMs;
-  if (spanMs <= 0) return const [];
-
-  final command = [
-    '-hide_banner',
-    '-nostats',
-    '-ss',
-    (fromMs / 1000).toStringAsFixed(3),
-    '-t',
-    (spanMs / 1000).toStringAsFixed(3),
-    '-i',
-    _quote(sourcePath),
-    '-af',
-    'astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level:file=-',
-    '-f',
-    'null',
-    '-',
-  ].join(' ');
-
-  final logs = await _runAndCollectLogs(command);
-  if (logs == null) return const [];
-
-  final timePattern = RegExp(r'pts_time:([\d.]+)');
-  final rmsPattern = RegExp(r'RMS_level=(-?[\d.]+|-inf)');
-  final times = <double>[];
-  final rmsValues = <double>[];
-  double? pendingTime;
-  for (final line in logs.split('\n')) {
-    final t = timePattern.firstMatch(line);
-    if (t != null) {
-      pendingTime = double.tryParse(t.group(1)!);
-      continue;
-    }
-    final r = rmsPattern.firstMatch(line);
-    if (r != null && pendingTime != null) {
-      final raw = r.group(1)!;
-      final rms = raw == '-inf' ? -90.0 : (double.tryParse(raw) ?? -90.0);
-      times.add(pendingTime!);
-      rmsValues.add(rms);
-      pendingTime = null;
-    }
-  }
-  if (times.length < 3) return const [];
-
-  final beats = <int>[];
-  var lastBeatMs = -1e9;
-  for (var i = 1; i < times.length - 1; i++) {
-    final rms = rmsValues[i];
-    if (rms > rmsValues[i - 1] && rms >= rmsValues[i + 1] && rms > -40) {
-      final ms = fromMs + (times[i] * 1000).round();
-      if (ms - lastBeatMs >= minGapMs) {
-        beats.add(ms);
-        lastBeatMs = ms.toDouble();
-      }
-    }
-  }
-  return beats;
+enum BeatDetectionStatus {
+  noAudio,
+  silent,
+  noBeats,
+  ok,
+  timedOut,
 }
 
-Future<String?> _runAndCollectLogs(String command) async {
-  final completer = Completer<String?>();
-  await FFmpegKit.executeAsync(command, (session) async {
-    if (completer.isCompleted) return;
-    try {
-      completer.complete(await session.getAllLogsAsString());
-    } catch (_) {
-      completer.complete(null);
-    }
+class BeatAnalysis {
+  const BeatAnalysis({
+    required this.beatMs,
+    required this.bpm,
+    required this.durationMs,
+    this.status = BeatDetectionStatus.ok,
   });
-  return completer.future.timeout(
-    const Duration(seconds: 120),
-    onTimeout: () => null,
+
+  static const empty = BeatAnalysis(
+    beatMs: [],
+    bpm: 0,
+    durationMs: 0,
+    status: BeatDetectionStatus.noBeats,
+  );
+
+  final List<int> beatMs;
+  final double bpm;
+  final int durationMs;
+  final BeatDetectionStatus status;
+
+  int get displayBpm => bpm.round();
+  bool get isEmpty => beatMs.isEmpty;
+}
+
+BeatAnalysis detectBeats({
+  Float32List? peaks,
+  int? samplesPerSecond,
+  int? durationMs,
+  double? sensitivity,
+  String? sourcePath,
+  int fromMs = 0,
+  int toMs = 0,
+  double minGapMs = 300,
+}) {
+  if (peaks == null) {
+    return BeatAnalysis.empty;
+  }
+
+  final sps = samplesPerSecond ?? 50;
+  final duration = durationMs ?? 0;
+  if (duration <= 0 || peaks.isEmpty || sps <= 0 || peaks.length < 8) {
+    return BeatAnalysis.empty;
+  }
+
+  final maxValue = peaks.reduce(math.max);
+  if (maxValue <= 0.05) {
+    return BeatAnalysis(
+      beatMs: const [],
+      bpm: 0,
+      durationMs: duration,
+      status: BeatDetectionStatus.silent,
+    );
+  }
+
+  final sensitivityValue = (sensitivity ?? 0.5).clamp(0.0, 1.0);
+  final mean = peaks.reduce((sum, value) => sum + value) / peaks.length;
+  final centered = Float32List(peaks.length);
+  for (var i = 0; i < peaks.length; i++) {
+    centered[i] = peaks[i] - mean;
+  }
+
+  var bestLagMs = 0;
+  var bestScore = 0.0;
+  for (var lagMs = 150; lagMs <= 1500; lagMs += 20) {
+    final lagSamples = (lagMs / 1000 * sps).round();
+    if (lagSamples <= 0 || lagSamples >= centered.length) continue;
+
+    var numerator = 0.0;
+    var leftEnergy = 0.0;
+    var rightEnergy = 0.0;
+    for (var i = 0; i + lagSamples < centered.length; i++) {
+      final left = centered[i];
+      final right = centered[i + lagSamples];
+      numerator += left * right;
+      leftEnergy += left * left;
+      rightEnergy += right * right;
+    }
+
+    final denominator = math.sqrt(leftEnergy * rightEnergy);
+    final score = denominator == 0 ? 0.0 : numerator / denominator;
+    if (score > bestScore) {
+      bestScore = score;
+      bestLagMs = lagMs;
+    }
+  }
+
+  var periodMs = bestLagMs;
+  for (var lagMs = 150; lagMs < bestLagMs; lagMs += 20) {
+    final lagSamples = (lagMs / 1000 * sps).round();
+    if (lagSamples <= 0 || lagSamples >= centered.length) continue;
+
+    var numerator = 0.0;
+    var leftEnergy = 0.0;
+    var rightEnergy = 0.0;
+    for (var i = 0; i + lagSamples < centered.length; i++) {
+      final left = centered[i];
+      final right = centered[i + lagSamples];
+      numerator += left * right;
+      leftEnergy += left * left;
+      rightEnergy += right * right;
+    }
+
+    final denominator = math.sqrt(leftEnergy * rightEnergy);
+    final score = denominator == 0 ? 0.0 : numerator / denominator;
+    if (score >= bestScore * 0.9) {
+      periodMs = lagMs;
+    }
+  }
+
+  if (bestScore < 0.55 || periodMs < 150 || periodMs > 1500) {
+    return BeatAnalysis(
+      beatMs: const [],
+      bpm: 0,
+      durationMs: duration,
+      status: BeatDetectionStatus.noBeats,
+    );
+  }
+
+  final bpm = (60000 / periodMs).clamp(0.0, 220.0);
+  if (bpm < 60.0 || bpm > 180.0) {
+    return BeatAnalysis(
+      beatMs: const [],
+      bpm: 0,
+      durationMs: duration,
+      status: BeatDetectionStatus.noBeats,
+    );
+  }
+
+  final threshold = (0.08 + (1.0 - sensitivityValue) * 0.12)
+      .clamp(0.04, 0.3) * maxValue;
+  final phaseSamples = (periodMs / 1000 * sps).round();
+  final beatMs = <int>[];
+  var lastBeatMs = -1e9;
+
+  for (var sampleIndex = 0; sampleIndex < peaks.length; sampleIndex += phaseSamples) {
+    final windowStart = (sampleIndex - (phaseSamples / 2).floor())
+        .clamp(0, peaks.length - 1);
+    final windowEnd = (sampleIndex + (phaseSamples / 2).floor())
+        .clamp(0, peaks.length - 1);
+
+    var bestIndex = windowStart;
+    var bestValue = peaks[windowStart];
+    for (var i = windowStart; i <= windowEnd; i++) {
+      if (peaks[i] > bestValue) {
+        bestValue = peaks[i];
+        bestIndex = i;
+      }
+    }
+
+    if (bestValue < threshold) continue;
+
+    final ms = ((bestIndex / sps) * 1000).round();
+    final minGap = minGapMs > 0 ? minGapMs : kMinBeatSpacingMs;
+    if (ms <= duration && ms - lastBeatMs >= minGap) {
+      beatMs.add(ms);
+      lastBeatMs = ms.toDouble();
+    }
+  }
+
+  if (beatMs.length < 3) {
+    return BeatAnalysis(
+      beatMs: const [],
+      bpm: 0,
+      durationMs: duration,
+      status: BeatDetectionStatus.noBeats,
+    );
+  }
+
+  return BeatAnalysis(
+    beatMs: beatMs,
+    bpm: bpm,
+    durationMs: duration,
+    status: BeatDetectionStatus.ok,
   );
 }
 
-String _quote(String path) {
-  if (Platform.isWindows) {
-    return '"${path.replaceAll('"', r'\"')}"';
-  }
-  return "'${path.replaceAll("'", r"'\''")}'";
+List<int> beatsInWindow({
+  required List<int> beatMs,
+  required int fromMs,
+  required int toMs,
+}) {
+  if (fromMs >= toMs) return const [];
+  return beatMs
+      .where((beat) => beat >= fromMs && beat < toMs)
+      .map((beat) => beat - fromMs)
+      .toList(growable: false);
 }
+

@@ -1086,7 +1086,7 @@ packages:
       path: "../pro_video_editor"
       relative: true
     source: path
-    version: "2.11.3"
+    version: "0.0.1"
   pub_semver:
     dependency: transitive
     description:

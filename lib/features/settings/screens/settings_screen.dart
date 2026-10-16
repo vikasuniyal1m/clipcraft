@@ -10,9 +10,6 @@ import 'package:package_info_plus/package_info_plus.dart';
 import '../../../core/providers/fcm_providers.dart';
 import '../../../core/router/app_router.dart';
 import '../../../core/widgets/custom_app_bar.dart';
-import '../../../core/widgets/custom_button.dart';
-import '../../../core/widgets/custom_dialog.dart';
-import '../../auth/providers/auth_provider.dart';
 import '../providers/settings_provider.dart';
 
 /// App settings: appearance, notifications, account, and version.
@@ -49,20 +46,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       ThemeMode.dark => 'Dark',
       ThemeMode.system => 'System',
     };
-  }
-
-  /// Confirms and signs the user out.
-  Future<void> _confirmSignOut() async {
-    final confirmed = await showCustomDialog(
-      context: context,
-      title: 'Sign out?',
-      message: 'You will need to sign in again to use the app.',
-      confirmLabel: 'Sign out',
-      cancelLabel: 'Cancel',
-      isDestructive: true,
-    );
-    if (confirmed != true || !mounted) return;
-    await ref.read(authActionProvider.notifier).signOut();
   }
 
   void _goBack() {
@@ -150,24 +133,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 await ref
                     .read(notificationsEnabledProvider.notifier)
                     .setEnabled(value);
-                // Re-init or tear down FCM for the current user.
-                final user = ref.read(authStateProvider).asData?.value;
                 final fcm = ref.read(fcmServiceProvider);
                 await fcm.disposeHandlers();
-                if (value && user != null) {
-                  await fcm.initializeForUser(user.uid);
-                }
               },
-            ),
-            const Divider(height: 32),
-            Text(
-              'Account',
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
-            const SizedBox(height: 16),
-            CustomButton(
-              label: 'Sign out',
-              onPressed: _confirmSignOut,
             ),
             const SizedBox(height: 32),
             Center(

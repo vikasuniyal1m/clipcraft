@@ -43,10 +43,6 @@ final editorActionProvider =
 
 /// Handles editor write operations.
 class EditorActionNotifier extends AsyncNotifier<void> {
-  /// Serializes text-layer persists so rapid multi-text drags don't overwrite
-  /// each other (read-modify-write races on disk).
-  Future<void> _textPersistChain = Future<void>.value();
-
   /// Latest text layers after optimistic writes (avoids disk round-trips /
   /// provider reload lag while dragging).
   final Map<String, List<TextLayer>> _textLayersMemory = {};
@@ -3399,19 +3395,23 @@ class EditorActionNotifier extends AsyncNotifier<void> {
       );
     }
 
-    final beats = await detectBeats(
+    final analysis = detectBeats(
       sourcePath: clip.sourcePath,
       fromMs: clip.trimStartMs,
       toMs: clip.effectiveTrimEndMs,
     );
-    if (beats.isEmpty) {
+    if (analysis.isEmpty) {
       return (
         pieceCount: 0,
         errorMessage: 'No audio beats detected in this clip.',
       );
     }
 
-    final boundaries = [clip.trimStartMs, ...beats, clip.effectiveTrimEndMs];
+    final boundaries = [
+      clip.trimStartMs,
+      ...analysis.beatMs,
+      clip.effectiveTrimEndMs,
+    ];
     final pieces = <VideoClip>[
       for (var i = 0; i < boundaries.length - 1; i++)
         clip.copyWith(

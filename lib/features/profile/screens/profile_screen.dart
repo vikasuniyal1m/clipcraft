@@ -14,7 +14,6 @@ import '../../../core/widgets/custom_text_field.dart';
 import '../../../core/widgets/empty_state_widget.dart';
 import '../../../core/widgets/error_state_widget.dart';
 import '../../../core/widgets/loading_indicator.dart';
-import '../../auth/providers/auth_provider.dart';
 import '../models/user_profile.dart';
 import '../providers/profile_provider.dart';
 
@@ -65,13 +64,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     return Scaffold(
       appBar: CustomAppBar(
         title: 'Profile',
-        actions: [
-          IconButton(
-            tooltip: 'Sign out',
-            onPressed: () => ref.read(authActionProvider.notifier).signOut(),
-            icon: const Icon(Icons.logout),
-          ),
-        ],
       ),
       body: profileAsync.when(
         loading: () => const LoadingIndicator(),

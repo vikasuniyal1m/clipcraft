@@ -41,8 +41,10 @@ class EditorAudioClipBeatPanel extends StatelessWidget {
   /// True when the analysis failed for a reason retrying could fix.
   bool get _canRetry =>
       !loading &&
-      (analysis?.status == BeatDetectionStatus.timedOut ||
-          analysis?.status == BeatDetectionStatus.noAudio);
+      (analysis != null &&
+          ((analysis!.status == BeatDetectionStatus.timedOut ||
+                  analysis!.status == BeatDetectionStatus.noAudio) ||
+              (analysis!.isEmpty && analysis!.durationMs == 0)));
 
   /// Latest result, or null while the first analysis runs.
   final BeatAnalysis? analysis;
@@ -78,7 +80,8 @@ class EditorAudioClipBeatPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final home = context.editorHomeTheme;
-    final bpm = analysis?.displayBpm;
+    final hasTempo = analysis != null && analysis!.bpm > 0 && analysis!.beatMs.isNotEmpty;
+    final bpm = hasTempo ? analysis!.displayBpm : null;
     final busy = loading || syncing;
     final canSync = !busy && beatsInClip > 0;
 

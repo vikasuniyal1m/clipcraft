@@ -5,7 +5,6 @@
 list(APPEND FLUTTER_PLUGIN_LIST
   ffmpeg_kit_flutter_new
   file_selector_linux
-  pro_video_editor
   record_linux
   sentry_flutter
   url_launcher_linux

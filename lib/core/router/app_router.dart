@@ -103,10 +103,9 @@ final goRouterRefreshProvider = Provider<GoRouterRefreshNotifier>((ref) {
 /// so they sit above the [StatefulShellRoute] and can pop back.
 final rootNavigatorKey = GlobalKey<NavigatorState>(debugLabel: 'root');
 
-/// Temporarily lets the app be used without signing in — flip back to
-/// `true` to restore the normal "must be logged in" redirect below. Nothing
-/// else about the auth system changes; this only short-circuits the
-/// redirect check.
+/// Temporary guest-mode flag for App Review submission.
+/// Keep this disabled while the app is being reviewed as a no-login build.
+/// Flip back to `true` when auth is fully restored.
 const _kRequireLogin = false;
 
 /// App-wide [GoRouter] with auth redirects and a tabbed shell.
@@ -199,7 +198,7 @@ final goRouterProvider = Provider<GoRouter>((ref) {
         path: AppRoutes.subscribe,
         name: 'subscribe',
         parentNavigatorKey: rootNavigatorKey,
-        builder: (context, state) => SubscribeScreen(),
+        builder: (context, state) => const SubscribeScreen(),
       ),
       StatefulShellRoute.indexedStack(
         builder: (context, state, navigationShell) {

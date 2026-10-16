@@ -1,7 +1,6 @@
-// Shared text font catalog + Google Fonts style helpers.
+// Shared text font catalog + offline-safe style helpers.
 
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
 
 /// Font families offered in the text style / fonts UI.
 const List<String> kEditorTextFontFamilies = [
@@ -15,7 +14,12 @@ const List<String> kEditorTextFontFamilies = [
   'Pacifico',
 ];
 
-/// Returns a [TextStyle] for [fontFamily] using Google Fonts when available.
+String _safeFontFamily(String fontFamily) {
+  final value = fontFamily.trim();
+  return value.isEmpty ? 'Roboto' : value;
+}
+
+/// Returns a [TextStyle] for [fontFamily] without triggering remote font loads.
 TextStyle editorTextFontStyle({
   required String fontFamily,
   double? fontSize,
@@ -27,30 +31,16 @@ TextStyle editorTextFontStyle({
   List<Shadow>? shadows,
   Paint? foreground,
 }) {
-  TextStyle base;
-  try {
-    base = GoogleFonts.getFont(
-      fontFamily,
-      fontSize: fontSize,
-      fontWeight: fontWeight,
-      fontStyle: fontStyle,
-      color: color,
-      decoration: decoration,
-      decorationColor: decorationColor,
-      shadows: shadows,
-    );
-  } catch (_) {
-    base = TextStyle(
-      fontFamily: fontFamily,
-      fontSize: fontSize,
-      fontWeight: fontWeight,
-      fontStyle: fontStyle,
-      color: color,
-      decoration: decoration,
-      decorationColor: decorationColor,
-      shadows: shadows,
-    );
-  }
+  final base = TextStyle(
+    fontFamily: _safeFontFamily(fontFamily),
+    fontSize: fontSize,
+    fontWeight: fontWeight,
+    fontStyle: fontStyle,
+    color: color,
+    decoration: decoration,
+    decorationColor: decorationColor,
+    shadows: shadows,
+  );
   if (foreground != null) {
     return base.copyWith(foreground: foreground, color: null);
   }
@@ -59,28 +49,14 @@ TextStyle editorTextFontStyle({
 
 /// Best-effort load of [fontFamily] before export rasterization.
 Future<void> ensureEditorFontLoaded(String fontFamily) async {
-  try {
-    final style = GoogleFonts.getFont(fontFamily);
-    await GoogleFonts.pendingFonts([style]).timeout(
-      const Duration(seconds: 3),
-      onTimeout: () => <void>[],
-    );
-  } catch (_) {
-    // Offline / test environments fall back to the platform default.
-  }
+  // Keep export deterministic and offline-safe; no remote font fetches.
+  _safeFontFamily(fontFamily);
 }
 
 /// Font family (+ fallbacks) for `dart:ui` paragraph painting / export.
 ({String? fontFamily, List<String>? fontFamilyFallback}) editorUiFontFamily(
   String fontFamily,
 ) {
-  try {
-    final style = GoogleFonts.getFont(fontFamily);
-    return (
-      fontFamily: style.fontFamily,
-      fontFamilyFallback: style.fontFamilyFallback,
-    );
-  } catch (_) {
-    return (fontFamily: fontFamily, fontFamilyFallback: const ['Roboto']);
-  }
+  final safe = _safeFontFamily(fontFamily);
+  return (fontFamily: safe, fontFamilyFallback: const ['Roboto']);
 }

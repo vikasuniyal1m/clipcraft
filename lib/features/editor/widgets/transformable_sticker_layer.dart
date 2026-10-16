@@ -497,8 +497,8 @@ class _TransformableStickerLayerState
 
     final imagePath =
         layer.sourcePath ?? (_sticker != null ? _sticker!.source : null);
-    if (imagePath != null && imagePath.isNotEmpty) {
-      final path = imagePath.trim();
+    if (imagePath?.isNotEmpty ?? false) {
+      final path = imagePath!.trim();
       if (path.startsWith('http://') || path.startsWith('https://')) {
         return Image.network(
           path,

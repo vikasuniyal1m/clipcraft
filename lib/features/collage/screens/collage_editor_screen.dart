@@ -485,7 +485,7 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
                       height: 96,
                       child: ReorderableListView(
                         scrollDirection: Axis.horizontal,
-                        onReorder: (oldIndex, newIndex) {
+                        onReorderItem: (oldIndex, newIndex) {
                           setSheetState(() {
                             final moved = order.removeAt(oldIndex);
                             order.insert(

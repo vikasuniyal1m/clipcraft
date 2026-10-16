@@ -16,7 +16,6 @@ import '../../../core/widgets/custom_app_bar.dart';
 import '../../../core/widgets/empty_state_widget.dart';
 import '../../../core/widgets/error_state_widget.dart';
 import '../../../core/widgets/loading_indicator.dart';
-import '../../auth/providers/auth_provider.dart';
 import '../models/post_model.dart';
 import '../providers/home_provider.dart';
 
@@ -63,11 +62,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               },
               icon: const Icon(Icons.bug_report_outlined),
             ),
-          IconButton(
-            tooltip: 'Sign out',
-            onPressed: () => ref.read(authActionProvider.notifier).signOut(),
-            icon: const Icon(Icons.logout),
-          ),
         ],
       ),
       body: postsAsync.when(
