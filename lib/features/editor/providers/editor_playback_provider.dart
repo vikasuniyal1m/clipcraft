@@ -63,6 +63,14 @@ class EditorPlaybackState {
 class EditorPlaybackNotifier extends StateNotifier<EditorPlaybackState> {
   EditorPlaybackNotifier() : super(const EditorPlaybackState());
 
+  /// Seek/play futures can complete after the provider is disposed; writing
+  /// state then throws a StateError, so drop late writes.
+  @override
+  set state(EditorPlaybackState value) {
+    if (!mounted) return;
+    super.state = value;
+  }
+
   VideoPlayerController? _controller;
   VoidCallback? _listener;
   String? _boundClipId;

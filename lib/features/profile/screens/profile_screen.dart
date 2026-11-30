@@ -38,13 +38,10 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     super.dispose();
   }
 
-  /// Syncs text controllers when a profile loads (once per uid/version).
+  /// Syncs text controllers when a profile first loads for a uid. Not on every
+  /// rebuild, so unsaved edits aren't overwritten by the stored values.
   void _syncControllers(UserProfile profile) {
-    if (_boundUid == profile.uid &&
-        _nameController.text == profile.name &&
-        _bioController.text == profile.bio) {
-      return;
-    }
+    if (_boundUid == profile.uid) return;
     _boundUid = profile.uid;
     _nameController.text = profile.name;
     _bioController.text = profile.bio;
@@ -62,7 +59,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
         : null;
 
     return Scaffold(
-      appBar: CustomAppBar(
+      appBar: const CustomAppBar(
         title: 'Profile',
       ),
       body: profileAsync.when(

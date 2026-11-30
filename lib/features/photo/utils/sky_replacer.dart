@@ -5,6 +5,7 @@
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -29,21 +30,7 @@ List<ui.Color> _presetColors(SkyPreset preset) {
   }
 }
 
-Future<String> replaceSky({
-  required String sourcePath,
-  required SkyPreset preset,
-}) async {
-  final bytes = await File(sourcePath).readAsBytes();
-  final codec = await ui.instantiateImageCodec(bytes);
-  final frame = await codec.getNextFrame();
-  final image = frame.image;
-  final width = image.width;
-  final height = image.height;
-
-  final byteData = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
-  if (byteData == null) throw NoSkyDetectedException();
-  final pixels = byteData.buffer.asUint8List();
-
+(Uint8List, int) _buildSkyMask(Uint8List pixels, int width, int height) {
   final maskRgba = Uint8List(width * height * 4);
   var skyPixelCount = 0;
   for (var y = 0; y < height; y++) {
@@ -62,14 +49,35 @@ Future<String> replaceSky({
       final skyLikeness = (blueDominant || whiteish) ? 1.0 : 0.0;
       final score = (skyLikeness * (0.4 + 0.6 * verticalBias)).clamp(0.0, 1.0);
       final alpha = (score * 255).round();
-      final mo = (y * width + x) * 4;
-      maskRgba[mo] = 255;
-      maskRgba[mo + 1] = 255;
-      maskRgba[mo + 2] = 255;
-      maskRgba[mo + 3] = alpha;
+      maskRgba[o] = 255;
+      maskRgba[o + 1] = 255;
+      maskRgba[o + 2] = 255;
+      maskRgba[o + 3] = alpha;
       if (alpha > 128) skyPixelCount++;
     }
   }
+  return (maskRgba, skyPixelCount);
+}
+
+Future<String> replaceSky({
+  required String sourcePath,
+  required SkyPreset preset,
+}) async {
+  final bytes = await File(sourcePath).readAsBytes();
+  final codec = await ui.instantiateImageCodec(bytes);
+  final frame = await codec.getNextFrame();
+  final image = frame.image;
+  final width = image.width;
+  final height = image.height;
+
+  final byteData = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+  if (byteData == null) throw NoSkyDetectedException();
+  final pixels = byteData.buffer.asUint8List();
+
+  // Millions of pixels: keep the per-pixel loop off the UI isolate.
+  final (maskRgba, skyPixelCount) = await Isolate.run(
+    () => _buildSkyMask(pixels, width, height),
+  );
   if (skyPixelCount < width * height * 0.03) {
     throw NoSkyDetectedException();
   }

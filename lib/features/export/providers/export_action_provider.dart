@@ -1,10 +1,15 @@
 // Export, save-to-gallery, and share actions.
 
+import 'dart:async';
+
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gal/gal.dart';
+import 'package:sentry_flutter/sentry_flutter.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../../core/api/api_result.dart';
+import '../../editor/providers/editor_action_provider.dart';
 import '../../editor/utils/lottie_gif_baker.dart';
 import '../../projects/models/editor_project.dart';
 import '../../projects/models/sticker_layer.dart';
@@ -39,10 +44,14 @@ final class ExportUiDone extends ExportUiState {
   const ExportUiDone({
     required this.outputPath,
     this.savedToGallery = false,
+    this.galleryError,
   });
 
   final String outputPath;
   final bool savedToGallery;
+
+  /// Set when the last gallery save failed; the file itself is still exported.
+  final String? galleryError;
 }
 
 /// Export failed.
@@ -71,8 +80,13 @@ class ExportActionNotifier extends Notifier<ExportUiState> {
     state = const ExportUiIdle();
   }
 
+  /// Set by [cancelExport]; checked after the Lottie bake and after each
+  /// progress tick, so a cancel during the pre-render steps isn't lost.
+  bool _userCancelled = false;
+
   /// Cancels active export work.
   Future<void> cancelExport() async {
+    _userCancelled = true;
     await _repository.cancelActiveExport();
     state = const ExportUiIdle();
   }
@@ -82,6 +96,10 @@ class ExportActionNotifier extends Notifier<ExportUiState> {
     required String projectId,
     required ExportSettings settings,
   }) async {
+    // Ensure any debounced sticker/text/filter save flushed on Export tap has
+    // finished writing to disk before reading the project JSON.
+    await ref.read(editorActionProvider.notifier).waitForPendingSaves();
+
     final projectResult =
         await ref.read(projectRepositoryProvider).getProject(projectId);
     late final EditorProject project;
@@ -93,20 +111,30 @@ class ExportActionNotifier extends Notifier<ExportUiState> {
         project = data;
     }
 
+    _userCancelled = false;
     state = const ExportUiRunning(progress: 0, stage: 'Starting…');
 
     final bakedProject = await _bakeLottieStickers(project);
+    if (_userCancelled) {
+      state = const ExportUiIdle();
+      return false;
+    }
 
     final result = await _repository.exportProject(
       project: bakedProject,
       settings: settings,
       onProgress: (progress) {
+        if (_userCancelled) return;
         state = ExportUiRunning(
           progress: progress.progress,
           stage: progress.stage,
         );
       },
     );
+    if (_userCancelled) {
+      state = const ExportUiIdle();
+      return false;
+    }
 
     switch (result) {
       case Failure(:final message, :final code):
@@ -118,7 +146,28 @@ class ExportActionNotifier extends Notifier<ExportUiState> {
         return false;
       case Success(:final data):
         state = ExportUiDone(outputPath: data);
+        await saveToGallery();
         return true;
+    }
+  }
+
+  /// Album the exports are saved into in the device gallery.
+  static const galleryAlbum = 'ClipCraft';
+
+  static const _galleryChannel = MethodChannel('clipcraft/gallery');
+
+  /// Opens the last saved export in the device's video player (Android).
+  /// Returns false when the video could not be found or opened.
+  Future<bool> openSavedVideo() async {
+    final current = state;
+    if (current is! ExportUiDone) return false;
+    final name = current.outputPath.split(RegExp(r'[\\/]')).last;
+    try {
+      await _galleryChannel.invokeMethod<bool>('openVideo', {'name': name});
+      return true;
+    } catch (error, stack) {
+      unawaited(Sentry.captureException(error, stackTrace: stack));
+      return false;
     }
   }
 
@@ -177,28 +226,32 @@ class ExportActionNotifier extends Notifier<ExportUiState> {
     final current = state;
     if (current is! ExportUiDone) return false;
 
+    // Failures keep the exported file and the Save button, so the user can
+    // retry without re-exporting.
     try {
       final hasAccess = await Gal.hasAccess(toAlbum: true);
       if (!hasAccess) {
         final granted = await Gal.requestAccess(toAlbum: true);
         if (!granted) {
-          state = const ExportUiError(
-            message: 'Gallery access is required to save the video.',
-            code: 'PERMISSION_DENIED',
+          state = ExportUiDone(
+            outputPath: current.outputPath,
+            galleryError:
+                'Gallery access is required. Allow Photos/Media access in Settings and try again.',
           );
           return false;
         }
       }
-      await Gal.putVideo(current.outputPath);
+      await Gal.putVideo(current.outputPath, album: galleryAlbum);
       state = ExportUiDone(
         outputPath: current.outputPath,
         savedToGallery: true,
       );
       return true;
-    } catch (_) {
-      state = const ExportUiError(
-        message: 'Could not save video to gallery.',
-        code: 'GALLERY_SAVE_FAILED',
+    } catch (error, stack) {
+      unawaited(Sentry.captureException(error, stackTrace: stack));
+      state = ExportUiDone(
+        outputPath: current.outputPath,
+        galleryError: 'Could not save to gallery: $error',
       );
       return false;
     }

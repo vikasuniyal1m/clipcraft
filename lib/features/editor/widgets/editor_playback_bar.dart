@@ -32,8 +32,12 @@ class EditorPlaybackBar extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final home = context.editorHomeTheme;
-    final playback = ref.watch(editorPlaybackProvider);
-    final playActive = playback.isReady || playback.isPlaying;
+    final flags = ref.watch(
+      editorPlaybackProvider.select(
+        (s) => (isReady: s.isReady, isPlaying: s.isPlaying),
+      ),
+    );
+    final playActive = flags.isReady || flags.isPlaying;
 
     return SizedBox(
       height: 36,
@@ -44,14 +48,14 @@ class EditorPlaybackBar extends ConsumerWidget {
             // Trailing play keeps left space free for the filmstrip feel.
             const Spacer(),
             IconButton(
-              tooltip: playback.isPlaying ? 'Pause' : 'Play',
+              tooltip: flags.isPlaying ? 'Pause' : 'Play',
               visualDensity: VisualDensity.compact,
               padding: EdgeInsets.zero,
               constraints: const BoxConstraints.tightFor(width: 36, height: 36),
               onPressed: () =>
                   ref.read(editorPlaybackProvider.notifier).togglePlayPause(),
               icon: Icon(
-                playback.isPlaying
+                flags.isPlaying
                     ? Icons.pause_rounded
                     : Icons.play_arrow_rounded,
                 size: 28,

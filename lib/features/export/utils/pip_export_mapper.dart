@@ -9,6 +9,7 @@ import 'package:pro_video_editor/pro_video_editor.dart' as pve;
 import '../../projects/models/editor_project.dart';
 import '../../projects/models/pip_layer.dart';
 import '../../projects/models/video_clip.dart';
+import 'pve_render_mapper.dart' show mapClipCropToSegmentTransform;
 
 /// Whether the project needs a multi-layer video composition (video PIP present).
 bool projectUsesPipComposition(EditorProject project) =>
@@ -62,7 +63,14 @@ pve.VideoComposition buildPipVideoComposition({
 }) {
   final mainClips = <pve.VideoSegment>[];
   for (final clip in project.videoClips) {
-    mainClips.add(_compositionMainSegment(clip, originalVolume));
+    mainClips.add(
+      _compositionMainSegment(
+        clip,
+        originalVolume,
+        outputWidth: outputWidth,
+        outputHeight: outputHeight,
+      ),
+    );
   }
 
   final layers = <pve.VideoLayer>[
@@ -159,14 +167,22 @@ pve.ImageLayer? mapPipLayerToImageLayer({
 
 pve.VideoSegment _compositionMainSegment(
   VideoClip clip,
-  double? originalVolume,
-) {
+  double? originalVolume, {
+  required int outputWidth,
+  required int outputHeight,
+}) {
   return pve.VideoSegment(
-    video: pve.EditorVideo.file(File(clip.sourcePath)),
+    video: pve.EditorVideo.file(File(clip.exportSourcePath)),
     startTime: Duration(milliseconds: clip.trimStartMs),
     endTime: Duration(milliseconds: clip.effectiveTrimEndMs),
     timelineStart: Duration(milliseconds: clip.timelineStartMs),
     volume: originalVolume,
+    // Fills the canvas (cover, zoom/pan applied) instead of stretching.
+    transform: mapClipCropToSegmentTransform(
+      clip: clip,
+      outputWidth: outputWidth,
+      outputHeight: outputHeight,
+    ),
     // Transitions + playbackSpeed unsupported inside VideoComposition.
   );
 }

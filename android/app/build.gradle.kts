@@ -57,6 +57,12 @@ android {
             signingConfig = if (keystorePropertiesFile.exists()) {
                 signingConfigs.getByName("release")
             } else {
+                // Never ship a release binary signed with the debug key.
+                if (gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) }) {
+                    throw GradleException(
+                        "android/key.properties is missing: refusing to sign a release build with the debug key.",
+                    )
+                }
                 signingConfigs.getByName("debug")
             }
             // Strips unused code/resources (R8) — shrinks the final APK/AAB

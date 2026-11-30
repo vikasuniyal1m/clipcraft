@@ -181,9 +181,10 @@ class _DraftTileState extends ConsumerState<_DraftTile> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Expanded(
-                  child: thumb != null && File(thumb).existsSync()
+                  child: thumb != null
                       ? Image.file(
                           File(thumb),
+                          cacheWidth: 400,
                           fit: BoxFit.cover,
                           errorBuilder: (context, error, stackTrace) =>
                               _ThumbFallback(home: home),

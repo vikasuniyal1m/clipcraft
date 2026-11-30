@@ -72,13 +72,40 @@ Future<String> exportCollageProject(CollageProject project) async {
     ).deflate(half);
     if (rect.width <= 0 || rect.height <= 0) continue;
 
-    final bytes = await File(path).readAsBytes();
-    final codec = await ui.instantiateImageCodec(bytes);
-    final frame = await codec.getNextFrame();
-    final image = frame.image;
-
     final transform = project.transforms[i];
     final odd = transform.quarterTurns.isOdd;
+
+    // Decode no larger than what ends up on the canvas: a 12MP photo in a
+    // small cell would otherwise cost ~48MB per cell. Only one target side
+    // is given so the codec keeps the aspect ratio (EXIF-safe), and the
+    // draw math below only uses the decoded image's own width/height.
+    final bytes = await File(path).readAsBytes();
+    final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+    final descriptor = await ui.ImageDescriptor.encoded(buffer);
+    final neededLongSide =
+        math.max(rect.width, rect.height) * math.max(1.0, transform.scale);
+    final nativeLongSide = math.max(descriptor.width, descriptor.height);
+    final shrink = nativeLongSide > neededLongSide.ceil() && neededLongSide > 0;
+    final codec = await descriptor.instantiateCodec(
+      targetWidth: shrink && descriptor.width >= descriptor.height
+          ? math.max(
+              1,
+              (descriptor.width * neededLongSide / nativeLongSide).round(),
+            )
+          : null,
+      targetHeight: shrink && descriptor.width < descriptor.height
+          ? math.max(
+              1,
+              (descriptor.height * neededLongSide / nativeLongSide).round(),
+            )
+          : null,
+    );
+    final frame = await codec.getNextFrame();
+    final image = frame.image;
+    codec.dispose();
+    descriptor.dispose();
+    buffer.dispose();
+
     // When rotated 90°/270°, the content's local width/height swap relative
     // to the cell rect — lay out against that swapped box so the rotated
     // image still lines up with the cell.
@@ -144,11 +171,18 @@ Future<String> exportCollageProject(CollageProject project) async {
             outputWidth: width.round(),
             outputHeight: height.round(),
           )
-        : await rasterizeImageSticker(
-            layer: sticker,
-            outputWidth: width.round(),
-            outputHeight: height.round(),
-          );
+        : sticker.isLottie
+            ? await rasterizeLottieSticker(
+                layer: sticker,
+                outputWidth: width.round(),
+                outputHeight: height.round(),
+              )
+            : await rasterizeImageSticker(
+                layer: sticker,
+                outputWidth: width.round(),
+                outputHeight: height.round(),
+                allowAnimatedFirstFrame: true,
+              );
     if (overlay == null) continue;
     await _drawCollageOverlay(
       canvas: canvas,

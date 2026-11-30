@@ -10,6 +10,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../features/auth/providers/auth_provider.dart';
+import '../constants/firebase_config.dart';
 import '../../features/auth/screens/login_screen.dart';
 import '../../features/auth/screens/otp_screen.dart';
 import '../../features/auth/screens/signup_screen.dart';
@@ -106,7 +107,10 @@ final rootNavigatorKey = GlobalKey<NavigatorState>(debugLabel: 'root');
 /// Temporary guest-mode flag for App Review submission.
 /// Keep this disabled while the app is being reviewed as a no-login build.
 /// Flip back to `true` when auth is fully restored.
-const _kRequireLogin = false;
+/// Login is only ever enforced when Firebase is enabled; otherwise every
+/// sign-in would fail with FIREBASE_DISABLED and lock users out.
+const _kRequireLoginFlag = false;
+const _kRequireLogin = _kRequireLoginFlag && firebaseEnabled;
 
 /// App-wide [GoRouter] with auth redirects and a tabbed shell.
 final goRouterProvider = Provider<GoRouter>((ref) {

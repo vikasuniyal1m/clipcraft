@@ -7,6 +7,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../../core/router/app_router.dart';
 import '../../../core/theme/editor_home_theme.dart';
+import '../../../core/utils/adaptive_layout.dart';
 import '../../../core/widgets/loading_indicator.dart';
 import '../../projects/models/canvas_preset.dart';
 import '../../projects/providers/project_action_provider.dart';
@@ -34,6 +35,12 @@ class _SubscribeScreenState extends ConsumerState<SubscribeScreen> {
     final updated = ref
         .read(subscriptionFeedProvider.notifier)
         .toggleSubscription(item.id);
+
+    // Unsubscribing only toggles state; don't create a project for it.
+    if (!updated.isSubscribed) {
+      if (mounted) setState(() => _busy = false);
+      return;
+    }
 
     final project = await ref
         .read(projectActionProvider.notifier)
@@ -67,19 +74,18 @@ class _SubscribeScreenState extends ConsumerState<SubscribeScreen> {
           SafeArea(
             child: _busy
                 ? const LoadingIndicator()
-                : ListView.builder(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 12,
+                : AdaptivePageBody(
+                    child: ListView.builder(
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      itemCount: items.length,
+                      itemBuilder: (context, index) {
+                        final item = items[index];
+                        return _SubscriptionCard(
+                          item: item,
+                          onSubscribe: () => _onSubscribe(item),
+                        );
+                      },
                     ),
-                    itemCount: items.length,
-                    itemBuilder: (context, index) {
-                      final item = items[index];
-                      return _SubscriptionCard(
-                        item: item,
-                        onSubscribe: () => _onSubscribe(item),
-                      );
-                    },
                   ),
           ),
         ],

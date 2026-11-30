@@ -7,6 +7,8 @@
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'analysis_downscale.dart';
+
 class AutoEnhanceAdjustments {
   const AutoEnhanceAdjustments({
     required this.brightness,
@@ -28,7 +30,12 @@ class AutoEnhanceAdjustments {
 /// much faster on large photos) to compute mean luminance, luminance
 /// spread, and mean saturation, then maps each toward sensible targets.
 Future<AutoEnhanceAdjustments> computeAutoEnhance(ui.Image image) async {
-  final byteData = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+  // Sample from a downscaled copy: a 20k-pixel stride doesn't need full res,
+  // and reading back the full image costs ~48MB on a 12MP photo.
+  final analysis = await downscaleForAnalysis(image);
+  final byteData = await analysis.toByteData(format: ui.ImageByteFormat.rawRgba);
+  final pixelCount = analysis.width * analysis.height;
+  if (!identical(analysis, image)) analysis.dispose();
   if (byteData == null) {
     return const AutoEnhanceAdjustments(
       brightness: 0,
@@ -37,7 +44,6 @@ Future<AutoEnhanceAdjustments> computeAutoEnhance(ui.Image image) async {
     );
   }
   final bytes = byteData.buffer.asUint8List();
-  final pixelCount = image.width * image.height;
   if (pixelCount == 0) {
     return const AutoEnhanceAdjustments(
       brightness: 0,

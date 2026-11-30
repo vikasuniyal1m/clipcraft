@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/widgets/custom_bottom_sheet.dart';
 import '../../../core/widgets/custom_button.dart';
+import '../../editor/providers/editor_provider.dart';
 import '../../projects/models/editor_project.dart';
 import '../models/export_settings.dart';
 import '../providers/export_action_provider.dart';
@@ -51,7 +52,10 @@ class _ExportSheetBodyState extends ConsumerState<_ExportSheetBody> {
     if (exportBlockedByHonesty(widget.project)) return;
     await ref.read(exportActionProvider.notifier).exportProject(
           projectId: widget.project.id,
-          settings: ExportSettings(resolution: _resolution),
+          settings: ExportSettings(
+            resolution: _resolution,
+            previewCanvasSize: ref.read(editorPreviewCanvasSizeProvider),
+          ),
         );
   }
 
@@ -171,7 +175,7 @@ class _ExportSheetBodyState extends ConsumerState<_ExportSheetBody> {
                 ),
               ],
             ),
-          ExportUiDone(:final savedToGallery) => Column(
+          ExportUiDone(:final savedToGallery, :final galleryError) => Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Icon(
@@ -182,17 +186,44 @@ class _ExportSheetBodyState extends ConsumerState<_ExportSheetBody> {
                 const SizedBox(height: 8),
                 Text(
                   savedToGallery
-                      ? 'Saved to gallery'
+                      ? 'Saved to gallery · ${ExportActionNotifier.galleryAlbum} album'
                       : 'Export complete',
                   textAlign: TextAlign.center,
                   style: theme.textTheme.titleMedium,
                 ),
+                if (galleryError != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    galleryError,
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.error,
+                    ),
+                  ),
+                ],
                 const SizedBox(height: AppConstants.defaultPadding),
                 CustomButton(
-                  label: savedToGallery ? 'Saved' : 'Save to gallery',
+                  label: savedToGallery
+                      ? 'Open in gallery'
+                      : (galleryError != null
+                          ? 'Retry save to gallery'
+                          : 'Save to gallery'),
                   isLoading: false,
                   onPressed: savedToGallery
-                      ? null
+                      ? () async {
+                          final opened = await ref
+                              .read(exportActionProvider.notifier)
+                              .openSavedVideo();
+                          if (!opened && context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                  'Video gallery mein nahi mili. Share se khol lo.',
+                                ),
+                              ),
+                            );
+                          }
+                        }
                       : () => ref
                           .read(exportActionProvider.notifier)
                           .saveToGallery(),

@@ -39,7 +39,13 @@ const int _kMaxAttempts = 3;
 /// ```
 class SpeechToTextRepository implements ISpeechToTextRepository {
   /// Creates a [SpeechToTextRepository], optionally with an injected [dio].
-  SpeechToTextRepository({Dio? dio}) : _dio = dio ?? Dio();
+  SpeechToTextRepository({Dio? dio})
+      : _dio = dio ??
+            Dio(
+              BaseOptions(
+                connectTimeout: const Duration(seconds: 15),
+              ),
+            );
 
   final Dio _dio;
 
@@ -67,7 +73,7 @@ class SpeechToTextRepository implements ISpeechToTextRepository {
     if (!isConfigured) {
       return const Failure(
         message:
-            'Auto Caption needs a speech key. Add STT_API_KEY to your .env file.',
+            'Auto Caption needs a speech service key before it can run.',
         code: 'STT_NOT_CONFIGURED',
       );
     }
@@ -315,11 +321,11 @@ class SpeechToTextRepository implements ISpeechToTextRepository {
     final status = error.response?.statusCode;
 
     if (status == 401 || status == 403) {
-      return 'Your speech key was rejected. Check STT_API_KEY in .env — a Groq '
-          'key starts with gsk_.';
+      return 'Speech service rejected the key. Check your STT API key '
+          '(Groq keys start with gsk_).';
     }
     if (status == 404) {
-      return 'Speech model "$_model" was not found. Check STT_MODEL in .env.';
+      return 'Speech model "$_model" was not found. Check STT_MODEL.';
     }
     if (status == 413) {
       return 'This clip is too long for the speech service. Split it and try '
@@ -334,8 +340,8 @@ class SpeechToTextRepository implements ISpeechToTextRepository {
     }
     if (status == 429) {
       if (_isQuotaExhausted(error)) {
-        return 'Your speech account is out of credit or daily quota. Check the '
-            'account that owns STT_API_KEY.';
+        return 'Your speech account is out of credit or daily quota. Check '
+            'the speech service account.';
       }
       return 'Speech service is busy. We retried a few times — wait a minute '
           'and run it again.';

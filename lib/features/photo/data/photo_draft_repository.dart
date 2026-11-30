@@ -36,7 +36,15 @@ class PhotoDraftRepository {
   /// Saves (or overwrites, if [existingId] is given) a draft and returns its
   /// id. Renders a thumbnail PNG via the same export pipeline used for the
   /// final save, so the drafts list shows exactly what was left off.
-  Future<String> saveDraft(PhotoProject project, {String? existingId}) async {
+  ///
+  /// The thumbnail needs a full-resolution render, so pass
+  /// [refreshThumbnail] false for frequent autosaves; it is still rendered
+  /// when the draft has none yet.
+  Future<String> saveDraft(
+    PhotoProject project, {
+    String? existingId,
+    bool refreshThumbnail = true,
+  }) async {
     final dir = await _draftsDir();
     final id = existingId ?? DateTime.now().millisecondsSinceEpoch.toString();
     final draftDir = Directory(p.join(dir.path, id));
@@ -45,9 +53,19 @@ class PhotoDraftRepository {
     final jsonFile = File(p.join(draftDir.path, 'project.json'));
     await jsonFile.writeAsString(jsonEncode(project.toJson()));
 
-    final thumbPath = await exportPhotoProject(project);
     final thumbDest = File(p.join(draftDir.path, 'thumb.png'));
-    await File(thumbPath).copy(thumbDest.path);
+    if (refreshThumbnail || !thumbDest.existsSync()) {
+      final thumbPath = await exportPhotoProject(project);
+      try {
+        await File(thumbPath).copy(thumbDest.path);
+      } finally {
+        // The render lands in the temp dir; don't leave a full-res PNG
+        // behind for every save.
+        try {
+          await File(thumbPath).delete();
+        } catch (_) {}
+      }
+    }
 
     return id;
   }

@@ -17,6 +17,21 @@ import '../constants/media_gallery_constants.dart';
 import 'gallery_chrome.dart';
 
 /// Device album grid filtered by [filter].
+/// Thumbnail bytes by asset id + size, bounded (LRU). Reusing the same
+/// `Uint8List` lets Flutter's image cache hit when tiles scroll back into view.
+final Map<String, Future<Uint8List?>> _thumbCache = <String, Future<Uint8List?>>{};
+const int _thumbCacheMax = 300;
+
+Future<Uint8List?> _cachedThumb(AssetEntity entity, ThumbnailSize size) {
+  final key = '${entity.id}_${size.width}x${size.height}';
+  final future = _thumbCache.remove(key) ?? entity.thumbnailDataWithSize(size);
+  _thumbCache[key] = future;
+  while (_thumbCache.length > _thumbCacheMax) {
+    _thumbCache.remove(_thumbCache.keys.first);
+  }
+  return future;
+}
+
 class AlbumGalleryPanel extends ConsumerStatefulWidget {
   const AlbumGalleryPanel({
     super.key,
@@ -89,9 +104,17 @@ class _AlbumGalleryPanelState extends ConsumerState<AlbumGalleryPanel>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    // User often toggles Photos/Videos in Settings, then returns.
-    if (state == AppLifecycleState.resumed) {
-      unawaited(_loadAssets(showSpinner: _error != null || _assets.isEmpty));
+    // Only refetch when the user may have changed Photos access in Settings
+    // (error or empty state). Otherwise keep loaded pages and scroll position,
+    // and don't re-run the permission flow here.
+    if (state == AppLifecycleState.resumed &&
+        (_error != null || _assets.isEmpty)) {
+      unawaited(
+        _loadAssets(
+          showSpinner: true,
+          clearCache: true,
+        ),
+      );
     }
   }
 
@@ -167,7 +190,15 @@ class _AlbumGalleryPanelState extends ConsumerState<AlbumGalleryPanel>
     return false;
   }
 
-  Future<void> _loadAssets({bool showSpinner = true}) async {
+  /// Bumped per load so a slower, older load (e.g. the previous filter) can't
+  /// overwrite results from the newest one.
+  int _loadGen = 0;
+
+  Future<void> _loadAssets({
+    bool showSpinner = true,
+    bool clearCache = false,
+  }) async {
+    final gen = ++_loadGen;
     if (showSpinner && mounted) {
       setState(() {
         _loading = true;
@@ -197,13 +228,15 @@ class _AlbumGalleryPanelState extends ConsumerState<AlbumGalleryPanel>
     }
 
     try {
-      // Stale MediaStore cache after toggling permission in Settings.
-      try {
-        await PhotoManager.clearFileCache();
-      } catch (_) {}
+      // Only after Settings / permission changes — not on every page load.
+      if (clearCache) {
+        try {
+          await PhotoManager.clearFileCache();
+        } catch (_) {}
+      }
 
       final page = await _fetchFirstPage();
-      if (!mounted) return;
+      if (!mounted || gen != _loadGen) return;
 
       if (page.assets.isEmpty && _limitedAccess) {
         setState(() {
@@ -356,7 +389,9 @@ class _AlbumGalleryPanelState extends ConsumerState<AlbumGalleryPanel>
 
   Future<void> _manageLimitedSelection() async {
     await PhotoManager.presentLimited(type: _requestType);
-    if (mounted) await _loadAssets(showSpinner: false);
+    if (mounted) {
+      await _loadAssets(showSpinner: false, clearCache: true);
+    }
   }
 
   RequestType get _requestType {
@@ -400,7 +435,7 @@ class _AlbumGalleryPanelState extends ConsumerState<AlbumGalleryPanel>
         showSystemPicker:
             widget.onSystemVideoPicked != null &&
             widget.filter != AlbumMediaFilter.photo,
-        onRetry: () => unawaited(_loadAssets()),
+        onRetry: () => unawaited(_loadAssets(clearCache: true)),
         onOpenSettings: () => unawaited(_openSettings()),
         onPickFiles: () => unawaited(_pickViaSystemPicker()),
       );
@@ -662,7 +697,7 @@ class _PermissionPrompt extends StatelessWidget {
 }
 
 /// Thumbnail widget for [AssetEntity].
-class GalleryAssetThumbnail extends StatelessWidget {
+class GalleryAssetThumbnail extends StatefulWidget {
   const GalleryAssetThumbnail({
     super.key,
     required this.entity,
@@ -677,10 +712,35 @@ class GalleryAssetThumbnail extends StatelessWidget {
   final BoxFit fit;
 
   @override
+  State<GalleryAssetThumbnail> createState() => _GalleryAssetThumbnailState();
+}
+
+class _GalleryAssetThumbnailState extends State<GalleryAssetThumbnail> {
+  late Future<Widget?> _future;
+
+  @override
+  void initState() {
+    super.initState();
+    _future = _buildImage();
+  }
+
+  @override
+  void didUpdateWidget(covariant GalleryAssetThumbnail oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.entity.id != widget.entity.id ||
+        oldWidget.isOriginal != widget.isOriginal ||
+        oldWidget.thumbnailSize.width != widget.thumbnailSize.width ||
+        oldWidget.thumbnailSize.height != widget.thumbnailSize.height ||
+        oldWidget.fit != widget.fit) {
+      _future = _buildImage();
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final home = context.editorHomeTheme;
     return FutureBuilder<Widget?>(
-      future: _buildImage(),
+      future: _future,
       builder: (context, snapshot) {
         if (snapshot.hasData && snapshot.data != null) {
           return snapshot.data!;
@@ -697,13 +757,28 @@ class GalleryAssetThumbnail extends StatelessWidget {
   }
 
   Future<Widget?> _buildImage() async {
-    if (isOriginal) {
-      final file = await entity.originFile;
+    // ~2x logical tile size — avoid View.of(context) from initState.
+    final cacheWidth =
+        (widget.thumbnailSize.width * 2).round().clamp(64, 512);
+    if (widget.isOriginal) {
+      final file = await widget.entity.originFile;
       if (file == null) return null;
-      return Image.file(file, fit: fit);
+      return Image.file(
+        file,
+        fit: widget.fit,
+        cacheWidth: 1080,
+        filterQuality: FilterQuality.low,
+        gaplessPlayback: true,
+      );
     }
-    final data = await entity.thumbnailDataWithSize(thumbnailSize);
+    final data = await _cachedThumb(widget.entity, widget.thumbnailSize);
     if (data == null) return null;
-    return Image.memory(data, fit: fit);
+    return Image.memory(
+      data,
+      fit: widget.fit,
+      cacheWidth: cacheWidth,
+      filterQuality: FilterQuality.low,
+      gaplessPlayback: true,
+    );
   }
 }

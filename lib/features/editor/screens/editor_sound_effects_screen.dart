@@ -53,14 +53,24 @@ class _EditorSoundEffectsScreenState
   final Set<String> _addedIds = <String>{};
   final Map<String, String> _attachedVisuals = <String, String>{};
 
+  StreamSubscription<PlayerState>? _playerSub;
+
   @override
   void initState() {
     super.initState();
+    _playerSub = _player.playerStateStream.listen((state) {
+      if (!mounted || _previewBusy) return;
+      if (state.processingState == ProcessingState.completed) {
+        unawaited(_player.pause());
+        setState(() => _previewingId = null);
+      }
+    });
     unawaited(_preloadPreviewTone());
   }
 
   @override
   void dispose() {
+    unawaited(_playerSub?.cancel());
     unawaited(_player.dispose());
     _search.dispose();
     super.dispose();

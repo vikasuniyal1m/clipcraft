@@ -1,5 +1,7 @@
 // Riverpod wiring for the editor feature.
 
+import 'dart:ui' show Size;
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/api/api_result.dart';
@@ -101,6 +103,10 @@ final liveStickerTimelineLayerProvider =
 
 /// Live text layer while dragging or scrubbing style/transform sliders.
 final liveTextLayerProvider = StateProvider<TextLayer?>((ref) => null);
+
+/// Size (logical px) of the on-screen preview canvas that text/stickers are
+/// positioned in. Export reads it so overlays land where they were placed.
+final editorPreviewCanvasSizeProvider = StateProvider<Size?>((ref) => null);
 
 /// One-shot / looping demo while browsing Text or Sticker Animation options.
 class LayerAnimationDemo {

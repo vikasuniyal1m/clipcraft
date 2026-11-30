@@ -11,6 +11,7 @@ import '../../../core/api/api_result.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/providers/core_providers.dart';
 import '../../../core/theme/editor_home_theme.dart';
+import '../../../core/utils/adaptive_layout.dart';
 import '../../../core/widgets/custom_button.dart';
 import '../../../core/widgets/custom_dialog.dart';
 import '../../../core/widgets/error_state_widget.dart';
@@ -66,6 +67,7 @@ import '../widgets/editor_music_playback_binder.dart';
 import '../widgets/editor_pip_panel.dart';
 import '../widgets/editor_playback_bar.dart';
 import '../widgets/editor_text_input_dialog.dart';
+import '../../projects/providers/projects_provider.dart';
 import '../widgets/editor_text_panel.dart';
 import '../widgets/editor_text_style_panel.dart';
 import '../widgets/editor_text_style_sheets.dart';
@@ -92,7 +94,8 @@ class EditorScreen extends ConsumerStatefulWidget {
   ConsumerState<EditorScreen> createState() => _EditorScreenState();
 }
 
-class _EditorScreenState extends ConsumerState<EditorScreen> {
+class _EditorScreenState extends ConsumerState<EditorScreen>
+    with WidgetsBindingObserver {
   /// Keeps the video controller alive across canvas/crop panel rebuilds.
   final GlobalKey _previewKey = GlobalKey();
 
@@ -155,22 +158,103 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   Timer? _filterDebounce;
   Timer? _textDebounce;
   Timer? _stickerDebounce;
+  // Pending debounced saves, flushed on dispose so a quick exit after a
+  // slider/drag doesn't silently drop the last edit.
+  VoidCallback? _flushMix;
+  VoidCallback? _flushFilter;
+  VoidCallback? _flushSticker;
+  VoidCallback? _flushText;
+  late final ProviderContainer _container;
   int _recordOriginTimelineMs = 0;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _container = ProviderScope.containerOf(context, listen: false);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       ref.read(analyticsServiceProvider).logScreenView('editor');
     });
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Flush any debounced sticker/text/filter/mix edits before the OS suspends
+    // or terminates the app so work is never lost on restart.
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached ||
+        state == AppLifecycleState.hidden) {
+      _flushPendingEdits();
+    }
+  }
+
+  void _flushPendingEdits() {
+    if (_mixDebounce?.isActive ?? false) {
+      _mixDebounce?.cancel();
+      _flushMix?.call();
+    }
+    if (_filterDebounce?.isActive ?? false) {
+      _filterDebounce?.cancel();
+      _flushFilter?.call();
+    }
+    if (_stickerDebounce?.isActive ?? false) {
+      _stickerDebounce?.cancel();
+      _flushSticker?.call();
+    }
+    if (_textDebounce?.isActive ?? false) {
+      _textDebounce?.cancel();
+      _flushText?.call();
+    }
+  }
+
+  Future<void> _saveDraftNow({bool showFeedback = true}) async {
+    _flushPendingEdits();
+    await ref.read(editorActionProvider.notifier).waitForPendingSaves();
+    final project =
+        ref.read(editorProjectProvider(widget.projectId)).asData?.value;
+    if (project != null) {
+      await ref.read(projectRepositoryProvider).saveProject(project);
+    }
+    ref.invalidate(projectsListProvider);
+    if (!mounted || !showFeedback) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text('Draft saved'),
+          duration: Duration(seconds: 1),
+        ),
+      );
+  }
+
+  Future<void> _handleBack() async {
+    _flushPendingEdits();
+    await ref.read(editorActionProvider.notifier).waitForPendingSaves();
+    ref.invalidate(projectsListProvider);
+    if (!mounted) return;
+    context.pop();
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _flushPendingEdits();
     _mixDebounce?.cancel();
     _filterDebounce?.cancel();
     _textDebounce?.cancel();
     _stickerDebounce?.cancel();
+    // These providers are global (not per-project): clear them so the next
+    // project doesn't open with this one's in-flight draft.
+    final container = _container;
+    Future.microtask(() {
+      container.read(draftPreviewLookProvider.notifier).state = null;
+      container.read(draftClipFilterProvider.notifier).state = null;
+      container.read(draftClipTintProvider.notifier).state = null;
+      container.read(liveTextLayerProvider.notifier).state = null;
+      container.read(liveStickerTimelineLayerProvider.notifier).state = null;
+      container.read(liveMixDraftProvider.notifier).state = null;
+    });
     super.dispose();
   }
 
@@ -1405,48 +1489,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     );
   }
 
-  Future<void> _splitAtPlayhead(EditorProject project) async {
-    final actions = ref.read(editorActionProvider.notifier);
-    final playhead = _playheadTimelineMs(project);
-    final audioId = ref.read(selectedAudioTrackIdProvider(project.id));
-    if (audioId != null) {
-      final ok = await actions.splitAudioTrack(
-        projectId: widget.projectId,
-        trackId: audioId,
-        playheadTimelineMs: playhead,
-      );
-      if (!mounted) return;
-      if (!ok) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Move the playhead over the clip to split'),
-          ),
-        );
-      }
-      return;
-    }
-    final clips = project.videoClips;
-    if (clips.isEmpty) return;
-    final index = ref
-        .read(selectedClipIndexProvider(project.id))
-        .clamp(0, clips.length - 1);
-    final ok = await actions.splitVideoClip(
-      projectId: widget.projectId,
-      clipId: clips[index].id,
-      playheadTimelineMs: playhead,
-    );
-    if (!mounted) return;
-    if (!ok) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Move the playhead over the clip to split'),
-        ),
-      );
-    }
-  }
-
   void _scheduleMixUpdate(VoidCallback save) {
     _mixDebounce?.cancel();
+    _flushMix = save;
     _mixDebounce = Timer(const Duration(milliseconds: 150), save);
   }
 
@@ -1517,7 +1562,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     required ClipFilterState filter,
   }) {
     _filterDebounce?.cancel();
-    _filterDebounce = Timer(const Duration(milliseconds: 120), () {
+    void save() {
       unawaited(
         ref.read(editorActionProvider.notifier).updateClipFilterState(
               projectId: widget.projectId,
@@ -1525,7 +1570,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
               filter: filter,
             ),
       );
-    });
+    }
+
+    _flushFilter = save;
+    _filterDebounce = Timer(const Duration(milliseconds: 120), save);
   }
 
   void _openText() {
@@ -1874,16 +1922,6 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     }
   }
 
-  Future<void> _reorderSelectedSticker(OverlayOrderOp op) async {
-    final selectedId = ref.read(selectedStickerLayerIdProvider(widget.projectId));
-    if (selectedId == null) return;
-    await ref.read(editorActionProvider.notifier).reorderOverlay(
-          projectId: widget.projectId,
-          overlayId: selectedId,
-          op: op,
-        );
-  }
-
   Future<void> _reorderSelectedPip(OverlayOrderOp op) async {
     final selectedId = ref.read(selectedPipLayerIdProvider(widget.projectId));
     if (selectedId == null) return;
@@ -2064,11 +2102,14 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     );
     _previewStickerAppearance(updated);
     _stickerDebounce?.cancel();
-    _stickerDebounce = Timer(const Duration(milliseconds: 120), () {
+    void save() {
       if (!mounted) return;
       final live = ref.read(liveStickerTimelineLayerProvider) ?? updated;
       unawaited(_commitStickerAppearance(live));
-    });
+    }
+
+    _flushSticker = save;
+    _stickerDebounce = Timer(const Duration(milliseconds: 120), save);
   }
 
   StickerLayer? _stickerLayerById(EditorProject project, String? selectedId) {
@@ -2649,7 +2690,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   void _scheduleTextCommit(TextLayer updated) {
     _previewTextLayer(updated);
     _textDebounce?.cancel();
-    _textDebounce = Timer(const Duration(milliseconds: 120), () async {
+    Future<void> save() async {
       if (!mounted) return;
       final latest = ref.read(liveTextLayerProvider) ?? updated;
       await ref.read(editorActionProvider.notifier).updateTextLayerComplete(
@@ -2664,7 +2705,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       if (live?.id == latest.id) {
         ref.read(liveTextLayerProvider.notifier).state = null;
       }
-    });
+    }
+
+    _flushText = () => unawaited(save());
+    _textDebounce = Timer(const Duration(milliseconds: 120), save);
   }
 
   void _updateTextTransform({
@@ -3121,8 +3165,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   Widget build(BuildContext context) {
     final home = context.editorHomeTheme;
     final projectAsync = ref.watch(editorProjectProvider(widget.projectId));
-    final editorAction = ref.watch(editorActionProvider);
-    final isImporting = editorAction.isLoading;
+    final isImporting = ref.watch(
+      editorActionProvider.select((s) => s.isLoading),
+    );
     final selectedTool = ref.watch(selectedEditorToolProvider);
     final canvasMode =
         selectedTool == EditorTool.canvas && _canvasDraft != null;
@@ -3390,16 +3435,25 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                   onRedo: () => unawaited(_redoEdit()),
                   immersivePreview: _immersivePreview,
                   onToggleImmersivePreview: _toggleImmersivePreview,
-                  onBack: () => context.pop(),
-                  onExport: () => showEditorExportSheet(
-                    context: context,
-                    ref: ref,
-                    project: project,
-                  ),
+                  onBack: () => unawaited(_handleBack()),
+                  onSave: () => unawaited(_saveDraftNow()),
+                  onExport: () {
+                    _flushPendingEdits();
+                    showEditorExportSheet(
+                      context: context,
+                      ref: ref,
+                      project: project,
+                    );
+                  },
                 ),
                 Expanded(
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    padding: EdgeInsets.symmetric(
+                      horizontal: AdaptiveLayout.s(
+                        context,
+                        AdaptiveLayout.isTablet(context) ? 24 : 8,
+                      ),
+                    ),
                     child: Stack(
                       alignment: Alignment.center,
                       children: [
@@ -3460,7 +3514,14 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                   const SizedBox(height: 4),
                   Padding(
                     padding: EdgeInsets.only(bottom: dockBottomPad),
-                    child: _wrapDockHeight(
+                    child: Align(
+                      alignment: Alignment.bottomCenter,
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth:
+                              AdaptiveLayout.editorChromeMaxWidth(context),
+                        ),
+                        child: _wrapDockHeight(
                       fill: fillDock,
                       height: maxDockHeight,
                       child: ClipRect(
@@ -4023,6 +4084,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                                             ),
                                           );
                                           if (id == null) return;
+                                          final messenger =
+                                              ScaffoldMessenger.of(context);
                                           final ok = await ref
                                               .read(
                                                 editorActionProvider.notifier,
@@ -4040,15 +4103,13 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                                                   ).notifier,
                                                 )
                                                 .state = null;
-                                            ScaffoldMessenger.of(context)
-                                                .showSnackBar(
+                                            messenger.showSnackBar(
                                               const SnackBar(
                                                 content: Text('PIP deleted'),
                                               ),
                                             );
                                           } else {
-                                            ScaffoldMessenger.of(context)
-                                                .showSnackBar(
+                                            messenger.showSnackBar(
                                               const SnackBar(
                                                 content: Text(
                                                   'Could not delete PIP',
@@ -4342,6 +4403,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                                   statusMessage: _aiStatus,
                                   errorMessage: _aiError,
                                   canAiCut: clips.isNotEmpty,
+                                  canAutoCaption: ref
+                                      .read(speechToTextRepositoryProvider)
+                                      .isConfigured,
                                   onConfirm: _clearToolDrafts,
                                   onAction: (action) => unawaited(
                                     _onAiAction(action, project),
@@ -4392,6 +4456,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                                 ),
                 ),
                   ),
+                    ),
+                      ),
                     ),
                   ),
                 ],

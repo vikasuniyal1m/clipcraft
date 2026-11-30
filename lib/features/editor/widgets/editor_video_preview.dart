@@ -216,6 +216,7 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
     final controller = _controller;
     if (controller == null) return;
     await _applyPlaybackSpeed(controller, clip);
+    if (!mounted) return;
     await ref
         .read(editorPlaybackProvider.notifier)
         .bind(
@@ -258,7 +259,7 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
     final gen = ++_controllerGen;
 
     final file = File(clip.playbackSourcePath);
-    if (!file.existsSync()) {
+    if (!await file.exists()) {
       if (!_isActiveControllerGen(gen)) return;
       // Keep the previous player (and play button) if we already have one.
       if (_controller != null) return;
@@ -426,7 +427,7 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
     }
 
     final file = File(next.playbackSourcePath);
-    if (!file.existsSync()) {
+    if (!await file.exists()) {
       if (!_isActiveNextControllerGen(gen)) return;
       final old = _nextController;
       _nextController = null;
@@ -844,7 +845,8 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
     );
     final liveStickerLayer = ref.watch(liveStickerTimelineLayerProvider);
     final liveTextLayer = ref.watch(liveTextLayerProvider);
-    final playback = ref.watch(editorPlaybackProvider);
+    // Do not watch full playback here — position ticks every frame and would
+    // rebuild filters/video stack. Overlay selects playhead itself.
     final pendingEffect = ref.watch(pendingVisualEffectProvider);
     final draftClipFilter = ref.watch(draftClipFilterProvider);
     final filterState = draftClipFilter ?? widget.clip.filter;
@@ -870,7 +872,9 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
 
     final controller = _controller;
 
-    final stack = Stack(
+    // Only the video gets the look (filter/effect): export grades the video
+    // and draws text/stickers on top, untinted, so the preview must too.
+    final videoStack = Stack(
       alignment: Alignment.center,
       fit: StackFit.expand,
       children: [
@@ -903,25 +907,25 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
               softCutMs: _kSoftCutMs,
             ),
           ),
-        _TextOverlay(
-          project: widget.project,
-          selectedTextLayerId: selectedTextLayerId,
-          selectedStickerLayerId: selectedStickerLayerId,
-          selectedPipLayerId: selectedPipLayerId,
-          isPlaying: playback.isPlaying,
-          liveStickerLayer: liveStickerLayer,
-          liveTextLayer: liveTextLayer,
-          playbackPositionMs: playback.playheadTimelineMs > 0
-              ? playback.playheadTimelineMs
-              : videoSourceToTimelineMs(
-                  clip: widget.clip,
-                  sourceMs: playback.position.inMilliseconds,
-                ),
-        ),
       ],
     );
 
-    return _LookPreview(look: look, effectId: effectId, child: stack);
+    return Stack(
+      alignment: Alignment.center,
+      fit: StackFit.expand,
+      children: [
+        _LookPreview(look: look, effectId: effectId, child: videoStack),
+        _TextOverlay(
+          project: widget.project,
+          clip: widget.clip,
+          selectedTextLayerId: selectedTextLayerId,
+          selectedStickerLayerId: selectedStickerLayerId,
+          selectedPipLayerId: selectedPipLayerId,
+          liveStickerLayer: liveStickerLayer,
+          liveTextLayer: liveTextLayer,
+        ),
+      ],
+    );
   }
 }
 
@@ -960,13 +964,26 @@ class _TransitionPreviewState extends State<_TransitionPreview>
   @override
   void initState() {
     super.initState();
-    _ticker = createTicker(_onTick)..start();
+    // Start only near a transition — idle vsync ticks burn frames for nothing.
+    _ticker = createTicker(_onTick);
   }
 
   @override
   void dispose() {
     _ticker.dispose();
     super.dispose();
+  }
+
+  void _ensureTicker({required bool needed}) {
+    if (needed) {
+      if (!_ticker.isActive) {
+        _lastTick = Duration.zero;
+        _ticker.start();
+      }
+    } else if (_ticker.isActive) {
+      _ticker.stop();
+      _lastTick = Duration.zero;
+    }
   }
 
   void _onTick(Duration elapsed) {
@@ -981,6 +998,7 @@ class _TransitionPreviewState extends State<_TransitionPreview>
       if (_smoothT != _targetT) {
         setState(() => _smoothT = _targetT);
       }
+      _ensureTicker(needed: false);
       return;
     }
     setState(() => _smoothT = next);
@@ -1018,6 +1036,13 @@ class _TransitionPreviewState extends State<_TransitionPreview>
   @override
   Widget build(BuildContext context) {
     _targetT = _rawProgress();
+    final drifting = (_targetT - _smoothT).abs() > 0.002 || _targetT > 0.001;
+    final needTicker = drifting && widget.nextClip != null;
+    if (needTicker != _ticker.isActive) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _ensureTicker(needed: needTicker);
+      });
+    }
     final current = _CroppedPlayer(
       controller: widget.controller,
       clip: widget.clip,
@@ -1308,10 +1333,13 @@ class _LookPreviewState extends State<_LookPreview>
       animation: _pulse,
       builder: (context, _) {
         final t = _pulse.value;
-        Widget framed = ColorFiltered(
-          colorFilter: ColorFilter.matrix(gradeLook.colorMatrix()),
-          child: widget.child,
-        );
+        final gradeMatrix = gradeLook.colorMatrix();
+        Widget framed = _isIdentityColorMatrix(gradeMatrix)
+            ? widget.child
+            : ColorFiltered(
+                colorFilter: ColorFilter.matrix(gradeMatrix),
+                child: widget.child,
+              );
         if (vig > 0.01) {
           framed = Stack(
             fit: StackFit.passthrough,
@@ -1566,7 +1594,7 @@ class _LookPreviewState extends State<_LookPreview>
           transform: Matrix4.identity()
             ..setEntry(0, 1, skew)
             ..setEntry(1, 0, -skew * 0.6)
-            ..scale(1.0 + 0.04 * t),
+            ..scaleByDouble(1.0 + 0.04 * t, 1.0 + 0.04 * t, 1.0 + 0.04 * t, 1.0),
           child: ColorFiltered(
             colorFilter: ColorFilter.matrix(<double>[
               1.05 + 0.05 * t,
@@ -1812,7 +1840,7 @@ class _ScanlinePainter extends CustomPainter {
     final paint = Paint()
       ..color = Colors.black.withValues(alpha: 0.18)
       ..strokeWidth = 1;
-    final step = 3.0;
+    const step = 3.0;
     final dy = offset * step;
     for (var y = -step + dy; y < size.height; y += step) {
       canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
@@ -1846,31 +1874,48 @@ class _MeshPainter extends CustomPainter {
 class _TextOverlay extends ConsumerWidget {
   const _TextOverlay({
     required this.project,
+    required this.clip,
     required this.selectedTextLayerId,
     required this.selectedStickerLayerId,
     required this.selectedPipLayerId,
-    required this.playbackPositionMs,
-    this.isPlaying = false,
     this.liveStickerLayer,
     this.liveTextLayer,
   });
 
   final EditorProject project;
+  final VideoClip clip;
   final String? selectedTextLayerId;
   final String? selectedStickerLayerId;
   final String? selectedPipLayerId;
-  final int playbackPositionMs;
-  final bool isPlaying;
   final StickerLayer? liveStickerLayer;
   final TextLayer? liveTextLayer;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final isPlaying = ref.watch(
+      editorPlaybackProvider.select((s) => s.isPlaying),
+    );
+    final playbackPositionMs = ref.watch(
+      editorPlaybackProvider.select((s) {
+        if (s.playheadTimelineMs > 0) return s.playheadTimelineMs;
+        return videoSourceToTimelineMs(
+          clip: clip,
+          sourceMs: s.position.inMilliseconds,
+        );
+      }),
+    );
     return LayoutBuilder(
       builder: (context, constraints) {
         final canvasSize = Size(constraints.maxWidth, constraints.maxHeight);
         if (canvasSize.width <= 0 || canvasSize.height <= 0) {
           return const SizedBox.shrink();
+        }
+
+        if (ref.read(editorPreviewCanvasSizeProvider) != canvasSize) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            ref.read(editorPreviewCanvasSizeProvider.notifier).state =
+                canvasSize;
+          });
         }
 
         final textById = {
@@ -2083,6 +2128,27 @@ class _TransformablePipLayer extends StatefulWidget {
   State<_TransformablePipLayer> createState() => _TransformablePipLayerState();
 }
 
+/// Positive file-existence results only, so the per-tick build doesn't hit disk.
+/// True when [m] (a 4x5 color matrix) is the identity, so wrapping in
+/// ColorFiltered would only add a compositing layer with no visible effect.
+bool _isIdentityColorMatrix(List<double> m) {
+  if (m.length != 20) return false;
+  for (var i = 0; i < 20; i++) {
+    final expected = (i % 6 == 0) ? 1.0 : 0.0;
+    if ((m[i] - expected).abs() > 1e-6) return false;
+  }
+  return true;
+}
+
+final Map<String, bool> _pipFileExistsCache = {};
+
+bool _pipFileExists(String path) {
+  if (_pipFileExistsCache[path] == true) return true;
+  final exists = File(path).existsSync();
+  if (exists) _pipFileExistsCache[path] = true;
+  return exists;
+}
+
 class _TransformablePipLayerState extends State<_TransformablePipLayer> {
   VideoPlayerController? _controller;
   Offset _dragStart = Offset.zero;
@@ -2097,16 +2163,21 @@ class _TransformablePipLayerState extends State<_TransformablePipLayer> {
     }
   }
 
+  /// Bumped on every (re)init so an older in-flight init can't attach a second
+  /// decoder after the layer's source changed.
+  int _initGen = 0;
+
   Future<void> _initPlayer() async {
     if (widget.layer.isImage) return;
     final path = widget.layer.sourcePath;
     if (!File(path).existsSync()) return;
+    final gen = ++_initGen;
     final controller = VideoPlayerController.file(File(path));
     try {
       await controller.initialize();
       await controller.setVolume(0);
       await controller.setLooping(false);
-      if (!mounted) {
+      if (!mounted || gen != _initGen) {
         await controller.dispose();
         return;
       }
@@ -2141,6 +2212,7 @@ class _TransformablePipLayerState extends State<_TransformablePipLayer> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.layer.isImage != widget.layer.isImage ||
         oldWidget.layer.sourcePath != widget.layer.sourcePath) {
+      _initGen++; // cancel any in-flight init for the old source
       _controller?.dispose();
       _controller = null;
       if (!widget.layer.isImage) {
@@ -2181,15 +2253,25 @@ class _TransformablePipLayerState extends State<_TransformablePipLayer> {
     };
   }
 
-  Widget _mediaChild(PipLayer layer, VideoPlayerController? controller) {
+  Widget _mediaChild(
+    PipLayer layer,
+    VideoPlayerController? controller, {
+    required int cacheWidth,
+  }) {
     final inset = layer.cropInset.clamp(0.0, 0.4);
     final scale = 1.0 / (1.0 - 2 * inset).clamp(0.2, 1.0);
 
     Widget content;
     if (layer.isImage) {
       final path = layer.sourcePath;
-      content = File(path).existsSync()
-          ? Image.file(File(path), fit: BoxFit.cover)
+      content = _pipFileExists(path)
+          ? Image.file(
+              File(path),
+              fit: BoxFit.cover,
+              cacheWidth: cacheWidth,
+              filterQuality: FilterQuality.low,
+              gaplessPlayback: true,
+            )
           : const ColoredBox(
               color: Color(0xFF222222),
               child: Center(
@@ -2207,8 +2289,14 @@ class _TransformablePipLayerState extends State<_TransformablePipLayer> {
       );
     } else {
       final thumb = layer.thumbnailPath;
-      content = thumb != null && File(thumb).existsSync()
-          ? Image.file(File(thumb), fit: BoxFit.cover)
+      content = thumb != null && _pipFileExists(thumb)
+          ? Image.file(
+              File(thumb),
+              fit: BoxFit.cover,
+              cacheWidth: cacheWidth,
+              filterQuality: FilterQuality.low,
+              gaplessPlayback: true,
+            )
           : const ColoredBox(
               color: Color(0xFF222222),
               child: Center(
@@ -2301,7 +2389,14 @@ class _TransformablePipLayerState extends State<_TransformablePipLayer> {
               clipBehavior: Clip.antiAlias,
               child: _maskClip(
                 layer: layer,
-                child: _mediaChild(layer, controller),
+                child: _mediaChild(
+                  layer,
+                  controller,
+                  cacheWidth: (width *
+                          MediaQuery.devicePixelRatioOf(context))
+                      .round()
+                      .clamp(64, 1080),
+                ),
               ),
             ),
           ),

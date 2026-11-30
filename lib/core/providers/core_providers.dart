@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../api/api_service.dart';
 import '../api/dio_client.dart';
+import '../constants/firebase_config.dart';
 import '../services/analytics_service.dart';
 import '../services/permission_service.dart';
 import '../utils/local_storage.dart';
@@ -31,7 +32,7 @@ final apiServiceProvider = Provider<ApiService>((ref) {
 
 /// Shared [AnalyticsService] wrapping Firebase Analytics.
 final analyticsServiceProvider = Provider<AnalyticsService>((ref) {
-  return AnalyticsService();
+  return AnalyticsService(enabled: firebaseEnabled);
 });
 
 /// Shared [PermissionService] for camera / gallery / notifications.

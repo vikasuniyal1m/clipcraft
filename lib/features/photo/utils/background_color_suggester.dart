@@ -9,11 +9,9 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/painting.dart' show HSLColor, Color;
 
-/// Samples [cutoutImagePath] (a selfie-cutout PNG with a transparent
-/// background) for its subject's dominant color and returns a
-/// complementary ARGB background color. Returns null if the image has no
-/// opaque pixels to sample (shouldn't happen for a real cutout).
-Future<int?> suggestComplementaryBackground(String cutoutImagePath) async {
+/// Samples [cutoutImagePath] and returns the average opaque subject color.
+/// Returns null if the image has no opaque pixels to sample.
+Future<Color?> _averageSubjectColor(String cutoutImagePath) async {
   final bytes = await File(cutoutImagePath).readAsBytes();
   final codec = await ui.instantiateImageCodec(bytes);
   final frame = await codec.getNextFrame();
@@ -34,7 +32,7 @@ Future<int?> suggestComplementaryBackground(String cutoutImagePath) async {
   for (var i = 0; i < pixelCount; i += step) {
     final o = i * 4;
     final alpha = pixels[o + 3];
-    if (alpha < 128) continue; // skip transparent background pixels
+    if (alpha < 128) continue;
     sumR += pixels[o];
     sumG += pixels[o + 1];
     sumB += pixels[o + 2];
@@ -42,15 +40,49 @@ Future<int?> suggestComplementaryBackground(String cutoutImagePath) async {
   }
   if (count == 0) return null;
 
-  final subjectColor = Color.fromARGB(
+  return Color.fromARGB(
     255,
     (sumR / count).round(),
     (sumG / count).round(),
     (sumB / count).round(),
   );
+}
 
-  // Complementary hue (opposite side of the color wheel) with a lighter,
-  // softer tone so it reads as a backdrop, not another foreground object.
+/// Suggests a palette-matched gradient preset for a cutout subject using the
+/// subject's dominant hue, then falls back to a complementary plain color.
+Future<String?> suggestBackgroundPreset(String cutoutImagePath) async {
+  final subjectColor = await _averageSubjectColor(cutoutImagePath);
+  if (subjectColor == null) return null;
+
+  final hsl = HSLColor.fromColor(subjectColor);
+  final hue = hsl.hue;
+  final isLight = hsl.lightness > 0.68;
+  final isWarm = hue < 60 || hue > 330;
+  final isCool = hue > 150 && hue < 260;
+
+  if (isWarm) {
+    return isLight ? 'grad_candy' : 'grad_fire';
+  }
+  if (isCool) {
+    return isLight ? 'aes_sky' : 'grad_ocean';
+  }
+  if (hue > 70 && hue < 150) {
+    return isLight ? 'aes_mint' : 'grad_forest';
+  }
+  if (hue > 260 && hue < 320) {
+    return isLight ? 'aes_lavender' : 'grad_royal';
+  }
+  return isLight ? 'aes_cream' : 'grad_mono';
+}
+
+/// Samples [cutoutImagePath] (a selfie-cutout PNG with a transparent
+/// background) for its subject's dominant color and returns a
+/// complementary ARGB background color. Returns null if the image has no
+/// opaque pixels to sample (shouldn't happen for a real cutout).
+Future<int?> suggestComplementaryBackground(String cutoutImagePath) async {
+  final subjectColor = await _averageSubjectColor(cutoutImagePath);
+  if (subjectColor == null) return null;
+
   final hsl = HSLColor.fromColor(subjectColor);
   final complementary = hsl
       .withHue((hsl.hue + 180) % 360)

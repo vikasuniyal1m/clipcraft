@@ -13,6 +13,7 @@ class EditorTopBar extends StatelessWidget {
     required this.canExport,
     required this.onBack,
     required this.onExport,
+    this.onSave,
     this.canUndo = false,
     this.canRedo = false,
     this.onUndo,
@@ -32,6 +33,9 @@ class EditorTopBar extends StatelessWidget {
 
   /// Opens the existing export sheet.
   final VoidCallback onExport;
+
+  /// Explicitly saves the current project draft to disk.
+  final VoidCallback? onSave;
 
   final bool canUndo;
   final bool canRedo;
@@ -106,6 +110,13 @@ class EditorTopBar extends StatelessWidget {
                       : Icons.fullscreen_rounded,
                   color: _onBar,
                   onPressed: onToggleImmersivePreview,
+                ),
+              if (onSave != null)
+                _barIcon(
+                  tooltip: 'Save draft',
+                  icon: Icons.save_outlined,
+                  color: _onBar,
+                  onPressed: onSave,
                 ),
               TextButton(
                 onPressed: canExport ? onExport : null,

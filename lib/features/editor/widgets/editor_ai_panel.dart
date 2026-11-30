@@ -54,6 +54,7 @@ class EditorAiPanel extends StatelessWidget {
     this.statusMessage,
     this.errorMessage,
     this.canAiCut = true,
+    this.canAutoCaption = true,
   });
 
   final VoidCallback onConfirm;
@@ -81,6 +82,9 @@ class EditorAiPanel extends StatelessWidget {
 
   /// False when no clip is selected or the clip cannot be analysed.
   final bool canAiCut;
+
+  /// False when the speech-to-text service is not configured.
+  final bool canAutoCaption;
 
   @override
   Widget build(BuildContext context) {
@@ -144,7 +148,7 @@ class EditorAiPanel extends StatelessWidget {
                         color: home.actionPhotoColor,
                         iconSize: 42,
                         showAddBadge: false,
-                        enabled: !busy,
+                        enabled: !busy && canAutoCaption,
                         selected: busyAction == EditorAiAction.autoCaption,
                         onTap: () => onAction(EditorAiAction.autoCaption),
                       ),
@@ -248,6 +252,18 @@ class EditorAiPanel extends StatelessWidget {
                 value: progress <= 0 ? null : progress.clamp(0.05, 1),
                 color: home.linkTextColor,
                 backgroundColor: home.linkTextColor.withValues(alpha: 0.18),
+              ),
+            ],
+            if (!canAutoCaption && !busy) ...[
+              const SizedBox(height: 6),
+              Text(
+                'Auto Caption needs a speech service key before it can run.',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: home.actionLabelColor,
+                  fontSize: 11,
+                ),
               ),
             ],
             if (statusMessage != null && statusMessage!.isNotEmpty) ...[

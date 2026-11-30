@@ -112,8 +112,9 @@ void main() {
         project: project,
         settings: const ExportSettings(),
       );
-      expect(data.videoSegments!.length, 1);
-      expect(data.videoSegments!.single.transition, isNull);
+      final clips = data.videoSegments ?? data.composition!.layers.first.clips;
+      expect(clips.length, 1);
+      expect(clips.single.transition, isNull);
     });
 
     test('stickerExportLayout centers Alignment(0,0) on canvas mid', () {
@@ -128,7 +129,7 @@ void main() {
         outputWidth: 1080,
         outputHeight: 1920,
       );
-      final size = 1080 * 0.15;
+      const size = 1080 * 0.15;
       expect(layout.size.width, closeTo(size, 0.01));
       expect(layout.offset.dx, closeTo(1080 / 2 - size / 2, 0.01));
       expect(layout.offset.dy, closeTo(1920 / 2 - size / 2, 0.01));
@@ -189,7 +190,12 @@ void main() {
       expect(gif.startTime, const Duration(milliseconds: 500));
       expect(gif.endTime, const Duration(milliseconds: 2500));
       expect(gif.rotation, closeTo(1.5707963267948966, 0.001));
-      expect(gif.size!.width, closeTo(1080 * 0.15 * 1.5, 0.01));
+      // 72 logical px box at scale 1.5; no preview size → 360dp-wide fallback.
+      expect(gif.size!.width, closeTo(72 * (1080 / 360) * 1.5, 0.01));
+      expect(
+        gif.offset!.dx + gif.size!.width / 2,
+        closeTo(1080 / 2, 0.01),
+      );
       expect(gif.image.networkUrl, 'https://example.com/cat.gif');
 
       final png = data.imageLayers!.firstWhere((l) => !l.loop);

@@ -176,7 +176,7 @@ void main() {
       expect(imported.isLocalFile, isTrue);
       expect(asset.isLocalFile, isFalse);
       expect(
-        sticker_model.Sticker(
+        const sticker_model.Sticker(
           id: 'emoji_1',
           name: 'Grin',
           source: '😀',

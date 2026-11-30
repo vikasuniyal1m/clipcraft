@@ -206,8 +206,12 @@ class EditorPreviewPlayButton extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final playback = ref.watch(editorPlaybackProvider);
-    final playActive = playback.isReady || playback.isPlaying;
+    final flags = ref.watch(
+      editorPlaybackProvider.select(
+        (s) => (isReady: s.isReady, isPlaying: s.isPlaying),
+      ),
+    );
+    final playActive = flags.isReady || flags.isPlaying;
     final pad = compact ? 8.0 : 16.0;
     final iconSize = compact ? 26.0 : 40.0;
 
@@ -235,7 +239,7 @@ class EditorPreviewPlayButton extends ConsumerWidget {
           child: Padding(
             padding: EdgeInsets.all(pad),
             child: Icon(
-              playback.isPlaying
+              flags.isPlaying
                   ? Icons.pause_rounded
                   : Icons.play_arrow_rounded,
               size: iconSize,

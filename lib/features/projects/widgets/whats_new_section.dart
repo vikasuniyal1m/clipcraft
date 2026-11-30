@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../../../core/constants/app_constants.dart';
 import '../../../core/theme/editor_home_theme.dart';
+import '../../../core/utils/adaptive_layout.dart';
 
 /// Compact What's New row — all cards fit on one phone screen.
 class WhatsNewSection extends StatelessWidget {
@@ -61,16 +62,19 @@ class WhatsNewSection extends StatelessWidget {
             ),
           ],
         ),
-        const SizedBox(height: 12),
+        SizedBox(height: AdaptiveLayout.s(context, 12)),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             for (var i = 0; i < items.length; i++) ...[
-              if (i > 0) const SizedBox(width: 10),
+              if (i > 0) SizedBox(width: AdaptiveLayout.s(context, 10)),
               Expanded(
                 child: _FeatureImageCard(
                   item: items[i],
-                  imageHeight: home.whatsNewCardHeight,
+                  imageHeight: AdaptiveLayout.s(
+                    context,
+                    home.whatsNewCardHeight,
+                  ),
                 ),
               ),
             ],
@@ -101,14 +105,18 @@ class _FeatureImageCard extends StatelessWidget {
         SizedBox(
           height: imageHeight,
           child: ClipRRect(
-            borderRadius: BorderRadius.circular(home.featureCardRadius),
+            borderRadius: BorderRadius.circular(
+              AdaptiveLayout.s(context, home.featureCardRadius),
+            ),
             child: Stack(
               fit: StackFit.expand,
               children: [
                 CachedNetworkImage(
                   imageUrl: item.imageUrl,
                   fit: BoxFit.cover,
-                  memCacheWidth: 320,
+                  memCacheWidth: (AdaptiveLayout.s(context, 160) *
+                          MediaQuery.devicePixelRatioOf(context))
+                      .round(),
                   placeholder: (context, url) => _GradientFallback(
                     gradient: item.fallbackGradient,
                   ),

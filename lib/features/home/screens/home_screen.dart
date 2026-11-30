@@ -11,6 +11,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/api/api_result.dart';
+import '../../../core/constants/firebase_config.dart';
 import '../../../core/providers/core_providers.dart';
 import '../../../core/widgets/custom_app_bar.dart';
 import '../../../core/widgets/empty_state_widget.dart';
@@ -51,7 +52,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       appBar: CustomAppBar(
         title: 'Home',
         actions: [
-          if (kDebugMode)
+          if (kDebugMode && firebaseEnabled)
             IconButton(
               tooltip: 'Test Crashlytics crash',
               onPressed: () async {

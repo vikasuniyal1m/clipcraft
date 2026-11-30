@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../../core/constants/app_constants.dart';
 import '../../../core/theme/editor_home_theme.dart';
+import '../../../core/utils/adaptive_layout.dart';
 
 /// Primary create actions on the editor home screen.
 class CreateNewSection extends StatelessWidget {
@@ -40,46 +41,62 @@ class CreateNewSection extends StatelessWidget {
           'CREATE NEW',
           style: home.sectionLabelStyle(textTheme),
         ),
-        const SizedBox(height: 12),
-        DecoratedBox(
-          decoration: BoxDecoration(
-            color: home.createCardColor,
-            borderRadius: BorderRadius.circular(home.createCardRadius),
-            boxShadow: [
-              BoxShadow(
-                color: home.cardShadowColor,
-                blurRadius: 20,
-                offset: const Offset(0, 8),
-              ),
-            ],
-          ),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(
-              vertical: AppConstants.defaultPadding,
-              horizontal: AppConstants.compactPadding,
+        SizedBox(height: AdaptiveLayout.s(context, 12)),
+        Align(
+          alignment: Alignment.center,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: AdaptiveLayout.createCardMaxWidth(context),
             ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: [
-                _CreateActionButton(
-                  label: 'Video',
-                  icon: Icons.movie_creation_outlined,
-                  circleColor: home.actionVideoColor,
-                  onTap: isBusy ? null : onVideoTap,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: home.createCardColor,
+                borderRadius: BorderRadius.circular(
+                  AdaptiveLayout.s(context, home.createCardRadius),
                 ),
-                _CreateActionButton(
-                  label: 'Photo',
-                  icon: Icons.image_outlined,
-                  circleColor: home.actionPhotoColor,
-                  onTap: isBusy ? null : onPhotoTap,
+                boxShadow: [
+                  BoxShadow(
+                    color: home.cardShadowColor,
+                    blurRadius: AdaptiveLayout.s(context, 20),
+                    offset: Offset(0, AdaptiveLayout.s(context, 8)),
+                  ),
+                ],
+              ),
+              child: Padding(
+                padding: EdgeInsets.symmetric(
+                  vertical: AdaptiveLayout.s(
+                    context,
+                    AppConstants.defaultPadding,
+                  ),
+                  horizontal: AdaptiveLayout.s(
+                    context,
+                    AppConstants.compactPadding,
+                  ),
                 ),
-                _CreateActionButton(
-                  label: 'Collage',
-                  icon: Icons.dashboard_customize_outlined,
-                  circleColor: home.actionCollageColor,
-                  onTap: isBusy ? null : onCollageTap,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                  children: [
+                    _CreateActionButton(
+                      label: 'Video',
+                      icon: Icons.movie_creation_outlined,
+                      circleColor: home.actionVideoColor,
+                      onTap: isBusy ? null : onVideoTap,
+                    ),
+                    _CreateActionButton(
+                      label: 'Photo',
+                      icon: Icons.image_outlined,
+                      circleColor: home.actionPhotoColor,
+                      onTap: isBusy ? null : onPhotoTap,
+                    ),
+                    _CreateActionButton(
+                      label: 'Collage',
+                      icon: Icons.dashboard_customize_outlined,
+                      circleColor: home.actionCollageColor,
+                      onTap: isBusy ? null : onCollageTap,
+                    ),
+                  ],
                 ),
-              ],
+              ),
             ),
           ),
         ),
@@ -106,17 +123,19 @@ class _CreateActionButton extends StatelessWidget {
     final home = context.editorHomeTheme;
     final textTheme = Theme.of(context).textTheme;
 
+    final circle = AdaptiveLayout.s(context, home.actionCircleSize);
+    final iconSize = AdaptiveLayout.s(context, 32);
     return Material(
       color: Colors.transparent,
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(home.actionCircleSize),
+        borderRadius: BorderRadius.circular(circle),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Container(
-              width: home.actionCircleSize,
-              height: home.actionCircleSize,
+              width: circle,
+              height: circle,
               decoration: BoxDecoration(
                 color: onTap == null
                     ? circleColor.withValues(alpha: 0.45)
@@ -125,19 +144,20 @@ class _CreateActionButton extends StatelessWidget {
                 boxShadow: [
                   BoxShadow(
                     color: circleColor.withValues(alpha: 0.35),
-                    blurRadius: 12,
-                    offset: const Offset(0, 4),
+                    blurRadius: AdaptiveLayout.s(context, 12),
+                    offset: Offset(0, AdaptiveLayout.s(context, 4)),
                   ),
                 ],
               ),
-              child: Icon(icon, color: home.actionIconColor, size: 32),
+              child: Icon(icon, color: home.actionIconColor, size: iconSize),
             ),
-            const SizedBox(height: 10),
+            SizedBox(height: AdaptiveLayout.s(context, 10)),
             Text(
               label,
               style: textTheme.bodyMedium?.copyWith(
                 color: home.actionLabelColor,
                 fontWeight: FontWeight.w500,
+                fontSize: AdaptiveLayout.s(context, 14),
               ),
             ),
           ],

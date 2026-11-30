@@ -1,6 +1,7 @@
 // Loads audio waveform peaks via PVE (mobile/macOS) or FFmpeg (fallback).
 
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:ffmpeg_kit_flutter_new/ffmpeg_kit.dart';
@@ -16,6 +17,16 @@ class WaveformRepository {
   WaveformRepository();
 
   final Map<String, WaveformPeaks> _cache = {};
+
+  static const _maxCachedTracks = 24;
+
+  void _remember(String path, WaveformPeaks value) {
+    _cache.remove(path);
+    _cache[path] = value;
+    while (_cache.length > _maxCachedTracks) {
+      _cache.remove(_cache.keys.first);
+    }
+  }
   final Map<String, Future<WaveformPeaks>> _inFlight = {};
 
   /// Gives up on the native generator after this and falls back to FFmpeg.
@@ -52,7 +63,7 @@ class WaveformRepository {
     if (_pveWaveformSupported) {
       final native = await _tryPve(path);
       if (native != null) {
-        _cache[path] = native;
+        _remember(path, native);
         return native;
       }
     }
@@ -60,7 +71,7 @@ class WaveformRepository {
     // Only successes are cached, so a source that fails once can be retried.
     try {
       final result = await _loadWithFfmpeg(path).timeout(_ffmpegTimeout);
-      if (result.isUsable) _cache[path] = result;
+      if (result.isUsable) _remember(path, result);
       return result;
     } catch (_) {
       return WaveformPeaks.empty;
@@ -132,10 +143,12 @@ class WaveformRepository {
         return WaveformPeaks.empty;
       }
       final bytes = await pcmFile.readAsBytes();
-      final peaks = peaksFromPcmS16le(
-        pcmBytes: bytes,
-        sampleRate: sampleRate,
-        samplesPerSecond: kWaveformSamplesPerSecond,
+      final peaks = await Isolate.run(
+        () => peaksFromPcmS16le(
+          pcmBytes: bytes,
+          sampleRate: sampleRate,
+          samplesPerSecond: kWaveformSamplesPerSecond,
+        ),
       );
       final durationMs =
           ((bytes.length ~/ 2) / sampleRate * 1000).round();

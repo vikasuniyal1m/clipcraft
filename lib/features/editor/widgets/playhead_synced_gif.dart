@@ -1,5 +1,6 @@
 // Playhead-synced GIF decoder for sticker preview.
 
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -43,13 +44,43 @@ class GifTimeline {
 
   static final Map<String, Future<GifTimeline>> _cache = {};
 
+  /// Most GIF timelines kept decoded at once; older ones are dropped (their
+  /// frames are released once no widget references them).
+  static const int _maxCached = 6;
+
   static Future<GifTimeline> load(String source) {
-    return _cache.putIfAbsent(source, () => decode(source));
+    final cached = _cache.remove(source);
+    if (cached != null) {
+      _cache[source] = cached; // refresh LRU position
+      return cached;
+    }
+    final future = decode(source);
+    _cache[source] = future;
+    // Don't keep failed loads, so a retry can succeed.
+    unawaited(
+      future.then<void>(
+        (_) {},
+        onError: (Object _) {
+          _cache.remove(source);
+        },
+      ),
+    );
+    while (_cache.length > _maxCached) {
+      _cache.remove(_cache.keys.first);
+    }
+    return future;
   }
+
+  /// Frames are decoded at sticker size (72dp, ~3x for density) instead of the
+  /// GIF's native resolution, which can be many MB per frame.
+  static const int _decodeWidth = 216;
 
   static Future<GifTimeline> decode(String source) async {
     final bytes = await _readBytes(source);
-    final codec = await ui.instantiateImageCodec(bytes);
+    final codec = await ui.instantiateImageCodec(
+      bytes,
+      targetWidth: _decodeWidth,
+    );
     final frames = <GifFrameData>[];
     var total = 0;
     for (var i = 0; i < codec.frameCount; i++) {
@@ -67,9 +98,19 @@ class GifTimeline {
 
   static Future<Uint8List> _readBytes(String source) async {
     if (source.startsWith('http://') || source.startsWith('https://')) {
-      final request = await HttpClient().getUrl(Uri.parse(source));
-      final response = await request.close();
-      return consolidateHttpClientResponseBytes(response);
+      final client = HttpClient()
+        ..connectionTimeout = const Duration(seconds: 10);
+      try {
+        final request = await client
+            .getUrl(Uri.parse(source))
+            .timeout(const Duration(seconds: 15));
+        final response = await request.close().timeout(
+              const Duration(seconds: 20),
+            );
+        return await consolidateHttpClientResponseBytes(response);
+      } finally {
+        client.close(force: true);
+      }
     }
     final file = File(source);
     return file.readAsBytes();

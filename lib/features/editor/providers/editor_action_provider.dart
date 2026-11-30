@@ -1607,7 +1607,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
     required String projectId,
     required String text,
     required int timelineStartMs,
-    int durationMs = 3000,
+    int? durationMs,
   }) async {
     state = const AsyncLoading();
 
@@ -1625,7 +1625,8 @@ class EditorActionNotifier extends AsyncNotifier<void> {
           id: TextLayer.newId(),
           text: text,
           timelineStartMs: timelineStartMs,
-          durationMs: durationMs,
+          durationMs:
+              durationMs ?? _defaultOverlayDurationMs(data, timelineStartMs),
           x: 0.0,
           y: -0.22,
           alignment: 'center',
@@ -1877,8 +1878,11 @@ class EditorActionNotifier extends AsyncNotifier<void> {
     layers[index] = layer;
     // Optimistic memory first — next drag sees this immediately, no lag.
     _textLayersMemory[projectId] = layers;
-    final saveResult =
-        await _persist(projectId, project.copyWith(textLayers: layers));
+    final saveResult = await _persist(
+      projectId,
+      project.copyWith(textLayers: layers),
+      keepTextMemory: true,
+    );
     switch (saveResult) {
       case Success():
         // Soft refresh — do NOT await; keeps drag/switch buttery.
@@ -2329,7 +2333,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
     required String projectId,
     required String stickerId,
     required int timelineStartMs,
-    int durationMs = 3000,
+    int? durationMs,
   }) async {
     state = const AsyncLoading();
 
@@ -2367,7 +2371,8 @@ class EditorActionNotifier extends AsyncNotifier<void> {
           id: StickerLayer.newId(),
           stickerId: stickerId,
           timelineStartMs: timelineStartMs,
-          durationMs: durationMs,
+          durationMs:
+              durationMs ?? _defaultOverlayDurationMs(data, timelineStartMs),
           glyph: glyph,
           sourcePath: sourcePath,
           isAnimated: isAnimated,
@@ -2830,7 +2835,7 @@ class EditorActionNotifier extends AsyncNotifier<void> {
       return (
         captionCount: 0,
         errorMessage:
-            'Auto Caption needs a speech key. Add STT_API_KEY to your .env file.',
+            'Auto Caption needs a speech service key before it can run.',
         warningMessage: null,
       );
     }
@@ -3591,19 +3596,45 @@ class EditorActionNotifier extends AsyncNotifier<void> {
     }
   }
 
+  /// Tail of the save queue — saves run strictly one after another so two
+  /// overlapping edits can't interleave their history read and file write.
+  Future<void> _saveTail = Future<void>.value();
+
+  /// Waits for any in-flight project save to finish (used before export).
+  Future<void> waitForPendingSaves() => _saveTail;
+
+  int _defaultOverlayDurationMs(EditorProject project, int startMs) {
+    final timelineEndMs = project.videoClips.fold<int>(0, (max, clip) {
+      final end = clip.timelineStartMs + clip.visibleDurationMs;
+      return end > max ? end : max;
+    });
+    final remaining = timelineEndMs - startMs;
+    return remaining >= 500 ? remaining : 3000;
+  }
+
   Future<Result<EditorProject>> _persist(
     String projectId,
     EditorProject updated, {
     bool recordHistory = true,
-  }) async {
-    if (recordHistory) {
-      final existing =
-          await ref.read(projectRepositoryProvider).getProject(projectId);
-      if (existing case Success(:final data)) {
-        ref.read(editorHistoryProvider(projectId).notifier).pushUndo(data);
+    bool keepTextMemory = false,
+  }) {
+    // The drag cache mirrors the text layers last written by a text edit.
+    // Any other save (delete, duplicate, add, …) makes it stale, and a later
+    // text drag would write the stale list back and resurrect removed layers.
+    if (!keepTextMemory) _textLayersMemory.remove(projectId);
+
+    final run = _saveTail.then((_) async {
+      if (recordHistory) {
+        final existing =
+            await ref.read(projectRepositoryProvider).getProject(projectId);
+        if (existing case Success(:final data)) {
+          ref.read(editorHistoryProvider(projectId).notifier).pushUndo(data);
+        }
       }
-    }
-    return ref.read(projectRepositoryProvider).saveProject(updated);
+      return ref.read(projectRepositoryProvider).saveProject(updated);
+    });
+    _saveTail = run.then<void>((_) {}, onError: (_) {});
+    return run;
   }
 
   /// Reverts the last committed edit.

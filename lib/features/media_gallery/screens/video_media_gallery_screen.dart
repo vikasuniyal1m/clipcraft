@@ -52,12 +52,21 @@ class _VideoMediaGalleryScreenState
       return;
     }
 
-    final ready = await prepare(project);
+    EditorProject? ready;
+    try {
+      ready = await prepare(project);
+    } catch (_) {
+      ready = null;
+    }
     if (!mounted) return;
     setState(() => _busy = false);
     if (ready != null) {
       ref.invalidate(projectsListProvider);
       context.pushReplacement(AppRoutes.editorPath(ready.id));
+    } else {
+      // Don't leave a half-created, empty project behind after a failed import.
+      await ref.read(projectActionProvider.notifier).deleteProject(project.id);
+      ref.invalidate(projectsListProvider);
     }
   }
 
@@ -158,8 +167,11 @@ class _VideoMediaGalleryScreenState
     );
   }
 
-  Future<void> _onMaterialClip(MaterialClipItem _) async {
-    await _createProjectAndOpen(prepare: (project) async => project);
+  void _onMaterialClip(MaterialClipItem _) {
+    // Material clips aren't wired into projects yet; don't create an empty one.
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Material clips are coming soon.')),
+    );
   }
 
   @override

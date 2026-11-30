@@ -131,7 +131,7 @@ class EditorCropPanel extends StatelessWidget {
               child: ListView.separated(
                 scrollDirection: Axis.horizontal,
                 itemCount: CropAspectOption.values.length,
-                separatorBuilder: (_, __) => const SizedBox(width: 6),
+                separatorBuilder: (_, _) => const SizedBox(width: 6),
                 itemBuilder: (context, index) {
                   final option = CropAspectOption.values[index];
                   final selected = draft.aspect == option;
