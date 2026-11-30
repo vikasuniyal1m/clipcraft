@@ -276,7 +276,10 @@ class _TransformableStickerLayerState
 
     return AnimatedBuilder(
       animation: Listenable.merge([_loopAnimationController, _demoController]),
-      builder: (context, _) {
+      // Sticker artwork is static per State build; don't re-resolve it (and
+      // hit the disk for existsSync) on every loop-animation tick.
+      child: Center(child: _buildStickerContent(home, layer)),
+      builder: (context, content) {
         final inProgress = _easeOutCubic(_getInAnimationProgress(activeDemo));
         final outProgress = _easeInCubic(_getOutAnimationProgress(activeDemo));
         final loopValue = _getLoopAnimationValue(activeDemo);
@@ -432,9 +435,7 @@ class _TransformableStickerLayerState
                           blendMode: layer.blendMode,
                           child: Opacity(
                             opacity: animatedOpacity.clamp(0.0, 1.0),
-                            child: Center(
-                              child: _buildStickerContent(home, layer),
-                            ),
+                            child: content,
                           ),
                         ),
                         if (widget.isSelected)
@@ -496,7 +497,7 @@ class _TransformableStickerLayerState
     }
 
     final imagePath =
-        layer.sourcePath ?? (_sticker != null ? _sticker!.source : null);
+        layer.sourcePath ?? _sticker?.source;
     if (imagePath?.isNotEmpty ?? false) {
       final path = imagePath!.trim();
       if (path.startsWith('http://') || path.startsWith('https://')) {
@@ -504,6 +505,7 @@ class _TransformableStickerLayerState
           path,
           width: 72,
           height: 72,
+          cacheWidth: 216,
           fit: BoxFit.contain,
           gaplessPlayback: true,
           filterQuality: FilterQuality.medium,
@@ -534,8 +536,9 @@ class _TransformableStickerLayerState
           width: 72,
           height: 72,
           fit: BoxFit.contain,
+          cacheWidth: 216,
           gaplessPlayback: true,
-          filterQuality: FilterQuality.medium,
+          filterQuality: FilterQuality.low,
           errorBuilder: (_, _, _) => Icon(
             Icons.broken_image_rounded,
             color: home.linkTextColor,

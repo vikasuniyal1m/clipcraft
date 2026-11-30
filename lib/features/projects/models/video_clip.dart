@@ -169,6 +169,19 @@ class VideoClip {
     return sourcePath;
   }
 
+  /// File export should read: the baked privacy-blur video when it exists,
+  /// else the original source. The bake covers the same timeline as the
+  /// source, so trims/speed apply to it unchanged.
+  String get exportSourcePath {
+    final cache = privacyBlurCachePath?.trim();
+    if (privacyBlur && cache != null && cache.isNotEmpty) {
+      try {
+        if (File(cache).existsSync()) return cache;
+      } catch (_) {}
+    }
+    return sourcePath;
+  }
+
   /// True when preview should treat the file as a full 0…span reverse bake.
   bool get playsReversedBake {
     if (!reversed) return false;

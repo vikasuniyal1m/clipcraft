@@ -1,3 +1,5 @@
+import 'dart:ui' show Offset, Size;
+
 import 'package:flutter_starter_kit/features/editor/widgets/editor_crop_panel.dart';
 import 'package:flutter_starter_kit/features/export/utils/clip_crop_export_mapper.dart';
 import 'package:flutter_starter_kit/features/export/utils/pve_render_mapper.dart';
@@ -56,9 +58,25 @@ void main() {
         outputWidth: 1080,
         outputHeight: 1920,
       );
-      expect(transform, isNotNull);
-      expect(transform!.fit.name, 'cover');
-      expect(transform.size!.width, lessThan(1080));
+      expect(transform.fit.name, 'cover');
+      // zoom 1.225 -> source box is larger than the canvas (crop, not shrink).
+      expect(transform.size!.width, greaterThan(1080));
+      expect(transform.size!.height, greaterThan(1920));
+    });
+
+    test('mapClipCropToSegmentTransform pins plain clip to full canvas', () {
+      final transform = mapClipCropToSegmentTransform(
+        clip: const VideoClip(
+          id: 'c1',
+          sourcePath: '/a.mp4',
+          sourceDurationMs: 3000,
+        ),
+        outputWidth: 1080,
+        outputHeight: 1920,
+      );
+      expect(transform.fit.name, 'contain');
+      expect(transform.offset, Offset.zero);
+      expect(transform.size, const Size(1080, 1920));
     });
   });
 }

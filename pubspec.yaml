@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.0.2+4
+version: 1.0.3+6
 
 environment:
   sdk: ^3.12.2
@@ -58,8 +58,7 @@ dependencies:
   get_thumbnail_video: ^0.7.3
   ffmpeg_kit_flutter_new: ^4.6.2
   # Local video render engine (Android / iOS / macOS). Windows keeps FFmpeg.
-  pro_video_editor:
-    path: ../pro_video_editor
+  pro_video_editor: 2.47.0
   gal: ^2.3.2
   share_plus: ^13.3.0
   sentry_flutter: ^9.27.0
@@ -69,15 +68,15 @@ dependencies:
   file_picker: ^12.0.0
   just_audio: ^0.10.6
   record: ^7.1.1
-  google_fonts: ^8.2.1
-  google_mlkit_selfie_segmentation: ^0.10.0
-  google_mlkit_face_detection: ^0.13.1
-  google_mlkit_object_detection: ^0.15.0
+  google_mlkit_selfie_segmentation: ^0.12.1
+  google_mlkit_face_detection: ^0.15.1
+  google_mlkit_object_detection: ^0.17.1
   lottie: ^3.3.1
+  google_fonts: ^6.2.1
   image: ^4.5.4
-  google_mlkit_text_recognition: ^0.15.0
-  google_mlkit_image_labeling: ^0.14.1
-  google_mlkit_pose_detection: ^0.14.1
+  google_mlkit_text_recognition: ^0.17.1
+  google_mlkit_image_labeling: ^0.16.1
+  google_mlkit_pose_detection: ^0.16.1
 
 dev_dependencies:
   flutter_test:

@@ -11,9 +11,16 @@ const _mediaPathKeys = {
 
 /// Relativizes or resolves media paths inside project JSON documents.
 abstract final class ProjectMediaPaths {
+  static bool _isRemoteOrAssetPath(String path) {
+    final lower = path.toLowerCase();
+    return lower.startsWith('http://') ||
+        lower.startsWith('https://') ||
+        lower.startsWith('assets/');
+  }
+
   /// Stores [absolute] relative to [documentsRoot] when possible.
   static String toStoredPath(String absolute, String documentsRoot) {
-    if (absolute.isEmpty) return absolute;
+    if (absolute.isEmpty || _isRemoteOrAssetPath(absolute)) return absolute;
     final normalized = p.normalize(absolute);
     final root = p.normalize(documentsRoot);
     if (p.isWithin(root, normalized) || normalized == root) {
@@ -24,7 +31,7 @@ abstract final class ProjectMediaPaths {
 
   /// Resolves [stored] against [documentsRoot]; keeps legacy absolute paths.
   static String toAbsolutePath(String stored, String documentsRoot) {
-    if (stored.isEmpty) return stored;
+    if (stored.isEmpty || _isRemoteOrAssetPath(stored)) return stored;
     if (p.isAbsolute(stored)) return stored;
     return p.normalize(p.join(documentsRoot, stored));
   }

@@ -6,6 +6,7 @@
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -113,18 +114,22 @@ class StyleFilterProcessor {
     image.dispose();
     if (byteData == null) throw StateError('Could not read photo pixels.');
     final src = byteData.buffer.asUint8List();
-    final out = Uint8List(src.length);
 
-    switch (mode) {
-      case StyleFilterMode.cartoon:
-        _applyCartoon(src, out, width, height);
-      case StyleFilterMode.sketch:
-        _applySketch(src, out, width, height);
-      case StyleFilterMode.oilPainting:
-        _applyOilPainting(src, out, width, height);
-      case StyleFilterMode.none:
-        break;
-    }
+    // Millions of pixels: run the per-pixel pass off the UI isolate.
+    final out = await Isolate.run(() {
+      final result = Uint8List(src.length);
+      switch (mode) {
+        case StyleFilterMode.cartoon:
+          _applyCartoon(src, result, width, height);
+        case StyleFilterMode.sketch:
+          _applySketch(src, result, width, height);
+        case StyleFilterMode.oilPainting:
+          _applyOilPainting(src, result, width, height);
+        case StyleFilterMode.none:
+          break;
+      }
+      return result;
+    });
 
     final completer = Completer<ui.Image>();
     ui.decodeImageFromPixels(

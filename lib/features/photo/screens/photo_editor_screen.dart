@@ -201,6 +201,8 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
     WidgetsBinding.instance.removeObserver(this);
     _autoSaveDebounce?.cancel();
     _autoSaveSub?.close();
+    _sourceImage?.dispose();
+    _sourceImage = null;
     super.dispose();
   }
 
@@ -212,7 +214,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
       _autoSaveDebounce?.cancel();
-      unawaited(_autoSaveNow());
+      unawaited(_autoSaveNow(refreshThumbnail: true));
     }
   }
 
@@ -228,16 +230,26 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
   /// [_exporting] flag (that's reserved for the user-visible Save button).
   /// Reuses/overwrites the same draft id across calls so editing doesn't
   /// spawn a new draft file every autosave tick.
-  Future<void> _autoSaveNow() async {
-    if (_autoSaving || !mounted) return;
+  Future<void>? _autoSaveRun;
+
+  Future<void> _autoSaveNow({bool refreshThumbnail = false}) {
+    if (_autoSaving || !mounted) return Future.value();
     final project = ref.read(photoEditorProvider);
-    if (project == null) return;
+    if (project == null) return Future.value();
+    return _autoSaveRun = _runAutoSave(project, refreshThumbnail);
+  }
+
+  Future<void> _runAutoSave(PhotoProject project, bool refreshThumbnail) async {
     _autoSaving = true;
     try {
       final existingId = ref.read(activePhotoDraftIdProvider);
       final id = await ref
           .read(photoDraftRepositoryProvider)
-          .saveDraft(project, existingId: existingId);
+          .saveDraft(
+            project,
+            existingId: existingId,
+            refreshThumbnail: refreshThumbnail,
+          );
       if (!mounted) return;
       ref.read(activePhotoDraftIdProvider.notifier).state = id;
     } catch (_) {
@@ -252,11 +264,20 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
     final bytes = await File(path).readAsBytes();
     final codec = await ui.instantiateImageCodec(bytes);
     final frame = await codec.getNextFrame();
-    if (!mounted) return;
+    codec.dispose();
+    if (!mounted) {
+      frame.image.dispose();
+      return;
+    }
+    final previous = _sourceImage;
     setState(() {
       _sourceImage = frame.image;
       _sourceImagePath = path;
     });
+    if (previous != null) {
+      // Free the old full-res texture once the frame using it is done.
+      WidgetsBinding.instance.addPostFrameCallback((_) => previous.dispose());
+    }
   }
 
   Future<void> _addPipImage() async {
@@ -460,7 +481,9 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
     final project = ref.read(photoEditorProvider);
     if (image == null || project == null) return;
     if (ref.read(photoTextScanBusyProvider)) return;
-    ref.read(photoTextScanBusyProvider.notifier).state = true;
+    // Hold the notifier so the busy flag still resets if we unmount mid-scan.
+    final busy = ref.read(photoTextScanBusyProvider.notifier);
+    busy.state = true;
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
         content: Text('Scanning photo for text…'),
@@ -473,6 +496,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
         imageWidth: image.width,
         imageHeight: image.height,
       );
+      if (!mounted) return;
       final notifier = ref.read(photoEditorProvider.notifier);
       for (final block in blocks) {
         notifier.addText(
@@ -500,8 +524,13 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('No text found in this photo.')),
       );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not scan text from this photo.')),
+      );
     } finally {
-      ref.read(photoTextScanBusyProvider.notifier).state = false;
+      busy.state = false;
     }
   }
 
@@ -634,6 +663,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
       final result = await ObjectDetectionProcessor.computeAutoCropFraction(
         project.imagePath,
       );
+      if (!mounted) return;
       final boxWidth = (result.right - result.left) * image.width;
       final boxHeight = (result.bottom - result.top) * image.height;
       if (boxHeight <= 0) return;
@@ -728,10 +758,43 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
     );
     if (choice == null || !mounted) return;
     if (choice == _SaveChoice.gallery) {
+      final shouldProceed = await _confirmExportQuality();
+      if (shouldProceed == false || !mounted) return;
       await _exportToGallery();
     } else {
       await _saveDraft();
     }
+  }
+
+  Future<bool> _confirmExportQuality() async {
+    final image = _sourceImage;
+    if (image == null) return true;
+
+    final result = await computeBlurCheck(image);
+    if (!mounted || !result.isBlurry) return true;
+
+    final proceed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: const Color(0xFF1C1C1E),
+        title: const Text('Photo may be blurry'),
+        content: const Text(
+          'This image looks soft or blurry. You can still export it, but it may look less sharp than expected.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Keep Editing'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Export Anyway'),
+          ),
+        ],
+      ),
+    );
+
+    return proceed ?? false;
   }
 
   Future<void> _exportToGallery() async {
@@ -750,6 +813,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
       // needed, so clean it up rather than leaving an orphaned entry.
       final draftId = ref.read(activePhotoDraftIdProvider);
       if (draftId != null) {
+        await _autoSaveRun;
         await ref.read(photoDraftRepositoryProvider).deleteDraft(draftId);
       }
       if (!mounted) return;
@@ -867,6 +931,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
         // leaving a resumable draft behind.
         final draftId = ref.read(activePhotoDraftIdProvider);
         if (draftId != null) {
+          await _autoSaveRun;
           await ref.read(photoDraftRepositoryProvider).deleteDraft(draftId);
         }
         if (!mounted) return;
@@ -1605,11 +1670,22 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
     );
   }
 
-  /// Samples the cutout subject's dominant color and sets a complementary
-  /// canvas background color (pure pixel stats, no ML model).
+  /// Suggests a palette-matched background preset for a cutout subject,
+  /// falling back to a complementary single-color canvas fill when no
+  /// meaningful subject color is found.
   Future<void> _suggestCutoutBackground(PhotoProject project) async {
     final path = project.cutoutImagePath;
     if (path == null) return;
+
+    final presetId = await suggestBackgroundPreset(path);
+    if (presetId != null && mounted) {
+      ref.read(photoEditorProvider.notifier).setBackgroundFill(presetId);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Suggested a matching background.')),
+      );
+      return;
+    }
+
     final color = await suggestComplementaryBackground(path);
     if (color == null || !mounted) return;
     ref.read(photoEditorProvider.notifier).setCanvasBackgroundColor(color);
@@ -2930,7 +3006,9 @@ class _PhotoPreviewPainter extends CustomPainter {
   bool shouldRepaint(covariant _PhotoPreviewPainter oldDelegate) =>
       oldDelegate.image != image ||
       oldDelegate.project != project ||
-      oldDelegate.filterPaint != filterPaint;
+      // Paint has no value equality (a new one is built every frame), so
+      // compare the ColorFilter inside it, which does.
+      oldDelegate.filterPaint.colorFilter != filterPaint.colorFilter;
 }
 
 /// Draws a small outline preview of a [FrameShapeId] for the shape picker.

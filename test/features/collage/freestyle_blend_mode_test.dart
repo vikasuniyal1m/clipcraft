@@ -10,7 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   test('FreestyleItem default blend mode is BlendMode.srcOver', () {
-    final item = FreestyleItem(
+    const item = FreestyleItem(
       id: 0,
       imagePath: 'x.png',
       cx: 0.5,

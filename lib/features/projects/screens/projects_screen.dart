@@ -13,6 +13,7 @@ import '../../../core/constants/app_constants.dart';
 import '../../../core/providers/core_providers.dart';
 import '../../../core/router/app_router.dart';
 import '../../../core/theme/editor_home_theme.dart';
+import '../../../core/utils/adaptive_layout.dart';
 import '../../../core/widgets/custom_dialog.dart';
 import '../../../core/widgets/error_state_widget.dart';
 import '../../../core/widgets/loading_indicator.dart';
@@ -163,6 +164,9 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen> {
                             width: 80,
                             height: 96,
                             fit: BoxFit.cover,
+                            cacheWidth: 160,
+                            filterQuality: FilterQuality.low,
+                            gaplessPlayback: true,
                           ),
                         ),
                       );
@@ -338,6 +342,9 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen> {
                             width: 80,
                             height: 96,
                             fit: BoxFit.cover,
+                            cacheWidth: 160,
+                            filterQuality: FilterQuality.low,
+                            gaplessPlayback: true,
                           ),
                         ),
                       );
@@ -415,6 +422,9 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen> {
                             width: 80,
                             height: 96,
                             fit: BoxFit.cover,
+                            cacheWidth: 160,
+                            filterQuality: FilterQuality.low,
+                            gaplessPlayback: true,
                           ),
                         ),
                       );
@@ -492,6 +502,9 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen> {
                             width: 80,
                             height: 96,
                             fit: BoxFit.cover,
+                            cacheWidth: 160,
+                            filterQuality: FilterQuality.low,
+                            gaplessPlayback: true,
                           ),
                         ),
                       );
@@ -559,35 +572,67 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen> {
                 );
               },
               data: (projects) {
+                final hPad = AdaptiveLayout.horizontalPadding(context);
+                final maxW = AdaptiveLayout.pageMaxWidth(context);
                 return CustomScrollView(
                   slivers: [
                     SliverPadding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: AppConstants.defaultPadding,
-                      ),
-                      sliver: SliverList(
-                        delegate: SliverChildListDelegate([
-                          SizedBox(height: home.homeContentTopSpacing),
-                          const EditorHomeHeader(),
-                          const SizedBox(height: AppConstants.defaultPadding),
-                          CreateNewSection(
-                            isBusy: isBusy,
-                            onVideoTap: _openVideoEntry,
-                            onPhotoTap: _openPhotoEntry,
-                            onCollageTap: () => unawaited(_openCollageEntry()),
-                          ),
-                          const SizedBox(height: 28),
-                          const WhatsNewSection(),
-                          if (projects.isNotEmpty) ...[
-                            const SizedBox(height: AppConstants.defaultPadding),
-                            RecentProjectsSection(
-                              projects: projects,
-                              onRename: _renameProject,
-                              onDelete: _confirmDelete,
+                      padding: EdgeInsets.symmetric(horizontal: hPad),
+                      sliver: SliverToBoxAdapter(
+                        child: Align(
+                          alignment: Alignment.topCenter,
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(maxWidth: maxW),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                SizedBox(
+                                  height: AdaptiveLayout.s(
+                                    context,
+                                    home.homeContentTopSpacing,
+                                  ),
+                                ),
+                                const EditorHomeHeader(),
+                                SizedBox(
+                                  height: AdaptiveLayout.s(
+                                    context,
+                                    AppConstants.defaultPadding,
+                                  ),
+                                ),
+                                CreateNewSection(
+                                  isBusy: isBusy,
+                                  onVideoTap: _openVideoEntry,
+                                  onPhotoTap: _openPhotoEntry,
+                                  onCollageTap: () =>
+                                      unawaited(_openCollageEntry()),
+                                ),
+                                SizedBox(
+                                  height: AdaptiveLayout.sectionGap(context),
+                                ),
+                                const WhatsNewSection(),
+                                if (projects.isNotEmpty) ...[
+                                  SizedBox(
+                                    height: AdaptiveLayout.s(
+                                      context,
+                                      AppConstants.defaultPadding,
+                                    ),
+                                  ),
+                                  RecentProjectsSection(
+                                    projects: projects,
+                                    onRename: _renameProject,
+                                    onDelete: _confirmDelete,
+                                  ),
+                                ],
+                                SizedBox(
+                                  height: AdaptiveLayout.s(
+                                    context,
+                                    AppConstants.defaultPadding,
+                                  ),
+                                ),
+                              ],
                             ),
-                          ],
-                          const SizedBox(height: AppConstants.defaultPadding),
-                        ]),
+                          ),
+                        ),
                       ),
                     ),
                   ],

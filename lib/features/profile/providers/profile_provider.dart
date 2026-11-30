@@ -30,7 +30,8 @@ final imageUploadServiceProvider = Provider<ImageUploadService>((ref) {
 /// Emits [AsyncData] with [UserProfile], [AsyncError] on failure, or
 /// `null` data when logged out. `NOT_FOUND` is exposed as a [FailureException]
 /// so the screen can offer create / empty UI.
-final currentUserProfileProvider = StreamProvider<UserProfile?>((ref) {
+final currentUserProfileProvider =
+    StreamProvider.autoDispose<UserProfile?>((ref) {
   final auth = ref.watch(authStateProvider);
 
   return auth.when(

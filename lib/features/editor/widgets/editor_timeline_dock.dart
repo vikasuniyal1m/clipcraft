@@ -115,7 +115,6 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
   @override
   void didUpdateWidget(covariant EditorTimelineDock oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (_audioStartOverrides.isEmpty) return;
     final incoming = {
       for (final track in widget.audioTracks) track.id: track.timelineStartMs,
     };
@@ -131,7 +130,6 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
     }
     
     // Clean up text layer overrides
-    if (_textStartOverrides.isEmpty) return;
     final textIncoming = {
       for (final layer in widget.textLayers) layer.id: layer.timelineStartMs,
     };
@@ -147,7 +145,6 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
     }
 
     // Clean up sticker layer overrides
-    if (_stickerStartOverrides.isEmpty) return;
     final stickerIncoming = {
       for (final layer in widget.stickerLayers) layer.id: layer.timelineStartMs,
     };
@@ -1072,15 +1069,11 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
   @override
   Widget build(BuildContext context) {
     final home = context.editorHomeTheme;
-    final originalMuted = ref
-            .watch(editorProjectProvider(widget.projectId))
-            .asData
-            ?.value
-            .originalAudioMuted ??
-        false;
-    final playbackPosition = ref.watch(
-      editorPlaybackProvider.select((s) => s.position),
-    );
+    final originalMuted = ref.watch(
+          editorProjectProvider(widget.projectId).select(
+            (a) => a.asData?.value.originalAudioMuted ?? false,
+          ),
+        );
     final selected = ref.watch(selectedClipIndexProvider(widget.projectId));
     final selectedAudioId =
         ref.watch(selectedAudioTrackIdProvider(widget.projectId));
@@ -1128,9 +1121,12 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
             _timelineMsFromScroll().clamp(0, math.max(0, videoMs)).toInt();
       } else {
         final clip = clips[safeIndex];
+        // Scroll not attached yet — read once; avoid watching position every frame.
+        final sourceMs =
+            ref.read(editorPlaybackProvider).position.inMilliseconds;
         playheadMs = videoSourceToTimelineMs(
           clip: clip,
-          sourceMs: playbackPosition.inMilliseconds,
+          sourceMs: sourceMs,
         )
             .clamp(0, timelineMs > 0 ? timelineMs : 0)
             .toInt();
@@ -2004,12 +2000,14 @@ class _AudioLane extends ConsumerWidget {
         child: Stack(
           children: [
             Positioned.fill(
-              child: CustomPaint(
-                painter: _AudioWaveformPainter(
-                  color: color,
-                  peaks: peaks,
-                  beatFractions: _beatFractions(ref),
-                  beatColor: accentColor,
+              child: RepaintBoundary(
+                child: CustomPaint(
+                  painter: _AudioWaveformPainter(
+                    color: color,
+                    peaks: peaks,
+                    beatFractions: _beatFractions(ref),
+                    beatColor: accentColor,
+                  ),
                 ),
               ),
             ),
@@ -2570,8 +2568,12 @@ class _TimelinePlayButton extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final home = context.editorHomeTheme;
-    final playback = ref.watch(editorPlaybackProvider);
-    final playActive = playback.isReady || playback.isPlaying;
+    final flags = ref.watch(
+      editorPlaybackProvider.select(
+        (s) => (isReady: s.isReady, isPlaying: s.isPlaying),
+      ),
+    );
+    final playActive = flags.isReady || flags.isPlaying;
 
     return Material(
       color: Colors.transparent,
@@ -2590,7 +2592,7 @@ class _TimelinePlayButton extends ConsumerWidget {
             ),
           ),
           child: Icon(
-            playback.isPlaying
+            flags.isPlaying
                 ? Icons.pause_rounded
                 : Icons.play_arrow_rounded,
             size: 18,

@@ -110,8 +110,9 @@ void main() {
         project: project,
         settings: const ExportSettings(),
       );
+      final clips = data.videoSegments ?? data.composition!.layers.first.clips;
       expect(data.enableAudio, isFalse);
-      expect(data.videoSegments!.single.volume, 0.0);
+      expect(clips.single.volume, 0.0);
       expect(data.audioTracks, hasLength(1));
       expect(data.audioTracks.first.volume, 0.8);
     });
@@ -140,8 +141,9 @@ void main() {
         project: project,
         settings: const ExportSettings(),
       );
+      final clips = data.videoSegments ?? data.composition!.layers.first.clips;
       expect(data.enableAudio, isTrue);
-      expect(data.videoSegments!.single.volume, isNull);
+      expect(clips.single.volume, isNull);
       expect(data.audioTracks, isEmpty);
     });
   });

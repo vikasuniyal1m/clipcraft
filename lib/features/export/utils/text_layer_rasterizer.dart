@@ -5,10 +5,23 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/painting.dart' show BoxFit;
+import 'package:flutter/services.dart' show rootBundle;
+import 'package:lottie/lottie.dart';
 
 import '../../editor/utils/text_fonts.dart';
 import '../../projects/models/sticker_layer.dart';
 import '../../projects/models/text_layer.dart';
+
+/// Logical px the editor preview draws an emoji sticker at.
+const double kPreviewEmojiFontSize = 48;
+
+/// Logical px of the square box image/GIF/Lottie stickers fit into in the
+/// editor preview.
+const double kPreviewStickerImageSize = 72;
+
+/// Logical px of the sticker hit box in the editor preview (centres stickers).
+const double kPreviewStickerBoxSize = 88;
 
 /// Result of painting a text-like overlay to a transparent PNG.
 class RasterizedOverlay {
@@ -31,21 +44,34 @@ Future<RasterizedOverlay?> rasterizeTextLayer({
   required int canvasWidth,
   required int canvasHeight,
   double pixelRatio = 2.0,
+  double? previewScale,
 }) async {
   final content = layer.text.trim();
   if (content.isEmpty) return null;
 
-  await ensureEditorFontLoaded(layer.fontFamily);
-
-  final scaleFactor = _scaleFactor(
-    outputWidth: outputWidth,
-    outputHeight: outputHeight,
-    canvasWidth: canvasWidth,
-    canvasHeight: canvasHeight,
+  await ensureEditorFontLoaded(
+    layer.fontFamily,
+    weight: layer.bold ? ui.FontWeight.w700 : ui.FontWeight.w400,
+    style: layer.italic ? ui.FontStyle.italic : ui.FontStyle.normal,
   );
-  final fontSize =
-      (layer.fontSize * layer.scale * scaleFactor * pixelRatio).clamp(8.0, 512.0);
-  final maxWidth = outputWidth * pixelRatio * 0.92;
+
+  // [previewScale] = output px per preview px. With it, size, wrap width,
+  // padding, stroke and shadow reproduce the on-screen text 1:1.
+  final matchPreview = previewScale != null;
+  final scaleFactor = previewScale ??
+      _scaleFactor(
+        outputWidth: outputWidth,
+        outputHeight: outputHeight,
+        canvasWidth: canvasWidth,
+        canvasHeight: canvasHeight,
+      );
+  final fullScale = scaleFactor * layer.scale;
+  final fontSize = (layer.fontSize * fullScale * pixelRatio)
+      .clamp(8.0, matchPreview ? 1536.0 : 512.0);
+  final maxWidth = matchPreview
+      ? outputWidth * 0.9 * layer.scale * pixelRatio
+      : outputWidth * pixelRatio * 0.92;
+  final detailScale = matchPreview ? fullScale : 1.0;
 
   return _rasterizeParagraph(
     text: content,
@@ -60,10 +86,11 @@ Future<RasterizedOverlay?> rasterizeTextLayer({
     align: _textAlign(layer.alignment),
     shadowEnabled: layer.shadowEnabled,
     shadowColor: _parseColor(layer.shadowColor, layer.shadowOpacity),
-    shadowBlur: layer.shadowBlur * pixelRatio,
+    shadowBlur: layer.shadowBlur * pixelRatio * detailScale,
     strokeColor: _parseColor(layer.strokeColor, layer.opacity),
-    strokeWidth: layer.strokeWidth * pixelRatio,
-    padding: 12 * pixelRatio,
+    strokeWidth: layer.strokeWidth * pixelRatio * detailScale,
+    padding: 12 * pixelRatio * detailScale,
+    paddingY: matchPreview ? 6 * pixelRatio * detailScale : null,
   );
 }
 
@@ -73,19 +100,26 @@ Future<RasterizedOverlay?> rasterizeEmojiSticker({
   required int outputWidth,
   required int outputHeight,
   double pixelRatio = 2.0,
+  double? previewScale,
 }) async {
   final glyph = layer.glyph?.trim();
   if (glyph == null || glyph.isEmpty) return null;
 
   final shortEdge = math.min(outputWidth, outputHeight).toDouble();
-  final fontSize =
-      (shortEdge * 0.12 * layer.scale * pixelRatio).clamp(16.0, 512.0);
+  // The editor draws emoji at 48 logical px; [previewScale] maps that to
+  // output px so the export matches what was on screen.
+  final fontSize = previewScale != null
+      ? (kPreviewEmojiFontSize * previewScale * layer.scale * pixelRatio)
+          .clamp(16.0, 1536.0)
+      : (shortEdge * 0.12 * layer.scale * pixelRatio).clamp(16.0, 512.0);
 
   return _rasterizeParagraph(
     text: glyph,
     fontFamily: 'Roboto',
     fontSize: fontSize,
-    maxWidth: shortEdge * pixelRatio * 0.5,
+    maxWidth: previewScale != null
+        ? fontSize * 3
+        : shortEdge * pixelRatio * 0.5,
     color: ui.Color.fromRGBO(255, 255, 255, layer.opacity.clamp(0.0, 1.0)),
     background: const ui.Color(0x00000000),
     bold: false,
@@ -102,17 +136,22 @@ Future<RasterizedOverlay?> rasterizeEmojiSticker({
 }
 
 /// Rasterizes a static image sticker with [layer.opacity] baked in.
+///
+/// When [allowAnimatedFirstFrame] is true (static PNG exports: photo,
+/// collage, freestyle), decodes frame 0 of GIF stickers instead of skipping.
 Future<RasterizedOverlay?> rasterizeImageSticker({
   required StickerLayer layer,
   required int outputWidth,
   required int outputHeight,
   double pixelRatio = 2.0,
+  bool allowAnimatedFirstFrame = false,
+  double? previewScale,
 }) async {
   final path = layer.sourcePath?.trim();
-  // Animated content (GIF, Lottie) has no single frame that represents it
-  // — same reasoning as the existing isGif skip below — so it's omitted
-  // from static exports rather than baking in an arbitrary frame.
-  if (path == null || path.isEmpty || layer.isGif || layer.isLottie) {
+  if (path == null ||
+      path.isEmpty ||
+      layer.isLottie ||
+      (layer.isGif && !allowAnimatedFirstFrame)) {
     return null;
   }
 
@@ -120,9 +159,19 @@ Future<RasterizedOverlay?> rasterizeImageSticker({
   try {
     late final Uint8List bytes;
     if (path.startsWith('http://') || path.startsWith('https://')) {
-      final request = await HttpClient().getUrl(Uri.parse(path));
-      final response = await request.close();
-      bytes = await consolidateHttpClientResponseBytes(response);
+      final client = HttpClient()
+        ..connectionTimeout = const Duration(seconds: 10);
+      try {
+        final request = await client
+            .getUrl(Uri.parse(path))
+            .timeout(const Duration(seconds: 15));
+        final response = await request.close().timeout(
+              const Duration(seconds: 20),
+            );
+        bytes = await consolidateHttpClientResponseBytes(response);
+      } finally {
+        client.close(force: true);
+      }
     } else if (path.startsWith('assets/')) {
       return null; // Asset stickers should be emoji in catalog.
     } else {
@@ -137,8 +186,11 @@ Future<RasterizedOverlay?> rasterizeImageSticker({
   }
 
   final shortEdge = math.min(outputWidth, outputHeight).toDouble();
-  final display = (shortEdge * 0.15 * layer.scale * pixelRatio)
-      .clamp(16.0, shortEdge * pixelRatio);
+  final display = previewScale != null
+      ? (kPreviewStickerImageSize * previewScale * layer.scale * pixelRatio)
+          .clamp(16.0, 3800.0)
+      : (shortEdge * 0.15 * layer.scale * pixelRatio)
+          .clamp(16.0, shortEdge * pixelRatio);
   final srcW = decoded.width.toDouble();
   final srcH = decoded.height.toDouble();
   final aspect = srcW / math.max(srcH, 1);
@@ -172,6 +224,65 @@ Future<RasterizedOverlay?> rasterizeImageSticker({
     width: width,
     height: height,
   );
+}
+
+/// Renders a single crisp frame of a Lottie [StickerLayer] to PNG for static
+/// exports (photo, collage, freestyle), respecting [layer.scale] and opacity.
+Future<RasterizedOverlay?> rasterizeLottieSticker({
+  required StickerLayer layer,
+  required int outputWidth,
+  required int outputHeight,
+  double pixelRatio = 2.0,
+  double? previewScale,
+}) async {
+  final assetPath = layer.lottieAssetPath?.trim();
+  if (assetPath == null || assetPath.isEmpty) return null;
+
+  try {
+    final data = await rootBundle.load(assetPath);
+    final composition = await LottieComposition.fromBytes(
+      data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+    );
+    final drawable = LottieDrawable(composition)..setProgress(0.25);
+
+    final shortEdge = math.min(outputWidth, outputHeight).toDouble();
+    final display = previewScale != null
+        ? (kPreviewStickerImageSize * previewScale * layer.scale * pixelRatio)
+            .clamp(16.0, 3800.0)
+        : (shortEdge * 0.15 * layer.scale * pixelRatio)
+            .clamp(16.0, shortEdge * pixelRatio);
+    final pad = 4.0 * pixelRatio;
+    final size = (display + pad * 2).ceil().clamp(1, 4096);
+    final drawRect = ui.Rect.fromLTWH(pad, pad, display, display);
+
+    final recorder = ui.PictureRecorder();
+    final canvas = ui.Canvas(recorder);
+    final opacity = layer.opacity.clamp(0.0, 1.0);
+    if (opacity < 1.0) {
+      canvas.saveLayer(
+        ui.Rect.fromLTWH(0, 0, size.toDouble(), size.toDouble()),
+        ui.Paint()..color = ui.Color.fromRGBO(255, 255, 255, opacity),
+      );
+    }
+    drawable.draw(canvas, drawRect, fit: BoxFit.contain);
+    if (opacity < 1.0) {
+      canvas.restore();
+    }
+
+    final picture = recorder.endRecording();
+    final image = await picture.toImage(size, size);
+    final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+    image.dispose();
+    picture.dispose();
+    if (byteData == null) return null;
+    return RasterizedOverlay(
+      pngBytes: byteData.buffer.asUint8List(),
+      width: size,
+      height: size,
+    );
+  } catch (_) {
+    return null;
+  }
 }
 
 double _scaleFactor({
@@ -225,8 +336,14 @@ Future<RasterizedOverlay?> _rasterizeParagraph({
   required ui.Color strokeColor,
   required double strokeWidth,
   required double padding,
+  double? paddingY,
 }) async {
-  final font = editorUiFontFamily(fontFamily);
+  final padY = paddingY ?? padding;
+  final font = editorUiFontFamily(
+    fontFamily,
+    weight: bold ? ui.FontWeight.w700 : ui.FontWeight.w400,
+    style: italic ? ui.FontStyle.italic : ui.FontStyle.normal,
+  );
   final style = ui.TextStyle(
     color: color,
     fontSize: fontSize,
@@ -259,10 +376,16 @@ Future<RasterizedOverlay?> _rasterizeParagraph({
   final paragraph = builder.build()
     ..layout(ui.ParagraphConstraints(width: maxWidth));
 
-  final textW = paragraph.maxIntrinsicWidth.clamp(1.0, maxWidth);
+  // Aligned text is placed within the layout width, so lay out again at the
+  // measured width or centered/right text lands outside the cropped bitmap.
+  final layoutW =
+      paragraph.maxIntrinsicWidth.clamp(1.0, maxWidth).ceilToDouble();
+  paragraph.layout(ui.ParagraphConstraints(width: layoutW));
+
+  final textW = layoutW;
   final textH = paragraph.height.clamp(1.0, 4096.0);
   final width = (textW + padding * 2).ceil().clamp(1, 4096);
-  final height = (textH + padding * 2).ceil().clamp(1, 4096);
+  final height = (textH + padY * 2).ceil().clamp(1, 4096);
 
   final recorder = ui.PictureRecorder();
   final canvas = ui.Canvas(recorder);
@@ -296,11 +419,11 @@ Future<RasterizedOverlay?> _rasterizeParagraph({
       ..pushStyle(strokeStyle)
       ..addText(text);
     final strokeParagraph = strokeBuilder.build()
-      ..layout(ui.ParagraphConstraints(width: maxWidth));
-    canvas.drawParagraph(strokeParagraph, ui.Offset(padding, padding));
+      ..layout(ui.ParagraphConstraints(width: layoutW));
+    canvas.drawParagraph(strokeParagraph, ui.Offset(padding, padY));
   }
 
-  canvas.drawParagraph(paragraph, ui.Offset(padding, padding));
+  canvas.drawParagraph(paragraph, ui.Offset(padding, padY));
 
   final picture = recorder.endRecording();
   final image = await picture.toImage(width, height);

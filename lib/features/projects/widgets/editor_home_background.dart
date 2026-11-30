@@ -26,7 +26,11 @@ class _EditorHomeBackgroundState extends State<EditorHomeBackground>
 
   late final Ticker _ticker;
   Duration _lastElapsed = Duration.zero;
+  Duration _throttleAccum = Duration.zero;
   StreamSubscription<AccelerometerEvent>? _accelSub;
+
+  /// Drives Positioned/Transform only — SVG children stay stable instances.
+  final ValueNotifier<int> _frame = ValueNotifier<int>(0);
 
   /// Smoothed unit gravity in screen space (y+ = down). Default: sink down.
   Offset _gravity = const Offset(0, 1);
@@ -37,10 +41,16 @@ class _EditorHomeBackgroundState extends State<EditorHomeBackground>
   double _baseSize = 44;
   double _animationSeconds = 6;
   double _driftAmount = 16;
+  Color _doodleColor = const Color(0x00000000);
   final List<_DoodleParticle> _particles = [];
+  final List<Widget> _spriteWidgets = [];
   double _simTime = 0;
 
-  static const _copiesPerDoodle = 3;
+  /// Two copies keep the look dense without 42 SVG rebuilds every frame.
+  static const _copiesPerDoodle = 2;
+
+  /// Cap simulation + notify rate (~30fps) so scroll stays smooth.
+  static const _minStep = Duration(milliseconds: 33);
 
   /// Spawn seeds — one layout per unique asset; each is spawned [_copiesPerDoodle]×.
   static const _seeds = <({
@@ -85,10 +95,14 @@ class _EditorHomeBackgroundState extends State<EditorHomeBackground>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    final paused = state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden;
+    _ticker.muted = paused;
     if (!_gravityEnabled) return;
     if (state == AppLifecycleState.resumed) {
       _listenAccel();
-    } else if (state == AppLifecycleState.paused) {
+    } else if (paused) {
       _accelSub?.cancel();
       _accelSub = null;
     }
@@ -101,7 +115,26 @@ class _EditorHomeBackgroundState extends State<EditorHomeBackground>
     _baseSize = home.doodleBaseSize;
     _animationSeconds = home.doodleAnimationSeconds;
     _driftAmount = home.doodleDriftAmount;
+    _doodleColor = home.doodleColor.withValues(alpha: home.doodleOpacity);
     _ensureParticles(MediaQuery.sizeOf(context), _baseSize);
+    _rebuildSprites();
+  }
+
+  void _rebuildSprites() {
+    _spriteWidgets
+      ..clear()
+      ..addAll(
+        _particles.map(
+          (p) => RepaintBoundary(
+            child: SvgPicture.asset(
+              p.asset,
+              width: p.size,
+              height: p.size,
+              colorFilter: ColorFilter.mode(_doodleColor, BlendMode.srcIn),
+            ),
+          ),
+        ),
+      );
   }
 
   void _listenAccel() {
@@ -214,8 +247,12 @@ class _EditorHomeBackgroundState extends State<EditorHomeBackground>
 
   void _onTick(Duration elapsed) {
     if (!mounted) return;
-    if (!TickerMode.valuesOf(context).enabled) {
+    // Honour the OS "Reduce Motion" setting and off-screen tickers: no
+    // particle updates, no repaints.
+    if (!TickerMode.valuesOf(context).enabled ||
+        MediaQuery.disableAnimationsOf(context)) {
       _lastElapsed = elapsed;
+      _throttleAccum = Duration.zero;
       return;
     }
 
@@ -225,10 +262,15 @@ class _EditorHomeBackgroundState extends State<EditorHomeBackground>
       return;
     }
 
-    var dt = (elapsed - _lastElapsed).inMicroseconds / 1e6;
+    final rawDelta = elapsed - _lastElapsed;
     _lastElapsed = elapsed;
-    if (dt <= 0) return;
-    dt = dt.clamp(1 / 120, 1 / 20);
+    if (rawDelta <= Duration.zero) return;
+    _throttleAccum += rawDelta;
+    if (_throttleAccum < _minStep) return;
+
+    var dt = _throttleAccum.inMicroseconds / 1e6;
+    _throttleAccum = Duration.zero;
+    dt = dt.clamp(1 / 120, 1 / 15);
     _simTime += dt;
 
     final wobble = _driftAmount;
@@ -236,7 +278,7 @@ class _EditorHomeBackgroundState extends State<EditorHomeBackground>
 
     if (!_gravityEnabled) {
       _stepFloat(dt: dt, tank: tank, pad: pad);
-      setState(() {});
+      _frame.value++;
       return;
     }
 
@@ -258,7 +300,7 @@ class _EditorHomeBackgroundState extends State<EditorHomeBackground>
       _stepPhysics(dt: dt, tank: tank, wobble: wobble, pad: pad);
     }
 
-    setState(() {});
+    _frame.value++;
   }
 
   /// Cruise speed for corner-to-corner bounce (px/s) — same gentle feel as old float.
@@ -413,14 +455,13 @@ class _EditorHomeBackgroundState extends State<EditorHomeBackground>
     WidgetsBinding.instance.removeObserver(this);
     _accelSub?.cancel();
     _ticker.dispose();
+    _frame.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final home = context.editorHomeTheme;
-    final doodleColor =
-        home.doodleColor.withValues(alpha: home.doodleOpacity);
 
     return Stack(
       fit: StackFit.expand,
@@ -431,20 +472,29 @@ class _EditorHomeBackgroundState extends State<EditorHomeBackground>
             decoration: BoxDecoration(gradient: home.pageGradient),
           ),
         ),
-        for (final p in _particles)
-          Positioned(
-            left: p.pos.dx,
-            top: p.pos.dy,
-            child: Transform.rotate(
-              angle: p.angle,
-              child: SvgPicture.asset(
-                p.asset,
-                width: p.size,
-                height: p.size,
-                colorFilter: ColorFilter.mode(doodleColor, BlendMode.srcIn),
-              ),
-            ),
+        RepaintBoundary(
+          child: ListenableBuilder(
+            listenable: _frame,
+            builder: (context, _) {
+              final count = math.min(_particles.length, _spriteWidgets.length);
+              return Stack(
+                fit: StackFit.expand,
+                clipBehavior: Clip.none,
+                children: [
+                  for (var i = 0; i < count; i++)
+                    Positioned(
+                      left: _particles[i].pos.dx,
+                      top: _particles[i].pos.dy,
+                      child: Transform.rotate(
+                        angle: _particles[i].angle,
+                        child: _spriteWidgets[i],
+                      ),
+                    ),
+                ],
+              );
+            },
           ),
+        ),
       ],
     );
   }

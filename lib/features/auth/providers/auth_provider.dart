@@ -7,6 +7,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/api/api_result.dart';
+import '../../../core/constants/firebase_config.dart';
 import '../../../core/providers/core_providers.dart';
 import '../data/auth_repository.dart';
 import '../data/i_auth_repository.dart';
@@ -22,6 +23,7 @@ final authRepositoryProvider = Provider<IAuthRepository>((ref) {
 /// Driven by [FirebaseAuth.authStateChanges] via [AuthRepository].
 /// The router watches this to redirect between auth and home routes.
 final authStateProvider = StreamProvider<AppUser?>((ref) {
+  if (!firebaseEnabled) return Stream<AppUser?>.value(null);
   return ref.watch(authRepositoryProvider).authStateChanges();
 });
 
@@ -55,6 +57,7 @@ class AuthActionNotifier extends AsyncNotifier<void> {
     required String email,
     required String password,
   }) async {
+    if (!_ensureFirebaseEnabled()) return false;
     state = const AsyncLoading();
     final result = await ref.read(authRepositoryProvider).signInWithEmail(
           email: email,
@@ -70,6 +73,7 @@ class AuthActionNotifier extends AsyncNotifier<void> {
     required String email,
     required String password,
   }) async {
+    if (!_ensureFirebaseEnabled()) return false;
     state = const AsyncLoading();
     final result = await ref.read(authRepositoryProvider).signUpWithEmail(
           email: email,
@@ -82,6 +86,7 @@ class AuthActionNotifier extends AsyncNotifier<void> {
   ///
   /// Returns `true` when a verification id was received.
   Future<bool> sendOtp(String phoneNumber) async {
+    if (!_ensureFirebaseEnabled()) return false;
     state = const AsyncLoading();
     final result =
         await ref.read(authRepositoryProvider).sendOtp(phoneNumber);
@@ -106,6 +111,7 @@ class AuthActionNotifier extends AsyncNotifier<void> {
   ///
   /// Returns `true` on [Success], `false` on [Failure].
   Future<bool> verifyOtp(String smsCode) async {
+    if (!_ensureFirebaseEnabled()) return false;
     final id = verificationId;
     if (id == null || id.isEmpty) {
       state = AsyncError(
@@ -130,6 +136,7 @@ class AuthActionNotifier extends AsyncNotifier<void> {
   ///
   /// Returns `true` on success.
   Future<bool> signOut() async {
+    if (!_ensureFirebaseEnabled()) return false;
     state = const AsyncLoading();
     final result = await ref.read(authRepositoryProvider).signOut();
     switch (result) {
@@ -159,5 +166,17 @@ class AuthActionNotifier extends AsyncNotifier<void> {
         );
         return false;
     }
+  }
+
+  bool _ensureFirebaseEnabled() {
+    if (firebaseEnabled) return true;
+    state = AsyncError(
+      const FailureException(
+        message: 'Authentication is temporarily unavailable.',
+        code: 'FIREBASE_DISABLED',
+      ),
+      StackTrace.current,
+    );
+    return false;
   }
 }

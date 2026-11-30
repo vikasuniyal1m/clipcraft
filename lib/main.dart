@@ -10,6 +10,7 @@ import 'package:sentry_flutter/sentry_flutter.dart';
 import 'core/api/api_service.dart';
 import 'core/api/dio_client.dart';
 import 'core/constants/app_constants.dart';
+import 'core/constants/firebase_config.dart';
 import 'core/providers/core_providers.dart';
 import 'core/providers/fcm_providers.dart';
 import 'core/router/app_router.dart';
@@ -23,22 +24,20 @@ import 'firebase_options.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  await dotenv.load(fileName: '.env');
-
-  await Firebase.initializeApp(
-    options: DefaultFirebaseOptions.currentPlatform,
-  );
-
-  // Disable Crashlytics collection in debug so local failures don't pollute
-  // production crash reports (re-enable in profile/release).
-  await FirebaseCrashlytics.instance
-      .setCrashlyticsCollectionEnabled(!kDebugMode);
-
-  // Must be registered before [runApp]; top-level handler required by FCM.
-  FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
-
+  // .env is optional: a missing file must not block runApp (the splash would
+  // hang). Missing keys fall back to their defaults.
+  final envReady = dotenv.load(fileName: '.env').catchError((_) {});
   final storage = LocalStorage();
-  await storage.init();
+  await Future.wait([envReady, storage.init()]);
+
+  if (firebaseEnabled) {
+    await Firebase.initializeApp(
+      options: DefaultFirebaseOptions.currentPlatform,
+    );
+    await FirebaseCrashlytics.instance
+        .setCrashlyticsCollectionEnabled(!kDebugMode);
+    FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
+  }
 
   final api = ApiService(dioClient: DioClient(localStorage: storage));
 
@@ -48,21 +47,32 @@ Future<void> main() async {
     (options) {
       options.dsn = sentryDsn.isEmpty ? '' : sentryDsn;
       options.environment = kReleaseMode ? 'production' : 'development';
-      options.tracesSampleRate = kReleaseMode ? 0.2 : 1.0;
+      options.tracesSampleRate = kReleaseMode ? 0.2 : 0.0;
       // Empty DSN disables sending — fine for local clones without Sentry.
     },
     appRunner: () {
-      // Report to both Sentry (context/breadcrumbs) and Crashlytics (crashes).
+      // Report uncaught Flutter and platform errors to Sentry.
+      // Chain the handler Sentry installed (it captures + presents), so we
+      // don't drop Flutter's own error printing or double-report.
+      final previousOnError = FlutterError.onError;
       FlutterError.onError = (details) {
-        FirebaseCrashlytics.instance.recordFlutterFatalError(details);
-        Sentry.captureException(
-          details.exception,
-          stackTrace: details.stack,
-        );
+        if (previousOnError != null) {
+          previousOnError(details);
+        } else {
+          FlutterError.presentError(details);
+          Sentry.captureException(
+            details.exception,
+            stackTrace: details.stack,
+          );
+        }
+        if (firebaseEnabled) {
+          FirebaseCrashlytics.instance.recordFlutterFatalError(details);
+        }
       };
-
       PlatformDispatcher.instance.onError = (error, stack) {
-        FirebaseCrashlytics.instance.recordError(error, stack, fatal: true);
+        if (firebaseEnabled) {
+          FirebaseCrashlytics.instance.recordError(error, stack, fatal: false);
+        }
         Sentry.captureException(error, stackTrace: stack);
         return true;
       };
@@ -93,6 +103,7 @@ class MyApp extends ConsumerWidget {
 
     // Initialize / tear down FCM when auth state settles on a user.
     ref.listen(authStateProvider, (previous, next) {
+      if (!firebaseEnabled) return;
       next.when(
         data: (user) {
           final fcm = ref.read(fcmServiceProvider);

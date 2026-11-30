@@ -366,7 +366,23 @@ class _TransformableTextLayerState extends ConsumerState<TransformableTextLayer>
 
     return AnimatedBuilder(
       animation: Listenable.merge([_loopAnimationController, _demoController]),
-      builder: (context, _) {
+      // Static text box: built once per State build, not on every loop tick.
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: bg.a > 0
+              ? bg
+              : (widget.isSelected
+                    ? home.linkTextColor.withValues(alpha: 0.12)
+                    : Colors.transparent),
+          borderRadius: BorderRadius.circular(8),
+          border: widget.isSelected
+              ? Border.all(color: home.linkTextColor, width: 2)
+              : null,
+        ),
+        child: _buildStyledText(layer),
+      ),
+      builder: (context, content) {
         final inProgress = _easeOutCubic(_getInAnimationProgress(activeDemo));
         final outProgress = _easeInCubic(_getOutAnimationProgress(activeDemo));
         final loopValue = _getLoopAnimationValue(activeDemo);
@@ -529,24 +545,7 @@ class _TransformableTextLayerState extends ConsumerState<TransformableTextLayer>
                     scale: animatedScale,
                     child: Opacity(
                       opacity: animatedOpacity.clamp(0.0, 1.0),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 6,
-                        ),
-                        decoration: BoxDecoration(
-                          color: bg.a > 0
-                              ? bg
-                              : (widget.isSelected
-                                    ? home.linkTextColor.withValues(alpha: 0.12)
-                                    : Colors.transparent),
-                          borderRadius: BorderRadius.circular(8),
-                          border: widget.isSelected
-                              ? Border.all(color: home.linkTextColor, width: 2)
-                              : null,
-                        ),
-                        child: _buildStyledText(layer),
-                      ),
+                      child: content,
                     ),
                   ),
                 ),

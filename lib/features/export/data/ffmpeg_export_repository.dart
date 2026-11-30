@@ -10,6 +10,7 @@ import 'package:ffmpeg_kit_flutter_new/return_code.dart';
 import 'package:ffmpeg_kit_flutter_new/statistics.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:sentry_flutter/sentry_flutter.dart';
 
 import '../../../core/api/api_result.dart';
 import '../../projects/models/audio_track.dart';
@@ -27,6 +28,7 @@ import '../utils/chroma_key_export.dart';
 import '../utils/clip_crop_export_mapper.dart';
 import '../utils/clip_speed_export.dart';
 import '../utils/curves_export.dart';
+import '../utils/export_cleanup.dart';
 import '../utils/ffmpeg_color_matrix_export.dart';
 import '../utils/move_animation_export.dart';
 import '../utils/pip_export_mapper.dart';
@@ -228,7 +230,8 @@ class FfmpegExportRepository implements IExportRepository {
               return Success(data);
           }
       }
-    } catch (_) {
+    } catch (error, stack) {
+      unawaited(Sentry.captureException(error, stackTrace: stack));
       return const Failure(
         message: 'Export failed. Please try again.',
         code: 'EXPORT_FAILED',
@@ -322,8 +325,8 @@ class FfmpegExportRepository implements IExportRepository {
     final speedAf = buildClipSpeedAudioFilter(speed);
     final reverseAf = buildClipReverseAudioFilter(reversed: clip.reversed);
     final audioFilter = [
-      if (reverseAf != null) reverseAf,
-      if (speedAf != null) speedAf,
+      ?reverseAf,
+      ?speedAf,
     ].join(',');
     final audioFilterOrNull = audioFilter.isEmpty ? null : audioFilter;
 
@@ -1060,6 +1063,7 @@ class FfmpegExportRepository implements IExportRepository {
     if (!dir.existsSync()) {
       await dir.create(recursive: true);
     }
+    unawaited(pruneOldExports(Directory(p.join(docs.path, 'editor_exports'))));
     return dir;
   }
 

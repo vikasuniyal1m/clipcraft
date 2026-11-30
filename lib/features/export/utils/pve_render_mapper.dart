@@ -2,6 +2,7 @@
 
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui';
 
 import 'package:pro_video_editor/pro_video_editor.dart' as pve;
@@ -41,13 +42,22 @@ Future<pve.VideoRenderData> buildPveRenderData({
   required ExportSettings settings,
   String? id,
   Directory? workDir,
+  int? overlayWidth,
+  int? overlayHeight,
 }) async {
   final clips = project.videoClips;
   if (clips.isEmpty) {
     throw ArgumentError('videoClips must not be empty');
   }
 
-  final (outW, outH) = settings.resolution.outputSize(project.canvas);
+  // No layout edits: keep the source's own frame so the export matches the
+  // original. Edited projects are fitted to the chosen project canvas.
+  final (outW, outH) = _isUneditedLayout(project)
+      ? await _sourceFrameSize(
+          clips.first,
+          settings.resolution.outputSize(project.canvas),
+        )
+      : settings.resolution.outputSize(project.canvas);
   final replaceOriginal = workDir != null &&
       project.originalAudioDenoise &&
       project.originalPlaybackVolume > 0.001;
@@ -64,10 +74,22 @@ Future<pve.VideoRenderData> buildPveRenderData({
     workDir: workDir,
   );
 
+  // Composition overlays sit on the output canvas. Single-track overlays are
+  // placed in the source clip frame before scaling to outputSize.
+  final usesComposition =
+      projectUsesPipComposition(project) || _projectIsCompositionSafe(clips);
+  final layerW = (!usesComposition && overlayWidth != null && overlayWidth > 0)
+      ? overlayWidth
+      : outW;
+  final layerH = (!usesComposition && overlayHeight != null && overlayHeight > 0)
+      ? overlayHeight
+      : outH;
+
   final imageLayers = await mapOverlayImageLayers(
     project: project,
-    outputWidth: outW,
-    outputHeight: outH,
+    outputWidth: layerW,
+    outputHeight: layerH,
+    previewCanvasSize: settings.previewCanvasSize,
   );
 
   final colorFilters = mapProjectColorFilters(project);
@@ -78,7 +100,11 @@ Future<pve.VideoRenderData> buildPveRenderData({
     outputHeight: outH,
   );
 
-  if (projectUsesPipComposition(project)) {
+  // Video segments ignore SegmentTransform and never get the canvas layout, so
+  // the layered composition is used whenever it can carry the project. It fits
+  // every clip onto the exact output canvas. Transitions, speed, reverse,
+  // rotation and flip only exist on the single-track path.
+  if (usesComposition) {
     return pve.VideoRenderData(
       id: id,
       composition: buildPipVideoComposition(
@@ -120,6 +146,12 @@ Future<pve.VideoRenderData> buildPveRenderData({
   return pve.VideoRenderData(
     id: id,
     videoSegments: segments,
+    // Exact output canvas: the clip is letterboxed and centred on it. Without
+    // this the native side keeps the source size and ignores the transform.
+    qualityConfig: pve.VideoQualityConfig.custom(
+      bitrate: 8000000,
+      resolution: Size(outW.toDouble(), outH.toDouble()),
+    ),
     imageLayers: imageLayers.isEmpty ? null : imageLayers,
     colorFilters: colorFilters,
     blur: blur,
@@ -132,7 +164,56 @@ Future<pve.VideoRenderData> buildPveRenderData({
   );
 }
 
-/// Output transform: canvas size + single-clip crop / rotation bake.
+/// Whether the project has no layout edits (no crop, overlays or transitions),
+/// so the export should match the source frame.
+bool _isUneditedLayout(EditorProject project) {
+  if (project.videoClips.isEmpty) return false;
+  if (project.stickerLayers.isNotEmpty ||
+      project.textLayers.isNotEmpty ||
+      project.pipLayers.isNotEmpty) {
+    return false;
+  }
+  if (!_projectIsCompositionSafe(project.videoClips)) return false;
+  return project.videoClips
+      .every((clip) => clipCropExportSpec(clip).isIdentity);
+}
+
+/// The first clip's own frame size (rotation applied), even-numbered for the
+/// encoder. Falls back to [fallback] when the metadata cannot be read.
+Future<(int, int)> _sourceFrameSize(
+  VideoClip clip,
+  (int, int) fallback,
+) async {
+  try {
+    final meta = await pve.ProVideoEditor.instance.getMetadata(
+      pve.EditorVideo.file(File(clip.exportSourcePath)),
+    );
+    final w = meta.resolution.width.round();
+    final h = meta.resolution.height.round();
+    if (w <= 0 || h <= 0) return fallback;
+    return (w.isEven ? w : w - 1, h.isEven ? h : h - 1);
+  } catch (_) {
+    return fallback;
+  }
+}
+
+/// Whether every clip can be exported through the layered composition, which
+/// lacks transitions, speed ramps, reverse, rotation and flip.
+bool _projectIsCompositionSafe(List<VideoClip> clips) {
+  for (var i = 0; i < clips.length; i++) {
+    final clip = clips[i];
+    final isLast = i == clips.length - 1;
+    if (!isLast && clip.hasExportTransition) return false;
+    if (clip.reversed) return false;
+    if ((videoClipAverageSpeed(clip) - 1.0).abs() >= 0.01) return false;
+    if (clip.rotation % 360 != 0 || clip.flipHorizontal) return false;
+  }
+  return true;
+}
+
+/// Output transform: single-clip rotation / flip bake. Zoom and pan are not
+/// set here: scale would block the exact output canvas, and the composition
+/// segment box already applies them.
 pve.ExportTransform buildPveExportTransform({
   required EditorProject project,
   required int outputWidth,
@@ -149,10 +230,6 @@ pve.ExportTransform buildPveExportTransform({
     height: outputHeight,
     rotateTurns: pveRotateTurnsFromDegrees(spec.rotationDegrees),
     flipX: spec.flipHorizontal,
-    scaleX: spec.zoom,
-    scaleY: spec.zoom,
-    x: (spec.offsetX * outputWidth * 0.12).round(),
-    y: (spec.offsetY * outputHeight * 0.12).round(),
   );
 }
 
@@ -161,7 +238,13 @@ Future<List<pve.ImageLayer>> mapOverlayImageLayers({
   required EditorProject project,
   required int outputWidth,
   required int outputHeight,
+  Size? previewCanvasSize,
 }) async {
+  final space = OverlaySpace.from(
+    previewCanvasSize,
+    outputWidth: outputWidth,
+    outputHeight: outputHeight,
+  );
   final stickersById = {
     for (final layer in project.stickerLayers) layer.id: layer,
   };
@@ -195,6 +278,7 @@ Future<List<pve.ImageLayer>> mapOverlayImageLayers({
         layer: sticker,
         outputWidth: outputWidth,
         outputHeight: outputHeight,
+        space: space,
       );
       if (mapped != null) result.add(mapped);
       continue;
@@ -207,6 +291,7 @@ Future<List<pve.ImageLayer>> mapOverlayImageLayers({
         outputHeight: outputHeight,
         canvasWidth: project.canvas.width,
         canvasHeight: project.canvas.height,
+        space: space,
       );
       if (mapped != null) result.add(mapped);
       continue;
@@ -229,27 +314,69 @@ Future<pve.ImageLayer?> mapStickerLayerToImageLayer({
   required StickerLayer layer,
   required int outputWidth,
   required int outputHeight,
+  OverlaySpace? space,
 }) async {
   final startMs = layer.timelineStartMs;
   final endMs = layer.timelineEndMs;
   if (endMs <= startMs) return null;
+
+  // Rasters carry a 2x pixel ratio; place by their displayed size, centred on
+  // the same point the editor preview centres the sticker on.
+  StickerExportLayout place(double displayW, double displayH) {
+    if (space == null) {
+      return _centeredLayout(
+        x: layer.x,
+        y: layer.y,
+        displayWidth: displayW,
+        displayHeight: displayH,
+        outputWidth: outputWidth,
+        outputHeight: outputHeight,
+        rotationDeg: layer.rotation,
+      );
+    }
+    final centerX = outputWidth / 2 +
+        layer.x * (outputWidth - kPreviewStickerBoxSize * space.kx) / 2;
+    final centerY = outputHeight / 2 +
+        layer.y * (outputHeight - kPreviewStickerBoxSize * space.ky) / 2;
+    return StickerExportLayout(
+      offset: Offset(centerX - displayW / 2, centerY - displayH / 2),
+      size: Size(displayW, displayH),
+      rotationRad: layer.rotation * math.pi / 180.0,
+    );
+  }
 
   if (layer.isEmoji) {
     final raster = await rasterizeEmojiSticker(
       layer: layer,
       outputWidth: outputWidth,
       outputHeight: outputHeight,
+      previewScale: space?.k,
     );
     if (raster == null) return null;
-    final layout = _centeredLayout(
-      x: layer.x,
-      y: layer.y,
-      displayWidth: raster.width / 2.0,
-      displayHeight: raster.height / 2.0,
+    final layout = place(raster.width / 2.0, raster.height / 2.0);
+    return pve.ImageLayer(
+      image: pve.EditorLayerImage.memory(raster.pngBytes),
+      startTime: Duration(milliseconds: startMs),
+      endTime: Duration(milliseconds: endMs),
+      offset: layout.offset,
+      size: layout.size,
+      rotation: layout.rotationRad,
+      loop: false,
+      animations: mapStickerLayerAnimations(layer),
+    );
+  }
+
+  if (layer.isLottie) {
+    // Fallback when Lottie-to-GIF baking failed: still export a crisp frame
+    // instead of silently dropping the sticker.
+    final raster = await rasterizeLottieSticker(
+      layer: layer,
       outputWidth: outputWidth,
       outputHeight: outputHeight,
-      rotationDeg: layer.rotation,
+      previewScale: space?.k,
     );
+    if (raster == null) return null;
+    final layout = place(raster.width / 2.0, raster.height / 2.0);
     return pve.ImageLayer(
       image: pve.EditorLayerImage.memory(raster.pngBytes),
       startTime: Duration(milliseconds: startMs),
@@ -271,17 +398,10 @@ Future<pve.ImageLayer?> mapStickerLayerToImageLayer({
       layer: layer,
       outputWidth: outputWidth,
       outputHeight: outputHeight,
+      previewScale: space?.k,
     );
     if (raster != null) {
-      final layout = _centeredLayout(
-        x: layer.x,
-        y: layer.y,
-        displayWidth: raster.width / 2.0,
-        displayHeight: raster.height / 2.0,
-        outputWidth: outputWidth,
-        outputHeight: outputHeight,
-        rotationDeg: layer.rotation,
-      );
+      final layout = place(raster.width / 2.0, raster.height / 2.0);
       return pve.ImageLayer(
         image: pve.EditorLayerImage.memory(raster.pngBytes),
         startTime: Duration(milliseconds: startMs),
@@ -298,11 +418,23 @@ Future<pve.ImageLayer?> mapStickerLayerToImageLayer({
   final image = _editorLayerImageForPath(path);
   if (image == null) return null;
 
-  final layout = stickerExportLayout(
-    layer: layer,
-    outputWidth: outputWidth,
-    outputHeight: outputHeight,
-  );
+  late final StickerExportLayout layout;
+  if (space == null) {
+    layout = stickerExportLayout(
+      layer: layer,
+      outputWidth: outputWidth,
+      outputHeight: outputHeight,
+    );
+  } else {
+    // The editor fits the image inside a square box; keep its aspect ratio so
+    // non-square GIFs are not stretched.
+    final longEdge = kPreviewStickerImageSize * space.k * layer.scale;
+    final aspect = await _probeImageAspect(path) ?? 1.0;
+    layout = place(
+      aspect >= 1 ? longEdge : longEdge * aspect,
+      aspect >= 1 ? longEdge / aspect : longEdge,
+    );
+  }
 
   return pve.ImageLayer(
     image: image,
@@ -323,6 +455,7 @@ Future<pve.ImageLayer?> mapTextLayerToImageLayer({
   required int outputHeight,
   required int canvasWidth,
   required int canvasHeight,
+  OverlaySpace? space,
 }) async {
   final startMs = layer.timelineStartMs + layer.trimStartMs;
   final endMs = layer.timelineStartMs + layer.effectiveTrimEndMs;
@@ -336,18 +469,43 @@ Future<pve.ImageLayer?> mapTextLayerToImageLayer({
     canvasWidth: canvasWidth,
     canvasHeight: canvasHeight,
     pixelRatio: pixelRatio,
+    previewScale: space?.k,
   );
   if (raster == null) return null;
 
-  final layout = _centeredLayout(
-    x: layer.x,
-    y: layer.y,
-    displayWidth: raster.width / pixelRatio,
-    displayHeight: raster.height / pixelRatio,
-    outputWidth: outputWidth,
-    outputHeight: outputHeight,
-    rotationDeg: layer.rotation,
-  );
+  final displayW = raster.width / pixelRatio;
+  final displayH = raster.height / pixelRatio;
+  final StickerExportLayout layout;
+  if (space == null) {
+    layout = _centeredLayout(
+      x: layer.x,
+      y: layer.y,
+      displayWidth: displayW,
+      displayHeight: displayH,
+      outputWidth: outputWidth,
+      outputHeight: outputHeight,
+      rotationDeg: layer.rotation,
+    );
+  } else {
+    // The editor aligns the unscaled text box inside the canvas, then scales
+    // it about its left / centre / right edge. Mirror that exactly.
+    final scale = layer.scale <= 0 ? 1.0 : layer.scale;
+    final unscaledW = displayW / scale;
+    final unscaledH = displayH / scale;
+    final anchorX = outputWidth / 2 + layer.x * (outputWidth - unscaledW) / 2;
+    final centerX = switch (layer.alignment) {
+      'left' => anchorX + displayW / 2,
+      'right' => anchorX - displayW / 2,
+      _ => anchorX,
+    };
+    final centerY =
+        outputHeight / 2 + layer.y * (outputHeight - unscaledH) / 2;
+    layout = StickerExportLayout(
+      offset: Offset(centerX - displayW / 2, centerY - displayH / 2),
+      size: Size(displayW, displayH),
+      rotationRad: layer.rotation * math.pi / 180.0,
+    );
+  }
 
   return pve.ImageLayer(
     image: pve.EditorLayerImage.memory(raster.pngBytes),
@@ -557,6 +715,97 @@ StickerExportLayout _centeredLayout({
   );
 }
 
+/// Converts editor-preview overlay units (logical px) to export pixels.
+class OverlaySpace {
+  /// Creates an [OverlaySpace] from per-axis output-px-per-preview-px ratios.
+  const OverlaySpace({required this.kx, required this.ky});
+
+  /// Builds the space from the live [preview] canvas, falling back to a
+  /// typical 360dp-wide phone canvas of the output's aspect ratio.
+  factory OverlaySpace.from(
+    Size? preview, {
+    required int outputWidth,
+    required int outputHeight,
+  }) {
+    final usable = preview != null && preview.width > 0 && preview.height > 0;
+    final width = usable ? preview.width : 360.0;
+    final height = usable ? preview.height : 360.0 * outputHeight / outputWidth;
+    return OverlaySpace(kx: outputWidth / width, ky: outputHeight / height);
+  }
+
+  /// Output px per preview px, horizontally.
+  final double kx;
+
+  /// Output px per preview px, vertically.
+  final double ky;
+
+  /// Uniform size ratio (the preview scales sizes by width).
+  double get k => kx;
+}
+
+final Map<String, double?> _imageAspectCache = {};
+
+/// Width / height of a local or remote GIF/PNG read from its header, or null
+/// when unknown (other formats, offline, timeout).
+Future<double?> _probeImageAspect(String path) async {
+  if (_imageAspectCache.containsKey(path)) return _imageAspectCache[path];
+  double? aspect;
+  try {
+    Uint8List? head;
+    if (path.startsWith('http://') || path.startsWith('https://')) {
+      final client = HttpClient()
+        ..connectionTimeout = const Duration(seconds: 3);
+      try {
+        final request = await client
+            .getUrl(Uri.parse(path))
+            .timeout(const Duration(seconds: 3));
+        request.headers.set(HttpHeaders.rangeHeader, 'bytes=0-255');
+        final response = await request.close().timeout(
+              const Duration(seconds: 3),
+            );
+        final bytes = <int>[];
+        await for (final chunk in response) {
+          bytes.addAll(chunk);
+          if (bytes.length >= 32) break;
+        }
+        head = Uint8List.fromList(bytes);
+      } finally {
+        client.close(force: true);
+      }
+    } else {
+      final file = File(path);
+      if (file.existsSync()) {
+        final raf = await file.open();
+        try {
+          head = await raf.read(32);
+        } finally {
+          await raf.close();
+        }
+      }
+    }
+    if (head != null) aspect = _aspectFromHeader(head);
+  } catch (_) {
+    aspect = null;
+  }
+  _imageAspectCache[path] = aspect;
+  return aspect;
+}
+
+double? _aspectFromHeader(Uint8List b) {
+  int w;
+  int h;
+  if (b.length >= 10 && b[0] == 0x47 && b[1] == 0x49 && b[2] == 0x46) {
+    w = b[6] | (b[7] << 8);
+    h = b[8] | (b[9] << 8);
+  } else if (b.length >= 24 && b[0] == 0x89 && b[1] == 0x50) {
+    w = (b[16] << 24) | (b[17] << 16) | (b[18] << 8) | b[19];
+    h = (b[20] << 24) | (b[21] << 16) | (b[22] << 8) | b[23];
+  } else {
+    return null;
+  }
+  return (w > 0 && h > 0) ? w / h : null;
+}
+
 /// Layout numbers for one overlay on the export canvas.
 class StickerExportLayout {
   const StickerExportLayout({
@@ -597,24 +846,40 @@ pve.EditorLayerImage? _editorLayerImageForPath(String path) {
   return null;
 }
 
-pve.SegmentTransform? mapClipCropToSegmentTransform({
+/// Always pins the clip to the output canvas. Without an explicit size PVE
+/// leaves the source at native size in the top-left corner (black frame).
+///
+/// Mirrors the FFmpeg crop in `ffmpegClipCropFilterChain`: zoom `z` shows
+/// `1/z` of the source, so the source box is `outW*z x outH*z`, centred on
+/// the canvas and shifted by the pan (0.12 * offset * box size).
+pve.SegmentTransform mapClipCropToSegmentTransform({
   required VideoClip clip,
   required int outputWidth,
   required int outputHeight,
 }) {
   final spec = clipCropExportSpec(clip);
-  if (spec.isIdentity) return null;
-
-  final panX = spec.offsetX * outputWidth * 0.12;
-  final panY = spec.offsetY * outputHeight * 0.12;
+  final boxW = outputWidth * spec.zoom;
+  final boxH = outputHeight * spec.zoom;
+  final panX = spec.offsetX * 0.12 * boxW;
+  final panY = spec.offsetY * 0.12 * boxH;
+  // Uncropped clips show the whole video, letterboxed. Zoom/pan fills the box.
+  final cropped = clipHasZoomPanCrop(clip);
   return pve.SegmentTransform(
-    offset: Offset(-panX, -panY),
-    size: Size(
-      outputWidth / spec.zoom,
-      outputHeight / spec.zoom,
+    offset: Offset(
+      (outputWidth - boxW) / 2 - panX,
+      (outputHeight - boxH) / 2 - panY,
     ),
-    fit: pve.SegmentFit.cover,
+    size: Size(boxW, boxH),
+    fit: cropped ? pve.SegmentFit.cover : pve.SegmentFit.contain,
   );
+}
+
+/// Whether [clip] is zoomed or panned.
+bool clipHasZoomPanCrop(VideoClip clip) {
+  final spec = clipCropExportSpec(clip);
+  return (spec.zoom - 1.0).abs() > 0.01 ||
+      spec.offsetX.abs() > 0.001 ||
+      spec.offsetY.abs() > 0.001;
 }
 
 pve.VideoSegment _mapSegment({
@@ -645,7 +910,7 @@ pve.VideoSegment _mapSegment({
 
   final avgSpeed = videoClipAverageSpeed(clip);
   return pve.VideoSegment(
-    video: pve.EditorVideo.file(File(clip.sourcePath)),
+    video: pve.EditorVideo.file(File(clip.exportSourcePath)),
     startTime: Duration(milliseconds: clip.trimStartMs),
     endTime: Duration(milliseconds: clip.effectiveTrimEndMs),
     volume: originalVolume,

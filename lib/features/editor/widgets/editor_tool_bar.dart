@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/theme/editor_home_theme.dart';
+import '../../../core/utils/adaptive_layout.dart';
 import '../providers/editor_playback_provider.dart';
 
 class _ToolSpec {
@@ -87,23 +88,27 @@ class EditorToolBar extends ConsumerWidget {
   final void Function(EditorTool tool, bool available) onToolTap;
   final bool speedEnabled;
 
-  static const double _itemWidth = 68;
-  static const double _iconSize = 24;
-  static const double _barHeight = 76;
-
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final home = context.editorHomeTheme;
     final selected = ref.watch(selectedEditorToolProvider);
+    final itemWidth = AdaptiveLayout.toolTileWidth(context);
+    final iconSize = AdaptiveLayout.s(context, 24);
+    final barHeight = AdaptiveLayout.s(context, 76);
+    final radius = AdaptiveLayout.s(context, 12);
 
     return SizedBox(
-      height: _barHeight,
+      height: barHeight,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         physics: const BouncingScrollPhysics(),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        padding: EdgeInsets.symmetric(
+          horizontal: AdaptiveLayout.s(context, 10),
+          vertical: AdaptiveLayout.s(context, 6),
+        ),
         itemCount: _tools.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 2),
+        separatorBuilder: (_, _) =>
+            SizedBox(width: AdaptiveLayout.s(context, 2)),
         itemBuilder: (context, index) {
           final spec = _tools[index];
           final isSpeed = spec.tool == EditorTool.speed;
@@ -119,7 +124,7 @@ class EditorToolBar extends ConsumerWidget {
             color: isSelected
                 ? home.linkTextColor.withValues(alpha: 0.14)
                 : Colors.transparent,
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(radius),
             child: InkWell(
               onTap: enabled
                   ? () {
@@ -128,17 +133,17 @@ class EditorToolBar extends ConsumerWidget {
                       onToolTap(spec.tool, true);
                     }
                   : null,
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(radius),
               splashColor: home.linkTextColor.withValues(alpha: 0.16),
               highlightColor: home.linkTextColor.withValues(alpha: 0.08),
               child: SizedBox(
-                width: _itemWidth,
-                height: _barHeight - 12,
+                width: itemWidth,
+                height: barHeight - AdaptiveLayout.s(context, 12),
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Icon(spec.icon, color: color, size: _iconSize),
-                    const SizedBox(height: 4),
+                    Icon(spec.icon, color: color, size: iconSize),
+                    SizedBox(height: AdaptiveLayout.s(context, 4)),
                     Text(
                       spec.label,
                       maxLines: 1,
@@ -146,7 +151,7 @@ class EditorToolBar extends ConsumerWidget {
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         color: color,
-                        fontSize: 11,
+                        fontSize: AdaptiveLayout.s(context, 11),
                         height: 1.1,
                         fontWeight:
                             isSelected ? FontWeight.w700 : FontWeight.w500,

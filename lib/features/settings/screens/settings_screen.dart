@@ -7,9 +7,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
+import '../../../core/constants/firebase_config.dart';
 import '../../../core/providers/fcm_providers.dart';
 import '../../../core/router/app_router.dart';
 import '../../../core/widgets/custom_app_bar.dart';
+import '../../auth/providers/auth_provider.dart';
 import '../providers/settings_provider.dart';
 
 /// App settings: appearance, notifications, account, and version.
@@ -60,6 +62,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   Widget build(BuildContext context) {
     final themeMode = ref.watch(themeModeProvider);
     final notificationsOn = ref.watch(notificationsEnabledProvider);
+    final user = ref.watch(authStateProvider).asData?.value;
     final colorScheme = Theme.of(context).colorScheme;
 
     return PopScope(
@@ -105,11 +108,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   label: Text('Dark'),
                   icon: Icon(Icons.dark_mode_outlined),
                 ),
+                ButtonSegment(
+                  value: ThemeMode.system,
+                  label: Text('System'),
+                  icon: Icon(Icons.settings_suggest_outlined),
+                ),
               ],
               emptySelectionAllowed: false,
-              selected: {
-                themeMode == ThemeMode.dark ? ThemeMode.dark : ThemeMode.light,
-              },
+              selected: {themeMode},
               onSelectionChanged: (selected) {
                 ref
                     .read(themeModeProvider.notifier)
@@ -133,8 +139,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 await ref
                     .read(notificationsEnabledProvider.notifier)
                     .setEnabled(value);
+
+                // Firebase is not initialised when disabled; touching FCM
+                // then throws.
+                if (!firebaseEnabled) return;
                 final fcm = ref.read(fcmServiceProvider);
-                await fcm.disposeHandlers();
+                if (value && user != null) {
+                  await fcm.initializeForUser(user.uid);
+                } else {
+                  await fcm.disposeHandlers();
+                }
               },
             ),
             const SizedBox(height: 32),

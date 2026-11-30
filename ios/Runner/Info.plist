@@ -74,7 +74,5 @@
 	<string>Photo library access lets you browse and import videos, photos, and stickers. You can also pick media with the system picker if full access is off.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Photo library access lets the app save exported videos to your gallery.</string>
-	<key>NSUserTrackingUsageDescription</key>
-	<string>Tracking permission is used only if you enable privacy-sensitive analytics features that require it.</string>
 </dict>
 </plist>

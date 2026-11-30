@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/theme/editor_home_theme.dart';
+import '../../../core/utils/adaptive_layout.dart';
 
 /// Compact icon + label tile with optional corner “+” badge (InShot-style).
 class EditorToolActionTile extends StatelessWidget {
@@ -38,6 +39,8 @@ class EditorToolActionTile extends StatelessWidget {
     final borderColor = selected
         ? accent.withValues(alpha: 0.85)
         : color.withValues(alpha: 0.35);
+    final resolvedIcon = AdaptiveLayout.s(context, iconSize);
+    final radius = AdaptiveLayout.s(context, 14);
 
     return Opacity(
       opacity: enabled ? 1 : 0.45,
@@ -45,25 +48,32 @@ class EditorToolActionTile extends StatelessWidget {
       color: Colors.transparent,
       child: InkWell(
         onTap: enabled ? onTap : null,
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(radius),
         splashColor: accent.withValues(alpha: 0.16),
         highlightColor: accent.withValues(alpha: 0.08),
         child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 48),
+          constraints: BoxConstraints(
+            minHeight: AdaptiveLayout.s(context, 48),
+          ),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+            padding: EdgeInsets.symmetric(
+              horizontal: AdaptiveLayout.s(context, 4),
+              vertical: AdaptiveLayout.s(context, 4),
+            ),
             child: LayoutBuilder(
               builder: (context, constraints) {
                 // Panels squeeze these tiles on short screens. Shrink the icon
                 // to whatever is left after the label rather than overflowing.
-                const gap = 6.0;
+                final gap = AdaptiveLayout.s(context, 6);
                 final labelHeight = _labelHeight(context, constraints.maxWidth);
-                var box = iconSize;
+                var box = resolvedIcon;
                 if (constraints.maxHeight.isFinite) {
                   final room = constraints.maxHeight - labelHeight - gap;
                   if (room < box) box = room;
                 }
-                if (box < 20) box = 20;
+                if (box < AdaptiveLayout.s(context, 20)) {
+                  box = AdaptiveLayout.s(context, 20);
+                }
 
                 return Column(
               mainAxisSize: MainAxisSize.min,
@@ -78,13 +88,13 @@ class EditorToolActionTile extends StatelessWidget {
                       height: box,
                       decoration: BoxDecoration(
                         color: fill,
-                        borderRadius: BorderRadius.circular(14),
+                        borderRadius: BorderRadius.circular(radius),
                         border: Border.all(color: borderColor),
                         boxShadow: [
                           BoxShadow(
                             color: home.cardShadowColor.withValues(alpha: 0.28),
-                            blurRadius: 8,
-                            offset: const Offset(0, 3),
+                            blurRadius: AdaptiveLayout.s(context, 8),
+                            offset: Offset(0, AdaptiveLayout.s(context, 3)),
                           ),
                         ],
                       ),
@@ -118,7 +128,7 @@ class EditorToolActionTile extends StatelessWidget {
                       ),
                   ],
                 ),
-                const SizedBox(height: gap),
+                SizedBox(height: gap),
                 Text(
                   label,
                   maxLines: _maxLabelLines,

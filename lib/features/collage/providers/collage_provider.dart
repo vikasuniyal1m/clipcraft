@@ -192,14 +192,18 @@ class CollageNotifier extends Notifier<CollageProject?> {
           aspects.add(null);
           continue;
         }
+        // Header-only read: no full pixel decode just to get the aspect ratio.
+        ui.ImmutableBuffer? buffer;
+        ui.ImageDescriptor? descriptor;
         try {
-          final bytes = await File(path).readAsBytes();
-          final codec = await ui.instantiateImageCodec(bytes);
-          final frame = await codec.getNextFrame();
-          aspects.add(frame.image.width / frame.image.height);
-          frame.image.dispose();
+          buffer = await ui.ImmutableBuffer.fromFilePath(path);
+          descriptor = await ui.ImageDescriptor.encoded(buffer);
+          aspects.add(descriptor.width / descriptor.height);
         } catch (_) {
           aspects.add(null);
+        } finally {
+          descriptor?.dispose();
+          buffer?.dispose();
         }
       }
       if (state?.layout.id != current.layout.id) return false;

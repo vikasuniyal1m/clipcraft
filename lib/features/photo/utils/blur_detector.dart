@@ -11,6 +11,8 @@
 
 import 'dart:ui' as ui;
 
+import 'analysis_downscale.dart';
+
 class BlurCheckResult {
   const BlurCheckResult({required this.isBlurry, required this.sharpnessScore});
 
@@ -37,13 +39,16 @@ Future<BlurCheckResult> computeBlurCheck(
   int gridSize = 120,
   double threshold = kBlurThreshold,
 }) async {
-  final byteData = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+  // Read back a downscaled copy: the grid sample below doesn't need full res.
+  final analysis = await downscaleForAnalysis(image);
+  final byteData = await analysis.toByteData(format: ui.ImageByteFormat.rawRgba);
+  final w = analysis.width;
+  final h = analysis.height;
+  if (!identical(analysis, image)) analysis.dispose();
   if (byteData == null) {
     return const BlurCheckResult(isBlurry: false, sharpnessScore: 1);
   }
   final bytes = byteData.buffer.asUint8List();
-  final w = image.width;
-  final h = image.height;
   if (w == 0 || h == 0) {
     return const BlurCheckResult(isBlurry: false, sharpnessScore: 1);
   }

@@ -8,10 +8,10 @@ class AnalyticsService {
   ///
   /// [analytics] — Optional override for tests; defaults to the Firebase
   /// singleton.
-  AnalyticsService({FirebaseAnalytics? analytics})
-      : _analytics = analytics ?? FirebaseAnalytics.instance;
+  AnalyticsService({FirebaseAnalytics? analytics, bool enabled = true})
+      : _analytics = enabled ? analytics ?? FirebaseAnalytics.instance : null;
 
-  final FirebaseAnalytics _analytics;
+  final FirebaseAnalytics? _analytics;
 
   /// Logs a custom event.
   ///
@@ -21,17 +21,23 @@ class AnalyticsService {
     String name, {
     Map<String, Object>? params,
   }) {
-    return _analytics.logEvent(name: name, parameters: params);
+    return _analytics?.logEvent(name: name, parameters: params) ??
+        Future<void>.value();
   }
 
   /// Logs a screen view for navigation analytics.
   ///
   /// [screenName] — Logical screen name (e.g. `home`, `profile`).
   Future<void> logScreenView(String screenName) {
-    return _analytics.logScreenView(screenName: screenName);
+    return _analytics?.logScreenView(screenName: screenName) ??
+        Future<void>.value();
   }
 
   /// Observer for [MaterialApp.router] / [GoRouter] to auto-log screens.
-  FirebaseAnalyticsObserver get observer =>
-      FirebaseAnalyticsObserver(analytics: _analytics);
+  FirebaseAnalyticsObserver? get observer {
+    final analytics = _analytics;
+    return analytics == null
+        ? null
+        : FirebaseAnalyticsObserver(analytics: analytics);
+  }
 }

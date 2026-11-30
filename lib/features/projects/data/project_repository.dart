@@ -4,6 +4,7 @@
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 
 import 'package:path/path.dart' as p;
@@ -83,9 +84,17 @@ class ProjectRepository implements IProjectRepository {
       final projects = <EditorProject>[];
       await for (final entity in dir.list()) {
         if (entity is! File || !entity.path.endsWith('.json')) continue;
-        final contents = await entity.readAsString();
-        final json = jsonDecode(contents) as Map<String, dynamic>;
-        projects.add(_parseProjectJson(json, docsRoot));
+        try {
+          final contents = await entity.readAsString();
+          // Decode off the UI isolate: project files grow with clips and layers.
+          final json = await Isolate.run(
+            () => jsonDecode(contents) as Map<String, dynamic>,
+          );
+          projects.add(_parseProjectJson(json, docsRoot));
+        } catch (_) {
+          // One corrupt project file must not take the whole list down.
+          continue;
+        }
       }
       projects.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
       return Success(projects);
@@ -283,7 +292,11 @@ class ProjectRepository implements IProjectRepository {
             project.toJson(),
             docsRoot,
           );
-          await file.writeAsString(jsonEncode(stored));
+          // Write-then-rename so a crash mid-write can't leave a truncated
+          // (unreadable) project file behind.
+          final tmp = File('${file.path}.tmp');
+          await tmp.writeAsString(jsonEncode(stored), flush: true);
+          await tmp.rename(file.path);
           return Success(project);
         } catch (_) {
           return const Failure(

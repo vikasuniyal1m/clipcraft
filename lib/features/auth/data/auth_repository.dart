@@ -268,10 +268,14 @@ class AuthRepository implements IAuthRepository {
 
   /// Saves the Firebase ID token for Dio's auth interceptor.
   Future<void> _persistIdToken(User user) async {
-    final token = await user.getIdToken();
-    if (token != null && token.isNotEmpty) {
-      await localStorage.saveString(LocalStorage.authTokenKey, token);
-    }
+    // A failed refresh (e.g. offline) must not error the auth stream, or the
+    // router treats the user as signed out.
+    try {
+      final token = await user.getIdToken();
+      if (token != null && token.isNotEmpty) {
+        await localStorage.saveString(LocalStorage.authTokenKey, token);
+      }
+    } catch (_) {}
   }
 
   /// Converts [FirebaseAuthException] codes into user-facing messages.

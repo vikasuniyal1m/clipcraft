@@ -195,11 +195,18 @@ Future<String> exportFreestyleProject(FreestyleProject project) async {
             outputWidth: width.round(),
             outputHeight: height.round(),
           )
-        : await rasterizeImageSticker(
-            layer: sticker,
-            outputWidth: width.round(),
-            outputHeight: height.round(),
-          );
+        : sticker.isLottie
+            ? await rasterizeLottieSticker(
+                layer: sticker,
+                outputWidth: width.round(),
+                outputHeight: height.round(),
+              )
+            : await rasterizeImageSticker(
+                layer: sticker,
+                outputWidth: width.round(),
+                outputHeight: height.round(),
+                allowAnimatedFirstFrame: true,
+              );
     if (overlay == null) continue;
     await _drawFreestyleOverlay(
       canvas: canvas,

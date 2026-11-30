@@ -488,6 +488,8 @@ class GalleryNetworkClipTile extends StatelessWidget {
               child: CachedNetworkImage(
                 imageUrl: item.thumbnailUrl,
                 fit: BoxFit.cover,
+                // Decode (animated) frames at tile size, not full GIF size.
+                memCacheWidth: 300,
                 fadeInDuration: const Duration(milliseconds: 180),
                 placeholder: (context, url) => Center(
                   child: SizedBox(

@@ -1,5 +1,7 @@
 // Export configuration for rendered MP4 output.
 
+import 'dart:ui' show Size;
+
 import '../../projects/models/editor_project.dart';
 
 /// Target export resolution preset.
@@ -50,7 +52,12 @@ class ExportSettings {
   const ExportSettings({
     this.resolution = ExportResolution.p1080,
     this.fps = 30,
+    this.previewCanvasSize,
   });
+
+  /// On-screen canvas size text/stickers were positioned in; lets export
+  /// reproduce their placement and size. Null falls back to a typical phone.
+  final Size? previewCanvasSize;
 
   /// Target resolution preset.
   final ExportResolution resolution;

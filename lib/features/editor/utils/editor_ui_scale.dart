@@ -1,18 +1,11 @@
-import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
 
-/// Mild screen-relative scale so editor chrome stays consistent across phones.
-///
-/// Reference device ≈ 360×800 logical pixels. Clamped so tiny / tablet
-/// screens don't collapse or balloon the UI.
+import '../../../core/utils/adaptive_layout.dart';
+
+/// Mild screen-relative scale for editor chrome (aligned with [AdaptiveLayout]).
 double editorUiScale(BuildContext context) {
-  final size = MediaQuery.sizeOf(context);
-  final textFactor = MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 1.25);
-  final byHeight = size.height / 800.0;
-  final byWidth = size.shortestSide / 360.0;
-  final geometric = math.sqrt(byHeight * byWidth);
-  return (geometric * (0.94 + 0.06 * textFactor)).clamp(0.82, 1.18);
+  // Keep a slightly tighter clamp than home so timeline density stays usable.
+  return AdaptiveLayout.scale(context).clamp(0.88, 1.38);
 }
 
 /// Scale a design-pixel size for the current device.

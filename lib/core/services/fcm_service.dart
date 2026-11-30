@@ -7,6 +7,7 @@ import 'dart:async';
 
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../features/profile/data/i_profile_repository.dart';
@@ -14,6 +15,12 @@ import '../api/api_result.dart';
 import '../constants/firestore_constants.dart';
 import '../utils/local_storage.dart';
 import 'permission_service.dart';
+
+/// FCM diagnostics: debug builds only, so notification contents never reach
+/// release logs.
+void _fcmLog(String message) {
+  if (kDebugMode) debugPrint(message);
+}
 
 /// Top-level background message handler required by [firebase_messaging].
 ///
@@ -25,7 +32,7 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   if (Firebase.apps.isEmpty) {
     await Firebase.initializeApp();
   }
-  debugPrint(
+  _fcmLog(
     '[FCM background] id=${message.messageId} '
     'title=${message.notification?.title}',
   );
@@ -81,7 +88,7 @@ class FcmService {
       // In-app preference from Settings (default: enabled).
       final pref = localStorage.getString(LocalStorage.notificationsEnabledKey);
       if (pref == 'false') {
-        debugPrint('[FCM] Skipped — notifications disabled in Settings');
+        _fcmLog('[FCM] Skipped — notifications disabled in Settings');
         return const Success<void>(null);
       }
 
@@ -89,24 +96,12 @@ class FcmService {
       final osPermission = await _permissions.requestNotificationPermission();
       switch (osPermission) {
         case Failure(:final code):
-          debugPrint('[FCM] Notification permission failure: $code');
+          _fcmLog('[FCM] Notification permission failure: $code');
           return const Success<void>(null);
         case Success(:final data):
           if (!data) {
-            debugPrint('[FCM] Notification permission denied — continuing without push');
+            _fcmLog('[FCM] Notification permission denied — continuing without push');
             return const Success<void>(null);
-          }
-      }
-
-      // Request gallery permission for photo/video access.
-      final galleryPermission = await _permissions.requestGalleryPermission();
-      switch (galleryPermission) {
-        case Failure(:final code):
-          debugPrint('[FCM] Gallery permission failure: $code');
-          // Continue even if gallery permission fails - non-blocking
-        case Success(:final data):
-          if (!data) {
-            debugPrint('[FCM] Gallery permission denied — user can grant later');
           }
       }
 
@@ -117,7 +112,7 @@ class FcmService {
         sound: true,
       );
       if (settings.authorizationStatus == AuthorizationStatus.denied) {
-        debugPrint('[FCM] Firebase Messaging permission denied — skipping token');
+        _fcmLog('[FCM] Firebase Messaging permission denied — skipping token');
         return const Success<void>(null);
       }
 
@@ -137,7 +132,7 @@ class FcmService {
       _initializedForUid = uid;
       return const Success<void>(null);
     } catch (error, stack) {
-      debugPrint('[FCM] init failed (non-fatal): $error\n$stack');
+      _fcmLog('[FCM] init failed (non-fatal): $error\n$stack');
       return const Success<void>(null);
     }
   }
@@ -161,7 +156,7 @@ class FcmService {
     });
     switch (result) {
       case Failure(:final message):
-        debugPrint('[FCM] Failed to save token: $message');
+        _fcmLog('[FCM] Failed to save token: $message');
       case Success():
         break;
     }
@@ -171,7 +166,7 @@ class FcmService {
   void _onForegroundMessage(RemoteMessage message) {
     final title = message.notification?.title ?? 'Notification';
     final body = message.notification?.body ?? message.data.toString();
-    debugPrint('[FCM foreground] $title — $body');
+    _fcmLog('[FCM foreground] $title — $body');
 
     final messenger = messengerKey?.currentState;
     messenger?.showSnackBar(

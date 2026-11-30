@@ -3,7 +3,7 @@
 /// Shared constants used across theme, layout, and motion.
 abstract final class AppConstants {
   /// Display name shown in MaterialApp title and about surfaces.
-  static const String appName = 'Flutter Starter Kit';
+  static const String appName = 'ClipKit';
 
   /// Default horizontal/vertical page padding.
   static const double defaultPadding = 24;

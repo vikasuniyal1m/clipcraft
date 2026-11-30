@@ -15,6 +15,16 @@ import '../providers/editor_playback_provider.dart';
 import '../providers/editor_provider.dart';
 import '../utils/timeline_layout.dart';
 
+/// Caches positive file-existence checks so the 120ms tick doesn't hit disk.
+final Map<String, bool> _sourceExistsCache = {};
+
+bool _sourceExists(String path) {
+  if (_sourceExistsCache[path] == true) return true;
+  final exists = File(path).existsSync();
+  if (exists) _sourceExistsCache[path] = true;
+  return exists;
+}
+
 /// Invisible binder: plays overlapping [AudioTrack]s with the video preview.
 ///
 /// While the video is playing, music free-runs. We only seek on play/pause,
@@ -283,7 +293,7 @@ class _EditorMusicPlaybackBinderState
     final inRange = timelineMs >= start && timelineMs < start + span;
     final wantPlay = playback.isPlaying && !playback.isScrubbing && inRange;
 
-    if (!inRange || track.muted || !File(track.sourcePath).existsSync()) {
+    if (!inRange || track.muted || !_sourceExists(track.sourcePath)) {
       slot.outOfRange = true;
       try {
         if (slot.player.playing) await slot.player.pause();

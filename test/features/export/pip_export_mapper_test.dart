@@ -26,12 +26,12 @@ void main() {
         outputWidth: 1080,
         outputHeight: 1920,
       );
-      final expectedW = 1080 * 0.30;
-      final expectedH = expectedW * 1920 / 1080;
+      const expectedW = 1080 * 0.30;
+      const expectedH = expectedW * 1920 / 1080;
       expect(layout.width, closeTo(expectedW, 0.01));
       expect(layout.height, closeTo(expectedH, 0.01));
-      final centerX = ((0.55 + 1) / 2) * 1080;
-      final centerY = ((0.55 + 1) / 2) * 1920;
+      const centerX = ((0.55 + 1) / 2) * 1080;
+      const centerY = ((0.55 + 1) / 2) * 1920;
       expect(layout.offset.dx, closeTo(centerX - expectedW / 2, 0.01));
       expect(layout.offset.dy, closeTo(centerY - expectedH / 2, 0.01));
     });

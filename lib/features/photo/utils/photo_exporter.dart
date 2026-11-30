@@ -60,11 +60,18 @@ Future<String> exportPhotoProject(PhotoProject project) async {
             outputWidth: width,
             outputHeight: height,
           )
-        : await rasterizeImageSticker(
-            layer: sticker,
-            outputWidth: width,
-            outputHeight: height,
-          );
+        : sticker.isLottie
+            ? await rasterizeLottieSticker(
+                layer: sticker,
+                outputWidth: width,
+                outputHeight: height,
+              )
+            : await rasterizeImageSticker(
+                layer: sticker,
+                outputWidth: width,
+                outputHeight: height,
+                allowAnimatedFirstFrame: true,
+              );
     if (overlay == null) continue;
     await _drawOverlay(
       canvas: canvas,

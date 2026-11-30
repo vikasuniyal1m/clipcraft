@@ -433,9 +433,14 @@ class _PreviewCellTileState extends State<_PreviewCellTile> {
   CollageCellTransform? _initialTransform;
   Offset _panAccumPx = Offset.zero;
 
+  /// Live transform while a gesture is in flight. Kept local so each drag
+  /// tick rebuilds only this tile, not the whole gallery screen; the parent
+  /// is told once, when the gesture ends.
+  CollageCellTransform? _live;
+
   @override
   Widget build(BuildContext context) {
-    final transform = widget.transform;
+    final transform = _live ?? widget.transform;
     return LayoutBuilder(
       builder: (context, constraints) {
         final cellW = constraints.maxWidth;
@@ -443,19 +448,24 @@ class _PreviewCellTileState extends State<_PreviewCellTile> {
         return GestureDetector(
           behavior: HitTestBehavior.opaque,
           onScaleStart: (_) {
-            _initialTransform = widget.transform;
+            _initialTransform = _live ?? widget.transform;
             _panAccumPx = Offset.zero;
           },
           onScaleUpdate: (details) {
             final base = _initialTransform ?? widget.transform;
             _panAccumPx += details.focalPointDelta;
-            widget.onTransformChanged(
-              base.copyWith(
-                scale: base.scale * details.scale,
-                panX: base.panX + _panAccumPx.dx / (cellW / 2),
-                panY: base.panY + _panAccumPx.dy / (cellH / 2),
-              ),
+            final next = base.copyWith(
+              scale: base.scale * details.scale,
+              panX: base.panX + _panAccumPx.dx / (cellW / 2),
+              panY: base.panY + _panAccumPx.dy / (cellH / 2),
             );
+            setState(() => _live = next);
+          },
+          onScaleEnd: (_) {
+            final committed = _live;
+            if (committed == null) return;
+            setState(() => _live = null);
+            widget.onTransformChanged(committed);
           },
           child: Transform.scale(
             scale: transform.scale,

@@ -1357,33 +1357,33 @@ PODS:
   - get_thumbnail_video (0.0.1):
     - Flutter
     - libwebp
-  - google_mlkit_commons (0.11.1):
+  - google_mlkit_commons (0.13.0):
     - Flutter
     - MLKitVision (~> 10.0.0)
-  - google_mlkit_face_detection (0.13.2):
+  - google_mlkit_face_detection (0.15.1):
     - Flutter
     - google_mlkit_commons
     - GoogleMLKit/FaceDetection (~> 9.0.0)
-  - google_mlkit_image_labeling (0.14.2):
+  - google_mlkit_image_labeling (0.16.1):
     - Flutter
     - google_mlkit_commons
     - GoogleMLKit/ImageLabeling (~> 9.0.0)
     - GoogleMLKit/ImageLabelingCustom (~> 9.0.0)
-  - google_mlkit_object_detection (0.15.1):
+  - google_mlkit_object_detection (0.17.1):
     - Flutter
     - google_mlkit_commons
     - GoogleMLKit/ObjectDetection (~> 9.0.0)
     - GoogleMLKit/ObjectDetectionCustom (~> 9.0.0)
-  - google_mlkit_pose_detection (0.14.1):
+  - google_mlkit_pose_detection (0.16.1):
     - Flutter
     - google_mlkit_commons
     - GoogleMLKit/PoseDetection (~> 9.0.0)
     - GoogleMLKit/PoseDetectionAccurate (~> 9.0.0)
-  - google_mlkit_selfie_segmentation (0.10.1):
+  - google_mlkit_selfie_segmentation (0.12.1):
     - Flutter
     - google_mlkit_commons
     - GoogleMLKit/SegmentationSelfie (~> 9.0.0)
-  - google_mlkit_text_recognition (0.15.1):
+  - google_mlkit_text_recognition (0.17.1):
     - Flutter
     - google_mlkit_commons
     - GoogleMLKit/TextRecognition (~> 9.0.0)
@@ -1675,6 +1675,9 @@ PODS:
   - photo_manager (3.12.0):
     - Flutter
     - FlutterMacOS
+  - pro_video_editor (0.0.1):
+    - Flutter
+    - FlutterMacOS
   - PromisesObjC (2.4.1)
   - PromisesSwift (2.4.1):
     - PromisesObjC (= 2.4.1)
@@ -1730,6 +1733,7 @@ DEPENDENCIES:
   - package_info_plus (from `.symlinks/plugins/package_info_plus/ios`)
   - permission_handler_apple (from `.symlinks/plugins/permission_handler_apple/ios`)
   - photo_manager (from `.symlinks/plugins/photo_manager/darwin`)
+  - pro_video_editor (from `.symlinks/plugins/pro_video_editor/darwin`)
   - record_ios (from `.symlinks/plugins/record_ios/ios`)
   - sensors_plus (from `.symlinks/plugins/sensors_plus/ios`)
   - sentry_flutter (from `.symlinks/plugins/sentry_flutter/ios`)
@@ -1849,6 +1853,8 @@ EXTERNAL SOURCES:
     :path: ".symlinks/plugins/permission_handler_apple/ios"
   photo_manager:
     :path: ".symlinks/plugins/photo_manager/darwin"
+  pro_video_editor:
+    :path: ".symlinks/plugins/pro_video_editor/darwin"
   record_ios:
     :path: ".symlinks/plugins/record_ios/ios"
   sensors_plus:
@@ -1896,13 +1902,13 @@ SPEC CHECKSUMS:
   flutter_image_compress_common: 11d5dcfb36f4ded92320bfa896261813a073240e
   gal: baecd024ebfd13c441269ca7404792a7152fde89
   get_thumbnail_video: 1a754d46b860dffefcc57b7290a43089cd5d7e58
-  google_mlkit_commons: a5e4ffae5bc59ea4c7b9025dc72cb6cb79dc1166
-  google_mlkit_face_detection: ee4b72cfae062b4c972204be955d83055a4bfd36
-  google_mlkit_image_labeling: 6f6fdb11c14600e01898e59a8c4413b255ede272
-  google_mlkit_object_detection: 6a81b32faf7a9b700bed7a2caa67254818553257
-  google_mlkit_pose_detection: 211eabf55f5ea8d6a9537fdade0a37148fc84d8b
-  google_mlkit_selfie_segmentation: 0317616b7e460f242bd13a805b70f4e0ba636336
-  google_mlkit_text_recognition: b3de5adb786ad7a0fe8e13618387b8d2df0f3c70
+  google_mlkit_commons: b2c0a76e7ef4ff555e70e5d71f21d66ce3d08a97
+  google_mlkit_face_detection: 84144f185c47be63638e22fdd81bbb781875a35b
+  google_mlkit_image_labeling: 160fe1e9cb0dc87b27daa02be38ddd1ef96bbcb2
+  google_mlkit_object_detection: 4cc6a299b65bd8272030f8a19d270043d1eba4d7
+  google_mlkit_pose_detection: c7ce09506e8345e13830e8d14aafc4ac0d11f102
+  google_mlkit_selfie_segmentation: 79f9cd556d3b7bb4536e2cf97f76ab2952146a63
+  google_mlkit_text_recognition: 5a8cb8b73c765938fb7111de6f5f883b90f15d52
   GoogleAdsOnDeviceConversion: e3b71da24ff4cf01cf520756ac1c2b93c07b86ff
   GoogleAppMeasurement: 2234668e2451f9da37b93dad7830e457600c008f
   GoogleDataTransport: a24e58982ab3ba2f64d79613e027fe7f57e88539
@@ -1939,6 +1945,7 @@ SPEC CHECKSUMS:
   package_info_plus: af8e2ca6888548050f16fa2f1938db7b5a5df499
   permission_handler_apple: 92d754bbaa7361d436db2d6c3c1c2a0fdcec462e
   photo_manager: c303e4476f6c220274119f0212a7753e45edd4a2
+  pro_video_editor: 71c273c0a82a72996526e2bfc5c2fbd2bb35aaaa
   PromisesObjC: 752c3227f599e3467650e47ea36f433eeb10c273
   PromisesSwift: 217dea0fd5d2ad65222a109c48698add13cc1c5b
   RecaptchaInterop: 11e0b637842dfb48308d242afc3f448062325aba
@@ -1952,6 +1959,6 @@ SPEC CHECKSUMS:
   sqflite_darwin: 20b2a3a3b70e43edae938624ce550a3cbf66a3d0
   video_player_avfoundation: 3453f792138786248960ca029747fcd9f318ef52
 
-PODFILE CHECKSUM: 70166df52b1697b96d41ff8e89a2c3126557a7b5
+PODFILE CHECKSUM: 84dd12246d5fa9800bc8d283a1c51bc68bd84d97
 
 COCOAPODS: 1.16.2

@@ -1,7 +1,7 @@
 // Riverpod state for the single active freestyle-collage editing session.
 
-import 'dart:io';
-import 'dart:ui' show BlendMode, instantiateImageCodec;
+import 'dart:ui' as ui;
+import 'dart:ui' show BlendMode;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -42,8 +42,11 @@ class FreestyleNotifier extends Notifier<FreestyleProject?> {
     final current = state;
     if (current == null) return;
     _undoStack.add(current);
+    if (_undoStack.length > _maxHistory) _undoStack.removeAt(0);
     _redoStack.clear();
   }
+
+  static const _maxHistory = 50;
 
   void undo() {
     if (_undoStack.isEmpty) return;
@@ -108,17 +111,20 @@ class FreestyleNotifier extends Notifier<FreestyleProject?> {
     state = current.withAddedImages(paths, aspects);
   }
 
+  /// Reads only the image header (no pixel decode), so picking many large
+  /// photos doesn't spike memory with full-size bitmaps.
   Future<double?> _decodeAspectRatio(String path) async {
+    ui.ImmutableBuffer? buffer;
+    ui.ImageDescriptor? descriptor;
     try {
-      final bytes = await File(path).readAsBytes();
-      final codec = await instantiateImageCodec(bytes);
-      final frame = await codec.getNextFrame();
-      final image = frame.image;
-      final aspect = image.width / image.height;
-      image.dispose();
-      return aspect;
+      buffer = await ui.ImmutableBuffer.fromFilePath(path);
+      descriptor = await ui.ImageDescriptor.encoded(buffer);
+      return descriptor.width / descriptor.height;
     } catch (_) {
       return null;
+    } finally {
+      descriptor?.dispose();
+      buffer?.dispose();
     }
   }
 

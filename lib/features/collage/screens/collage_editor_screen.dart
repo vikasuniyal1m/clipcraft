@@ -270,7 +270,7 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
       _autoSaveDebounce?.cancel();
-      unawaited(_autoSaveNow());
+      unawaited(_autoSaveNow(refreshThumbnail: true));
     }
   }
 
@@ -285,7 +285,7 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
   /// Best-effort, silent draft save — no snackbar, no navigation. Reuses/
   /// overwrites the same draft id across calls so editing doesn't spawn a
   /// new draft file every autosave tick.
-  Future<void> _autoSaveNow() async {
+  Future<void> _autoSaveNow({bool refreshThumbnail = false}) async {
     if (_autoSaving || !mounted) return;
     if (_mode == CollageMode.freestyle || _mode == CollageMode.aiBlend) {
       final project = ref.read(freestyleProvider);
@@ -301,7 +301,11 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
             ? ref.read(aiBlendDraftRepositoryProvider)
             : ref.read(freestyleDraftRepositoryProvider);
         final existingId = ref.read(draftIdProvider);
-        final id = await draftRepo.saveDraft(project, existingId: existingId);
+        final id = await draftRepo.saveDraft(
+          project,
+          existingId: existingId,
+          refreshThumbnail: refreshThumbnail,
+        );
         if (!mounted) return;
         ref.read(draftIdProvider.notifier).state = id;
       } catch (_) {
@@ -318,7 +322,11 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
       final existingId = ref.read(activeCollageDraftIdProvider);
       final id = await ref
           .read(collageDraftRepositoryProvider)
-          .saveDraft(project, existingId: existingId);
+          .saveDraft(
+            project,
+            existingId: existingId,
+            refreshThumbnail: refreshThumbnail,
+          );
       if (!mounted) return;
       ref.read(activeCollageDraftIdProvider.notifier).state = id;
     } catch (_) {
@@ -486,6 +494,9 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
                       child: ReorderableListView(
                         scrollDirection: Axis.horizontal,
                         onReorderItem: (oldIndex, newIndex) {
+                          // Provider reorders relative to its CURRENT order, so
+                          // send the permutation from the previous display order.
+                          final prev = List<int>.of(order);
                           setSheetState(() {
                             final moved = order.removeAt(oldIndex);
                             order.insert(
@@ -493,7 +504,9 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
                               moved,
                             );
                           });
-                          ref.read(stitchProvider.notifier).reorder(order);
+                          ref.read(stitchProvider.notifier).reorder(
+                                [for (final v in order) prev.indexOf(v)],
+                              );
                         },
                         children: [
                           for (final i in order)
@@ -509,6 +522,7 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
                                   width: 80,
                                   height: 96,
                                   fit: BoxFit.cover,
+                                  cacheWidth: 240,
                                 ),
                               ),
                             ),
@@ -1120,6 +1134,7 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
                     thumbnailBuilder: (i) => Image.file(
                       File(project.imagePaths[filledIndices[i]]!),
                       fit: BoxFit.cover,
+                      cacheWidth: 300,
                     ),
                   ),
                 if (_selectedCell != null)
@@ -1250,7 +1265,11 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
                   _freestyleCutoutModeId = null;
                 }),
                 thumbnailBuilder: (i) =>
-                    Image.file(File(project.items[i].imagePath), fit: BoxFit.cover),
+                    Image.file(
+                      File(project.items[i].imagePath),
+                      fit: BoxFit.cover,
+                      cacheWidth: 300,
+                    ),
               ),
             if (_selectedFreestyleId != null)
               _buildFreestyleItemToolbar(home)
@@ -1310,8 +1329,8 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
               width: project.borderColor != null ? project.borderWidth : 1,
             ),
           ),
-          child: ColorFiltered(
-            colorFilter: ColorFilter.matrix(look.colorMatrix()),
+          child: _OptionalColorFilter(
+            matrix: look.colorMatrix(),
             child: LayoutBuilder(
               builder: (context, constraints) {
                 final w = constraints.maxWidth;
@@ -1350,6 +1369,7 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
                             child: Image.file(
                               File(project.backgroundImagePath!),
                               fit: BoxFit.cover,
+                              cacheWidth: 1080,
                             ),
                           ),
                         ),
@@ -2707,11 +2727,21 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
         background = Stack(
           fit: StackFit.expand,
           children: [
-            Image.file(File(project.imagePaths.first), fit: BoxFit.cover),
-            BackdropFilter(
-              filter: ui.ImageFilter.blur(sigmaX: 30, sigmaY: 30),
-              child: Container(color: Colors.black.withValues(alpha: 0.35)),
+            // Blur the (downsized) image once instead of a BackdropFilter that
+            // re-blurs the full-res backdrop on every scroll frame.
+            RepaintBoundary(
+              child: ClipRect(
+                child: ImageFiltered(
+                  imageFilter: ui.ImageFilter.blur(sigmaX: 30, sigmaY: 30),
+                  child: Image.file(
+                    File(project.imagePaths.first),
+                    fit: BoxFit.cover,
+                    cacheWidth: 400,
+                  ),
+                ),
+              ),
             ),
+            Container(color: Colors.black.withValues(alpha: 0.35)),
           ],
         );
     }
@@ -3209,8 +3239,8 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
         child: Container(
           margin: const EdgeInsets.all(12),
           color: Color(project.backgroundColor),
-          child: ColorFiltered(
-            colorFilter: ColorFilter.matrix(look.colorMatrix()),
+          child: _OptionalColorFilter(
+            matrix: look.colorMatrix(),
             child: LayoutBuilder(
               builder: (context, constraints) {
                 final w = constraints.maxWidth;
@@ -4306,6 +4336,8 @@ class _FreestyleItemTileState extends State<_FreestyleItemTile> {
                   File(item.imagePath),
                   fit: BoxFit.cover,
                   filterQuality: FilterQuality.high,
+                  // Zoomed crops need proportionally more source pixels.
+                  cacheWidth: (1200 * item.cropZoom).round().clamp(1200, 4096),
                 ),
               ),
             ),
@@ -4314,6 +4346,7 @@ class _FreestyleItemTileState extends State<_FreestyleItemTile> {
             File(item.imagePath),
             fit: BoxFit.contain,
             filterQuality: FilterQuality.high,
+            cacheWidth: 1200,
           );
     // AI Blend's own per-item opacity + blend mode (stays at the
     // defaults — invisible — in plain Freestyle): both now preview live
@@ -4518,6 +4551,32 @@ class _FreestyleCutoutCanvas extends StatefulWidget {
   State<_FreestyleCutoutCanvas> createState() => _FreestyleCutoutCanvasState();
 }
 
+/// Applies a 4x5 color matrix only when it isn't the identity, so neutral
+/// looks skip the offscreen filter pass entirely.
+class _OptionalColorFilter extends StatelessWidget {
+  const _OptionalColorFilter({required this.matrix, required this.child});
+
+  final List<double> matrix;
+  final Widget child;
+
+  static const _identity = <double>[
+    1, 0, 0, 0, 0, //
+    0, 1, 0, 0, 0, //
+    0, 0, 1, 0, 0, //
+    0, 0, 0, 1, 0, //
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    var neutral = matrix.length == 20;
+    for (var i = 0; neutral && i < 20; i++) {
+      if ((matrix[i] - _identity[i]).abs() > 1e-6) neutral = false;
+    }
+    if (neutral) return child;
+    return ColorFiltered(colorFilter: ColorFilter.matrix(matrix), child: child);
+  }
+}
+
 class _FreestyleCutoutCanvasState extends State<_FreestyleCutoutCanvas> {
   ui.Image? _image;
   String? _loadedPath;
@@ -4536,16 +4595,28 @@ class _FreestyleCutoutCanvasState extends State<_FreestyleCutoutCanvas> {
     }
   }
 
+  @override
+  void dispose() {
+    _image?.dispose();
+    _image = null;
+    super.dispose();
+  }
+
   Future<void> _load() async {
     final path = widget.item.imagePath;
     final bytes = await File(path).readAsBytes();
     final codec = await ui.instantiateImageCodec(bytes);
     final frame = await codec.getNextFrame();
-    if (!mounted) return;
+    if (!mounted) {
+      frame.image.dispose();
+      return;
+    }
+    final previous = _image;
     setState(() {
       _image = frame.image;
       _loadedPath = path;
     });
+    previous?.dispose();
   }
 
   @override
@@ -4949,7 +5020,11 @@ class _StitchItemTileState extends State<_StitchItemTile> {
           // cover, not contain — same fill-the-tile look the stitch
           // strip always had; crop's pinch/pan still works the same way
           // on top of it.
-          child: Image.file(File(widget.imagePath), fit: BoxFit.cover),
+          child: Image.file(
+            File(widget.imagePath),
+            fit: BoxFit.cover,
+            cacheWidth: 1200,
+          ),
         ),
       ),
     );
@@ -4957,8 +5032,8 @@ class _StitchItemTileState extends State<_StitchItemTile> {
       final look = ClipFilterState(filterId: widget.filterId!).toPreviewLook(
         filterPresetName: FilterCatalog.presetNameForId(widget.filterId!),
       );
-      image = ColorFiltered(
-        colorFilter: ColorFilter.matrix(look.colorMatrix()),
+      image = _OptionalColorFilter(
+        matrix: look.colorMatrix(),
         child: image,
       );
     }
@@ -5240,6 +5315,7 @@ class _CollageCellTileState extends State<_CollageCellTile> {
                         child: Image.file(
                           File(widget.imagePath!),
                           fit: BoxFit.contain,
+                          cacheWidth: 1200,
                         ),
                       ),
                     ),
