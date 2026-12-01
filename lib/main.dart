@@ -19,7 +19,7 @@ import 'core/theme/app_theme.dart';
 import 'core/utils/local_storage.dart';
 import 'features/auth/providers/auth_provider.dart';
 import 'features/settings/providers/settings_provider.dart';
-import 'firebase_options.dart';
+// import 'firebase_options.dart'; // TODO: run `flutterfire configure` to generate this, then uncomment.
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -31,9 +31,9 @@ Future<void> main() async {
   await Future.wait([envReady, storage.init()]);
 
   if (firebaseEnabled) {
-    await Firebase.initializeApp(
-      options: DefaultFirebaseOptions.currentPlatform,
-    );
+    // await Firebase.initializeApp(
+    //   options: DefaultFirebaseOptions.currentPlatform,
+    // );
     await FirebaseCrashlytics.instance
         .setCrashlyticsCollectionEnabled(!kDebugMode);
     FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);

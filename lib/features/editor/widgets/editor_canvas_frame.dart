@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/theme/editor_home_theme.dart';
 import '../../projects/models/editor_project.dart';
-import 'editor_doodle_stage.dart';
 
 /// Constrains [child] to the project canvas aspect ratio without overflowing.
 ///
@@ -74,11 +73,8 @@ class EditorCanvasFrame extends StatelessWidget {
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    // Letterbox / empty: same theme + doodles as home.
-                    if (showPinchHint)
-                      const ColoredBox(color: Colors.black)
-                    else
-                      const EditorDoodleStage(),
+                    // Letterbox / empty: solid black, matching real editor apps.
+                    const ColoredBox(color: Colors.black),
                     Transform.translate(
                       offset: Offset(panX, panY),
                       filterQuality: FilterQuality.high,

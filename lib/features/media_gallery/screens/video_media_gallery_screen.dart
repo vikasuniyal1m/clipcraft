@@ -1,10 +1,13 @@
 // Full-screen Album + Material picker for new video projects.
 // Full-page doodles (same as home) — content floats transparently on top.
 
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:photo_manager/photo_manager.dart';
+import 'package:video_player/video_player.dart';
 
 import '../../../core/api/api_result.dart';
 import '../../../core/router/app_router.dart';
@@ -70,6 +73,27 @@ class _VideoMediaGalleryScreenState
     }
   }
 
+  /// Picks a canvas matching the source video's own orientation, so a
+  /// horizontal recording opens into a horizontal canvas instead of always
+  /// being forced into the portrait default.
+  Future<CanvasPreset> _canvasPresetForVideo(String sourcePath) async {
+    final controller = VideoPlayerController.file(File(sourcePath));
+    try {
+      await controller.initialize();
+      final size = controller.value.size;
+      if (size.width <= 0 || size.height <= 0) {
+        return CanvasPreset.portrait916;
+      }
+      return size.width > size.height
+          ? CanvasPreset.landscape169
+          : CanvasPreset.portrait916;
+    } catch (_) {
+      return CanvasPreset.portrait916;
+    } finally {
+      await controller.dispose();
+    }
+  }
+
   Future<void> _onAlbumVideo(AssetEntity asset) async {
     await _createProjectAndOpen(prepare: (project) async {
       final file = await asset.file;
@@ -102,7 +126,11 @@ class _VideoMediaGalleryScreenState
           await ref.read(projectActionProvider.notifier).deleteProject(project.id);
           return null;
         case Success(:final data):
-          final updated = project.copyWith(videoClips: [data]);
+          final preset = await _canvasPresetForVideo(data.sourcePath);
+          final updated = project.copyWith(
+            videoClips: [data],
+            canvas: ProjectCanvas.fromPreset(preset),
+          );
           final save = await ref
               .read(projectRepositoryProvider)
               .saveProject(updated);
@@ -141,7 +169,11 @@ class _VideoMediaGalleryScreenState
           await ref.read(projectActionProvider.notifier).deleteProject(project.id);
           return null;
         case Success(:final data):
-          final updated = project.copyWith(videoClips: [data]);
+          final preset = await _canvasPresetForVideo(data.sourcePath);
+          final updated = project.copyWith(
+            videoClips: [data],
+            canvas: ProjectCanvas.fromPreset(preset),
+          );
           final save = await ref
               .read(projectRepositoryProvider)
               .saveProject(updated);
