@@ -14,11 +14,13 @@ class ClipFilterState {
     this.exposure = 0,
     this.temperature = 0,
     this.tint = 0,
+    this.hue = 0,
     this.highlights = 0,
     this.shadows = 0,
     this.sharpen = 0,
     this.fade = 0,
     this.vignette = 0,
+    this.lutPath,
     this.curvePoints = kIdentityCurve,
   });
 
@@ -34,11 +36,13 @@ class ClipFilterState {
       exposure: (json['exposure'] as num?)?.toDouble() ?? 0,
       temperature: (json['temperature'] as num?)?.toDouble() ?? 0,
       tint: (json['tint'] as num?)?.toDouble() ?? 0,
+      hue: (json['hue'] as num?)?.toDouble() ?? 0,
       highlights: (json['highlights'] as num?)?.toDouble() ?? 0,
       shadows: (json['shadows'] as num?)?.toDouble() ?? 0,
       sharpen: (json['sharpen'] as num?)?.toDouble() ?? 0,
       fade: (json['fade'] as num?)?.toDouble() ?? 0,
       vignette: (json['vignette'] as num?)?.toDouble() ?? 0,
+      lutPath: json['lutPath'] as String?,
       curvePoints: curvePointsFromJson(json['curvePoints']),
     );
   }
@@ -76,11 +80,17 @@ class ClipFilterState {
   /// Green ↔ magenta (−1…+1).
   final double tint;
 
+  /// Hue / HSL shift (−1…+1); maps to [PreviewLook.hsl].
+  final double hue;
+
   final double highlights;
   final double shadows;
   final double sharpen;
   final double fade;
   final double vignette;
+
+  /// Optional local `.cube` LUT path (baked in exporters / photo pipeline).
+  final String? lutPath;
 
   /// Master tone curve — identity (straight line) means no-op. Export bakes
   /// this exactly via FFmpeg's `curves` filter; preview applies a close
@@ -101,11 +111,13 @@ class ClipFilterState {
         'exposure': exposure,
         'temperature': temperature,
         'tint': tint,
+        'hue': hue,
         'highlights': highlights,
         'shadows': shadows,
         'sharpen': sharpen,
         'fade': fade,
         'vignette': vignette,
+        if (lutPath != null) 'lutPath': lutPath,
         'curvePoints': curvePointsToJson(curvePoints),
       };
 
@@ -146,6 +158,7 @@ class ClipFilterState {
       saturation: saturation,
       warmth: temperature,
       tint: tint,
+      hsl: hue,
       fade: fade,
       highlights: previewHighlights,
       shadows: previewShadows,
@@ -164,11 +177,14 @@ class ClipFilterState {
     double? exposure,
     double? temperature,
     double? tint,
+    double? hue,
     double? highlights,
     double? shadows,
     double? sharpen,
     double? fade,
     double? vignette,
+    String? lutPath,
+    bool clearLutPath = false,
     List<CurvePoint>? curvePoints,
   }) {
     return ClipFilterState(
@@ -180,11 +196,13 @@ class ClipFilterState {
       exposure: exposure ?? this.exposure,
       temperature: temperature ?? this.temperature,
       tint: tint ?? this.tint,
+      hue: hue ?? this.hue,
       highlights: highlights ?? this.highlights,
       shadows: shadows ?? this.shadows,
       sharpen: sharpen ?? this.sharpen,
       fade: fade ?? this.fade,
       vignette: vignette ?? this.vignette,
+      lutPath: clearLutPath ? null : (lutPath ?? this.lutPath),
       curvePoints: curvePoints ?? this.curvePoints,
     );
   }
@@ -201,11 +219,13 @@ class ClipFilterState {
         other.exposure == exposure &&
         other.temperature == temperature &&
         other.tint == tint &&
+        other.hue == hue &&
         other.highlights == highlights &&
         other.shadows == shadows &&
         other.sharpen == sharpen &&
         other.fade == fade &&
         other.vignette == vignette &&
+        other.lutPath == lutPath &&
         _listEquals(other.curvePoints, curvePoints);
   }
 
@@ -219,11 +239,13 @@ class ClipFilterState {
         exposure,
         temperature,
         tint,
+        hue,
         highlights,
         shadows,
         sharpen,
         fade,
         vignette,
+        lutPath,
         Object.hashAll(curvePoints),
       );
 }

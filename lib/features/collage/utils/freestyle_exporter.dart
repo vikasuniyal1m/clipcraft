@@ -7,19 +7,26 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:image/image.dart' as img;
 import 'package:path_provider/path_provider.dart';
 
 import '../../export/utils/text_layer_rasterizer.dart';
 import '../../photo/models/doodle_stroke.dart';
+import '../../photo/models/photo_export_options.dart';
 import '../../projects/models/filter_catalog.dart';
 import '../models/freestyle_project.dart';
 import 'collage_exporter.dart' show coverFitSrcRect;
 
 const _kFreestyleCanvasLongSide = 1600.0;
 
-/// Renders [project] to a PNG file and returns its path.
-Future<String> exportFreestyleProject(FreestyleProject project) async {
-  final ratio = project.canvasRatio <= 0 ? 1.0 : project.canvasRatio;
+/// Renders [project] to PNG/JPG/WebP and returns its path.
+Future<String> exportFreestyleProject(
+  FreestyleProject project, {
+  PhotoExportOptions options = const PhotoExportOptions(),
+}) async {
+  var ratio = project.canvasRatio <= 0 ? 1.0 : project.canvasRatio;
+  final presetAspect = options.targetAspect;
+  if (presetAspect != null) ratio = presetAspect;
   final width = ratio >= 1
       ? _kFreestyleCanvasLongSide
       : _kFreestyleCanvasLongSide * ratio;
@@ -134,17 +141,25 @@ Future<String> exportFreestyleProject(FreestyleProject project) async {
         255,
         255,
       );
+    final boxRect = ui.Rect.fromCenter(
+      center: ui.Offset.zero,
+      width: boxW,
+      height: boxH,
+    );
+    final feather = item.edgeFeather;
+    if (feather > 0) {
+      canvas.saveLayer(
+        boxRect.inflate(feather * 2),
+        ui.Paint()
+          ..imageFilter = ui.ImageFilter.blur(sigmaX: feather, sigmaY: feather),
+      );
+    }
     if (item.eraseStrokes.isEmpty) {
       canvas.drawImageRect(image, srcRect, localRect, itemPaint);
     } else {
       // Cutout tool — manual eraser, same BlendMode.clear-inside-saveLayer
       // trick as the photo editor's doodle eraser, just punching holes in
       // THIS image instead of in a separate ink layer.
-      final boxRect = ui.Rect.fromCenter(
-        center: ui.Offset.zero,
-        width: boxW,
-        height: boxH,
-      );
       canvas.saveLayer(boxRect, ui.Paint());
       canvas.drawImageRect(image, srcRect, localRect, itemPaint);
       _paintEraseStrokes(
@@ -154,6 +169,9 @@ Future<String> exportFreestyleProject(FreestyleProject project) async {
         item.eraseStrokes,
         item.eraseFeather,
       );
+      canvas.restore();
+    }
+    if (feather > 0) {
       canvas.restore();
     }
     if (item.borderColor != null) {
@@ -246,14 +264,27 @@ Future<String> exportFreestyleProject(FreestyleProject project) async {
   picture.dispose();
 
   if (byteData == null) {
-    throw StateError('Failed to encode the freestyle collage to PNG.');
+    throw StateError('Failed to encode the freestyle collage.');
   }
 
+  final pngBytes = byteData.buffer.asUint8List();
   final dir = await getTemporaryDirectory();
+  final stamp = DateTime.now().millisecondsSinceEpoch;
   final outPath =
-      '${dir.path}/clipkit_freestyle_${DateTime.now().millisecondsSinceEpoch}.png';
-  final file = File(outPath);
-  await file.writeAsBytes(byteData.buffer.asUint8List());
+      '${dir.path}/clipkit_freestyle_$stamp.${options.fileExtension}';
+  if (options.format == PhotoExportFormat.png) {
+    await File(outPath).writeAsBytes(pngBytes);
+  } else {
+    final decoded = img.decodePng(pngBytes);
+    if (decoded == null) {
+      throw StateError('Failed to convert freestyle export.');
+    }
+    final quality = options.jpgQuality.clamp(40, 100);
+    final bytes = options.format == PhotoExportFormat.webp
+        ? img.encodeWebP(decoded, quality: quality)
+        : img.encodeJpg(decoded.convert(numChannels: 3), quality: quality);
+    await File(outPath).writeAsBytes(bytes);
+  }
   return outPath;
 }
 

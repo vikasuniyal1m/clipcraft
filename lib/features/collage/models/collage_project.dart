@@ -94,6 +94,7 @@ class CollageProject {
     required this.layout,
     required this.imagePaths,
     required this.transforms,
+    List<ClipFilterState>? cellFilters,
     this.spacing = 8,
     this.outerSpacing = 0,
     this.backgroundColor = 0xFFFFFFFF,
@@ -103,7 +104,7 @@ class CollageProject {
     this.textLayers = const [],
     this.stickerLayers = const [],
     this.doodleStrokes = const [],
-  });
+  }) : cellFilters = cellFilters ?? const [];
 
   /// Starts a session with [layout] and no images picked yet.
   factory CollageProject.empty(CollageLayout layout) {
@@ -113,6 +114,10 @@ class CollageProject {
       transforms: List<CollageCellTransform>.filled(
         layout.cellCount,
         CollageCellTransform.identity,
+      ),
+      cellFilters: List<ClipFilterState>.filled(
+        layout.cellCount,
+        ClipFilterState.identity,
       ),
     );
   }
@@ -124,6 +129,12 @@ class CollageProject {
 
   /// One crop/orientation transform per cell, same order as [imagePaths].
   final List<CollageCellTransform> transforms;
+
+  /// Optional per-cell color filter (falls back to identity).
+  ///
+  /// Length should match [imagePaths]; shorter lists are treated as identity
+  /// for missing indices. Whole-collage [filter] still applies on top.
+  final List<ClipFilterState> cellFilters;
 
   /// Inner border — gap BETWEEN cells, in output pixels.
   final double spacing;
@@ -164,6 +175,7 @@ class CollageProject {
   CollageProject _copyWith({
     List<String?>? imagePaths,
     List<CollageCellTransform>? transforms,
+    List<ClipFilterState>? cellFilters,
     double? spacing,
     double? outerSpacing,
     int? backgroundColor,
@@ -179,6 +191,7 @@ class CollageProject {
       layout: layout ?? this.layout,
       imagePaths: imagePaths ?? this.imagePaths,
       transforms: transforms ?? this.transforms,
+      cellFilters: cellFilters ?? this.cellFilters,
       spacing: spacing ?? this.spacing,
       outerSpacing: outerSpacing ?? this.outerSpacing,
       backgroundColor: backgroundColor ?? this.backgroundColor,
@@ -191,12 +204,39 @@ class CollageProject {
     );
   }
 
+  /// Per-cell filter at [index], or identity when missing.
+  ClipFilterState cellFilterAt(int index) {
+    if (index < 0 || index >= cellFilters.length) {
+      return ClipFilterState.identity;
+    }
+    return cellFilters[index];
+  }
+
+  CollageProject withCellFilterAt(int index, ClipFilterState value) {
+    if (index < 0 || index >= imagePaths.length) return this;
+    final next = List<ClipFilterState>.generate(
+      imagePaths.length,
+      (i) => cellFilterAt(i),
+    );
+    next[index] = value;
+    return _copyWith(cellFilters: next);
+  }
+
   CollageProject withImageAt(int index, String path) {
     final next = [...imagePaths];
     next[index] = path;
     final nextTransforms = [...transforms];
     nextTransforms[index] = CollageCellTransform.identity;
-    return _copyWith(imagePaths: next, transforms: nextTransforms);
+    final nextFilters = List<ClipFilterState>.generate(
+      next.length,
+      (i) => cellFilterAt(i),
+    );
+    nextFilters[index] = ClipFilterState.identity;
+    return _copyWith(
+      imagePaths: next,
+      transforms: nextTransforms,
+      cellFilters: nextFilters,
+    );
   }
 
   /// Clears a cell back to empty (shows the "+" placeholder again) without
@@ -207,7 +247,16 @@ class CollageProject {
     next[index] = null;
     final nextTransforms = [...transforms];
     nextTransforms[index] = CollageCellTransform.identity;
-    return _copyWith(imagePaths: next, transforms: nextTransforms);
+    final nextFilters = List<ClipFilterState>.generate(
+      next.length,
+      (i) => cellFilterAt(i),
+    );
+    nextFilters[index] = ClipFilterState.identity;
+    return _copyWith(
+      imagePaths: next,
+      transforms: nextTransforms,
+      cellFilters: nextFilters,
+    );
   }
 
   CollageProject withTransformAt(int index, CollageCellTransform transform) {
@@ -226,7 +275,12 @@ class CollageProject {
     if (newOrder.length != imagePaths.length) return this;
     final nextPaths = [for (final i in newOrder) imagePaths[i]];
     final nextTransforms = [for (final i in newOrder) transforms[i]];
-    return _copyWith(imagePaths: nextPaths, transforms: nextTransforms);
+    final nextFilters = [for (final i in newOrder) cellFilterAt(i)];
+    return _copyWith(
+      imagePaths: nextPaths,
+      transforms: nextTransforms,
+      cellFilters: nextFilters,
+    );
   }
 
   /// Swaps image + transform between two cells.
@@ -234,13 +288,24 @@ class CollageProject {
     if (a == b) return this;
     final paths = [...imagePaths];
     final trans = [...transforms];
+    final filters = List<ClipFilterState>.generate(
+      paths.length,
+      cellFilterAt,
+    );
     final tmpPath = paths[a];
     paths[a] = paths[b];
     paths[b] = tmpPath;
     final tmpT = trans[a];
     trans[a] = trans[b];
     trans[b] = tmpT;
-    return _copyWith(imagePaths: paths, transforms: trans);
+    final tmpF = filters[a];
+    filters[a] = filters[b];
+    filters[b] = tmpF;
+    return _copyWith(
+      imagePaths: paths,
+      transforms: trans,
+      cellFilters: filters,
+    );
   }
 
   /// Pulls any sticker/text overlay whose saved position lies outside
@@ -282,14 +347,20 @@ class CollageProject {
       newLayout.cellCount,
       CollageCellTransform.identity,
     );
+    final nextFilters = List<ClipFilterState>.filled(
+      newLayout.cellCount,
+      ClipFilterState.identity,
+    );
     for (var i = 0; i < nextPaths.length && i < imagePaths.length; i++) {
       nextPaths[i] = imagePaths[i];
       nextTransforms[i] = transforms[i];
+      nextFilters[i] = cellFilterAt(i);
     }
     return _copyWith(
       layout: newLayout,
       imagePaths: nextPaths,
       transforms: nextTransforms,
+      cellFilters: nextFilters,
     );
   }
 

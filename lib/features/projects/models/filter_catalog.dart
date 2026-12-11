@@ -39,6 +39,15 @@ class FilterParameters {
   }
 }
 
+/// High-level look pack (LUT-style presets for creators).
+enum FilterStylePack {
+  basic,
+  wedding,
+  reels,
+  product,
+  film,
+}
+
 /// Reusable filter data model for the Filter Browser.
 class FilterSpec {
   const FilterSpec({
@@ -47,6 +56,7 @@ class FilterSpec {
     required this.thumbnail,
     this.defaultIntensity = 1.0,
     required this.parameters,
+    this.pack = FilterStylePack.basic,
   });
 
   final String id;
@@ -54,6 +64,9 @@ class FilterSpec {
   final Color thumbnail;
   final double defaultIntensity;
   final FilterParameters parameters;
+
+  /// Style pack this look belongs to (Wedding / Reels / …).
+  final FilterStylePack pack;
 }
 
 /// Static filter catalog with curated filters.
@@ -172,7 +185,127 @@ abstract final class FilterCatalog {
         saturation: -1.0,
       ),
     ),
+    // —— Style packs (LUT-like looks) ——
+    FilterSpec(
+      id: 'wedding',
+      name: 'Wedding',
+      thumbnail: Color(0xFFFCE7F3),
+      pack: FilterStylePack.wedding,
+      parameters: FilterParameters(
+        brightness: 0.08,
+        contrast: -0.05,
+        saturation: -0.08,
+        warmth: 0.18,
+        tint: 0.06,
+        fade: 0.08,
+      ),
+    ),
+    FilterSpec(
+      id: 'softGlow',
+      name: 'Soft Glow',
+      thumbnail: Color(0xFFFBCFE8),
+      pack: FilterStylePack.wedding,
+      parameters: FilterParameters(
+        brightness: 0.12,
+        contrast: -0.12,
+        saturation: 0.05,
+        warmth: 0.12,
+        fade: 0.12,
+      ),
+    ),
+    FilterSpec(
+      id: 'reelsPunch',
+      name: 'Reels Punch',
+      thumbnail: Color(0xFFEF4444),
+      pack: FilterStylePack.reels,
+      parameters: FilterParameters(
+        brightness: 0.06,
+        contrast: 0.28,
+        saturation: 0.22,
+        warmth: 0.08,
+      ),
+    ),
+    FilterSpec(
+      id: 'tealOrange',
+      name: 'Teal Orange',
+      thumbnail: Color(0xFF0D9488),
+      pack: FilterStylePack.reels,
+      parameters: FilterParameters(
+        brightness: -0.04,
+        contrast: 0.22,
+        saturation: 0.12,
+        warmth: 0.15,
+        tint: -0.12,
+      ),
+    ),
+    FilterSpec(
+      id: 'productClean',
+      name: 'Product',
+      thumbnail: Color(0xFFE5E7EB),
+      pack: FilterStylePack.product,
+      parameters: FilterParameters(
+        brightness: 0.1,
+        contrast: 0.12,
+        saturation: -0.05,
+        warmth: -0.05,
+      ),
+    ),
+    FilterSpec(
+      id: 'studioWhite',
+      name: 'Studio',
+      thumbnail: Color(0xFFF8FAFC),
+      pack: FilterStylePack.product,
+      parameters: FilterParameters(
+        brightness: 0.16,
+        contrast: 0.08,
+        saturation: -0.12,
+        warmth: -0.08,
+      ),
+    ),
+    FilterSpec(
+      id: 'filmGrain',
+      name: 'Film Grain',
+      thumbnail: Color(0xFF78716C),
+      pack: FilterStylePack.film,
+      parameters: FilterParameters(
+        brightness: -0.06,
+        contrast: 0.18,
+        saturation: -0.15,
+        warmth: 0.1,
+        fade: 0.18,
+      ),
+    ),
+    FilterSpec(
+      id: 'halation',
+      name: 'Halation',
+      thumbnail: Color(0xFFFDBA74),
+      pack: FilterStylePack.film,
+      parameters: FilterParameters(
+        brightness: 0.05,
+        contrast: -0.08,
+        saturation: 0.08,
+        warmth: 0.25,
+        fade: 0.1,
+      ),
+    ),
   ];
+
+  /// Human label for a [FilterStylePack].
+  static String packLabel(FilterStylePack pack) => switch (pack) {
+        FilterStylePack.basic => 'Basic',
+        FilterStylePack.wedding => 'Wedding',
+        FilterStylePack.reels => 'Reels',
+        FilterStylePack.product => 'Product',
+        FilterStylePack.film => 'Film',
+      };
+
+  /// Filters in [pack] (Basic includes untagged classics).
+  static List<FilterSpec> filtersInPack(FilterStylePack pack) {
+    return [
+      for (final filter in filters)
+        if (filter.pack == pack) filter,
+    ];
+  }
 
   /// Get filter by ID.
   static FilterSpec? getById(String id) {

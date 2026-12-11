@@ -41,6 +41,7 @@ class FreestyleItem {
     this.eraseFeather = 0.0,
     this.opacity = 1.0,
     this.blendModeIndex = _kNormalBlendModeIndex,
+    this.edgeFeather = 0.0,
   });
 
   /// Stable identity for this item within a session (not persisted).
@@ -125,6 +126,9 @@ class FreestyleItem {
   final int blendModeIndex;
   BlendMode get blendMode => BlendMode.values[blendModeIndex];
 
+  /// Softens the item's outer edges for AI Blend seamless look (0..24 px).
+  final double edgeFeather;
+
   FreestyleItem copyWith({
     String? imagePath,
     double? cx,
@@ -151,6 +155,7 @@ class FreestyleItem {
     double? eraseFeather,
     double? opacity,
     int? blendModeIndex,
+    double? edgeFeather,
   }) {
     return FreestyleItem(
       id: id,
@@ -182,6 +187,7 @@ class FreestyleItem {
       eraseFeather: (eraseFeather ?? this.eraseFeather).clamp(0.0, 20.0),
       opacity: (opacity ?? this.opacity).clamp(0.0, 1.0),
       blendModeIndex: blendModeIndex ?? this.blendModeIndex,
+      edgeFeather: (edgeFeather ?? this.edgeFeather).clamp(0.0, 24.0),
     );
   }
 
@@ -209,6 +215,7 @@ class FreestyleItem {
     'eraseFeather': eraseFeather,
     'opacity': opacity,
     'blendModeIndex': blendModeIndex,
+    'edgeFeather': edgeFeather,
   };
 
   factory FreestyleItem.fromJson(Map<String, dynamic> json) => FreestyleItem(
@@ -237,6 +244,7 @@ class FreestyleItem {
     eraseFeather: (json['eraseFeather'] as num?)?.toDouble() ?? 0.0,
     opacity: (json['opacity'] as num?)?.toDouble() ?? 1.0,
     blendModeIndex: json['blendModeIndex'] as int? ?? _kNormalBlendModeIndex,
+    edgeFeather: (json['edgeFeather'] as num?)?.toDouble() ?? 0.0,
   );
 }
 
@@ -511,6 +519,7 @@ class FreestyleProject {
       eraseFeather: clone.eraseFeather,
       opacity: clone.opacity,
       blendModeIndex: clone.blendModeIndex,
+      edgeFeather: clone.edgeFeather,
     );
     return _copyWith(items: [...items, cloneWithId], nextId: nextId + 1);
   }

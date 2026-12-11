@@ -121,6 +121,71 @@ PhotoLayout computePhotoLayout(
   );
 }
 
+/// Maps canvas-normalized strokes (0..1 over the preview) onto source-image
+/// UVs, undoing the same crop / rotate / flip / letterbox [paintPhotoBase] uses.
+///
+/// Needed for Magic Erase: the brush is painted in canvas space, but the healer
+/// stamps onto the raw [PhotoProject.renderImagePath] bitmap.
+List<DoodleStroke> mapCanvasStrokesToSourceImage({
+  required List<DoodleStroke> strokes,
+  required PhotoProject project,
+  required PhotoLayout layout,
+  required double imageWidth,
+  required double imageHeight,
+}) {
+  if (strokes.isEmpty || imageWidth <= 0 || imageHeight <= 0) return strokes;
+
+  final w = layout.canvasWidth;
+  final h = layout.canvasHeight;
+  if (w <= 0 || h <= 0) return strokes;
+
+  final odd = project.rotationQuarterTurns.isOdd;
+  final cropW = odd ? layout.cropRect.height : layout.cropRect.width;
+  final cropH = odd ? layout.cropRect.width : layout.cropRect.height;
+  if (cropW <= 0 || cropH <= 0) return strokes;
+  final contentScaleW = layout.destWidth / cropW;
+  final contentScaleH = layout.destHeight / cropH;
+  final localW = layout.cropRect.width * contentScaleW;
+  final localH = layout.cropRect.height * contentScaleH;
+  if (localW <= 0 || localH <= 0) return strokes;
+
+  final turns = project.rotationQuarterTurns % 4;
+
+  DoodlePoint mapPoint(DoodlePoint p) {
+    // Canvas UV → centered canvas pixels (same space as paintPhotoBase).
+    var x = p.x * w - w / 2;
+    var y = p.y * h - h / 2;
+
+    // Inverse of: rotate then flipH.
+    if (project.flipH) x = -x;
+    for (var i = 0; i < turns; i++) {
+      // Inverse of +90° CW with y-down: (x, y) → (y, -x)
+      final t = x;
+      x = y;
+      y = -t;
+    }
+
+    final u = ((x / localW) + 0.5).clamp(0.0, 1.0);
+    final v = ((y / localH) + 0.5).clamp(0.0, 1.0);
+    final imgX = layout.cropRect.left + u * layout.cropRect.width;
+    final imgY = layout.cropRect.top + v * layout.cropRect.height;
+    return DoodlePoint(
+      (imgX / imageWidth).clamp(0.0, 1.0),
+      (imgY / imageHeight).clamp(0.0, 1.0),
+    );
+  }
+
+  return [
+    for (final stroke in strokes)
+      DoodleStroke(
+        points: [for (final pt in stroke.points) mapPoint(pt)],
+        colorArgb: stroke.colorArgb,
+        strokeWidth: stroke.strokeWidth,
+        isEraser: stroke.isEraser,
+      ),
+  ];
+}
+
 const _kRedOnlyMatrix = <double>[
   1, 0, 0, 0, 0, //
   0, 0, 0, 0, 0, //
@@ -146,18 +211,27 @@ void paintPhotoBase({
   required PhotoProject project,
   required PhotoLayout layout,
   required ui.Paint filterPaint,
+  ui.Image? customBackground,
 }) {
   final w = layout.canvasWidth;
   final h = layout.canvasHeight;
   final canvasRect = ui.Rect.fromLTWH(0, 0, w, h);
   final minSide = math.min(w, h);
 
-  _paintBackgroundFill(
-    canvas: canvas,
-    rect: canvasRect,
-    project: project,
-    image: image,
-  );
+  if (customBackground != null) {
+    paintCustomBackgroundImage(
+      canvas: canvas,
+      rect: canvasRect,
+      bg: customBackground,
+    );
+  } else {
+    _paintBackgroundFill(
+      canvas: canvas,
+      rect: canvasRect,
+      project: project,
+      image: image,
+    );
+  }
 
   if (project.frameShapeId != FrameShapeId.none) {
     _paintShapeFrame(
@@ -339,6 +413,23 @@ void _paintBackgroundFill({
     preset: preset,
     image: image,
   );
+}
+
+/// Cover-fits [bg] into [rect] as a custom canvas background.
+void paintCustomBackgroundImage({
+  required ui.Canvas canvas,
+  required ui.Rect rect,
+  required ui.Image bg,
+}) {
+  final src = coverFitSrcRect(
+    imageWidth: bg.width.toDouble(),
+    imageHeight: bg.height.toDouble(),
+    destAspect: rect.width / rect.height,
+  );
+  canvas.save();
+  canvas.clipRect(rect);
+  canvas.drawImageRect(bg, src, rect, ui.Paint());
+  canvas.restore();
 }
 
 /// Renders one [BackgroundPreset] into [rect] — shared by the real photo

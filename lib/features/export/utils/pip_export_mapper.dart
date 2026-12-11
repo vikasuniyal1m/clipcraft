@@ -11,9 +11,12 @@ import '../../projects/models/pip_layer.dart';
 import '../../projects/models/video_clip.dart';
 import 'pve_render_mapper.dart' show mapClipCropToSegmentTransform;
 
-/// Whether the project needs a multi-layer video composition (video PIP present).
+/// Whether the project needs a multi-layer video composition.
+///
+/// True for video PIP **or** B-roll (`VideoClip.lane` > 0).
 bool projectUsesPipComposition(EditorProject project) =>
-    project.pipLayers.any((l) => !l.isImage);
+    project.pipLayers.any((l) => !l.isImage) ||
+    project.videoClips.any((c) => c.isBroll);
 
 /// Pixel layout for one PIP window on the export / preview canvas.
 class PipExportLayout {
@@ -63,6 +66,7 @@ pve.VideoComposition buildPipVideoComposition({
 }) {
   final mainClips = <pve.VideoSegment>[];
   for (final clip in project.videoClips) {
+    if (clip.isBroll) continue;
     mainClips.add(
       _compositionMainSegment(
         clip,
@@ -76,6 +80,16 @@ pve.VideoComposition buildPipVideoComposition({
   final layers = <pve.VideoLayer>[
     pve.VideoLayer(clips: mainClips),
   ];
+
+  for (final clip in project.videoClips) {
+    if (!clip.isBroll) continue;
+    final mapped = mapBrollClipToVideoLayer(
+      clip: clip,
+      outputWidth: outputWidth,
+      outputHeight: outputHeight,
+    );
+    if (mapped != null) layers.add(mapped);
+  }
 
   for (final pip in project.pipLayers) {
     if (pip.isImage) continue;
@@ -131,6 +145,45 @@ pve.VideoLayer? mapPipLayerToVideoLayer({
     transform: pve.SegmentTransform(
       offset: layout.offset,
       size: layout.size,
+      fit: pve.SegmentFit.cover,
+    ),
+  );
+}
+
+/// Maps a B-roll [VideoClip] (`lane` > 0) to a floating [pve.VideoLayer].
+pve.VideoLayer? mapBrollClipToVideoLayer({
+  required VideoClip clip,
+  required int outputWidth,
+  required int outputHeight,
+}) {
+  if (!clip.isBroll) return null;
+  final visible = clip.visibleDurationMs;
+  if (visible <= 0) return null;
+  final path = clip.exportSourcePath.trim();
+  if (path.isEmpty || !File(path).existsSync()) return null;
+
+  final sample = clip.transformAt(0);
+  final shortEdge = math.min(outputWidth, outputHeight).toDouble();
+  final width =
+      (shortEdge * 0.30 * sample.scale).clamp(48.0, shortEdge * 0.95);
+  final height = width * outputHeight / outputWidth;
+  final centerX = ((sample.x + 1) / 2) * outputWidth;
+  final centerY = ((sample.y + 1) / 2) * outputHeight;
+
+  return pve.VideoLayer(
+    clips: [
+      pve.VideoSegment(
+        video: pve.EditorVideo.file(File(path)),
+        startTime: Duration(milliseconds: clip.trimStartMs),
+        endTime: Duration(milliseconds: clip.effectiveTrimEndMs),
+        timelineStart: Duration(milliseconds: clip.timelineStartMs),
+        volume: 0.0,
+      ),
+    ],
+    opacity: sample.opacity.clamp(0.0, 1.0),
+    transform: pve.SegmentTransform(
+      offset: Offset(centerX - width / 2, centerY - height / 2),
+      size: Size(width, height),
       fit: pve.SegmentFit.cover,
     ),
   );

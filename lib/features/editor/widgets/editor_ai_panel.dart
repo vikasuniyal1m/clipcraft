@@ -24,6 +24,21 @@ enum EditorAiAction {
   /// Keep only the most "interesting" clips on the timeline, up to a
   /// target duration.
   highlightReel,
+
+  /// Gemini: title, hashtags, description from captions.
+  sharePack,
+
+  /// Gemini: punchier caption wording.
+  rewriteHooks,
+
+  /// Gemini: translate captions to the selected language chip.
+  translateCaptions,
+
+  /// ElevenLabs: TTS voiceover from captions.
+  aiVoice,
+
+  /// Gemini chat → picks an action for the user.
+  assistantChat,
 }
 
 /// Language choices for Auto Caption. `null` means auto-detect.
@@ -55,6 +70,8 @@ class EditorAiPanel extends StatelessWidget {
     this.errorMessage,
     this.canAiCut = true,
     this.canAutoCaption = true,
+    this.canLlm = false,
+    this.canTts = false,
   });
 
   final VoidCallback onConfirm;
@@ -86,6 +103,12 @@ class EditorAiPanel extends StatelessWidget {
   /// False when the speech-to-text service is not configured.
   final bool canAutoCaption;
 
+  /// False when Gemini LLM key is missing.
+  final bool canLlm;
+
+  /// False when ElevenLabs TTS key is missing.
+  final bool canTts;
+
   @override
   Widget build(BuildContext context) {
     final home = context.editorHomeTheme;
@@ -94,7 +117,7 @@ class EditorAiPanel extends StatelessWidget {
     return EditorToolPanelShell(
       title: 'AI',
       onConfirm: onConfirm,
-      height: 268,
+      height: 300,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
         // Status, progress and error lines appear and disappear as a run
@@ -203,6 +226,76 @@ class EditorAiPanel extends StatelessWidget {
                         enabled: !busy && canAiCut,
                         selected: busyAction == EditorAiAction.highlightReel,
                         onTap: () => onAction(EditorAiAction.highlightReel),
+                      ),
+                    ),
+                    SizedBox(
+                      width: 110,
+                      child: EditorToolActionTile(
+                        label: 'Share Copy',
+                        icon: Icons.tag_rounded,
+                        color: const Color(0xFF22C55E),
+                        iconSize: 42,
+                        showAddBadge: false,
+                        enabled: !busy && canLlm && captionCount > 0,
+                        selected: busyAction == EditorAiAction.sharePack,
+                        onTap: () => onAction(EditorAiAction.sharePack),
+                      ),
+                    ),
+                    SizedBox(
+                      width: 110,
+                      child: EditorToolActionTile(
+                        label: 'Rewrite',
+                        icon: Icons.auto_fix_high_rounded,
+                        color: const Color(0xFF8B5CF6),
+                        iconSize: 42,
+                        showAddBadge: false,
+                        enabled: !busy && canLlm && captionCount > 0,
+                        selected: busyAction == EditorAiAction.rewriteHooks,
+                        onTap: () => onAction(EditorAiAction.rewriteHooks),
+                      ),
+                    ),
+                    SizedBox(
+                      width: 110,
+                      child: EditorToolActionTile(
+                        label: 'Translate',
+                        icon: Icons.translate_rounded,
+                        color: const Color(0xFF06B6D4),
+                        iconSize: 42,
+                        showAddBadge: false,
+                        enabled: !busy &&
+                            canLlm &&
+                            captionCount > 0 &&
+                            languageCode != null,
+                        selected:
+                            busyAction == EditorAiAction.translateCaptions,
+                        onTap: () =>
+                            onAction(EditorAiAction.translateCaptions),
+                      ),
+                    ),
+                    SizedBox(
+                      width: 110,
+                      child: EditorToolActionTile(
+                        label: 'AI Voice',
+                        icon: Icons.record_voice_over_rounded,
+                        color: const Color(0xFFF97316),
+                        iconSize: 42,
+                        showAddBadge: false,
+                        enabled: !busy && canTts && captionCount > 0,
+                        selected: busyAction == EditorAiAction.aiVoice,
+                        onTap: () => onAction(EditorAiAction.aiVoice),
+                      ),
+                    ),
+                    SizedBox(
+                      width: 110,
+                      child: EditorToolActionTile(
+                        label: 'Ask AI',
+                        icon: Icons.chat_bubble_outline_rounded,
+                        color: const Color(0xFF6366F1),
+                        iconSize: 42,
+                        showAddBadge: false,
+                        enabled: !busy && canLlm,
+                        selected: busyAction == EditorAiAction.assistantChat,
+                        onTap: () => onAction(EditorAiAction.assistantChat),
                       ),
                     ),
                   ],

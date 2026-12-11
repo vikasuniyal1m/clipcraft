@@ -265,7 +265,17 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
   }
 
   int _projectDurationMs() {
-    return widget.clips.fold<int>(0, (sum, c) => sum + c.visibleDurationMs);
+    var mainMs = 0;
+    var maxEnd = 0;
+    for (final clip in widget.clips) {
+      if (clip.isBroll) {
+        final end = clip.timelineStartMs + clip.visibleDurationMs;
+        if (end > maxEnd) maxEnd = end;
+      } else {
+        mainMs += clip.visibleDurationMs;
+      }
+    }
+    return math.max(mainMs, maxEnd);
   }
 
   void _publishLiveSticker(StickerLayer layer) {
@@ -498,12 +508,53 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
   void _onAudioDragUpdate(AudioTrack track, double dx) {
     if (_draggingAudioTrackId != track.id) return;
     _dragAccumulatedDx += dx;
-    final preview = clampAudioTimelineStartMs(
+    final raw = clampAudioTimelineStartMs(
       _dragOriginStartMs + timelineMsForPixelDelta(_dragAccumulatedDx),
     );
+    final preview = snapTimelineMs(raw, _magneticSnapTargets(excludeAudioId: track.id));
     setState(() {
       _audioStartOverrides[track.id] = preview;
     });
+  }
+
+  /// Playhead + same-kind edges only (video edges removed — they made drag sticky).
+  List<int> _magneticSnapTargets({
+    String? excludeAudioId,
+    String? excludeTextId,
+    String? excludeStickerId,
+  }) {
+    final projectAsync = ref.read(editorProjectProvider(widget.projectId));
+    final project = projectAsync.asData?.value;
+    final playhead = _timelineMsFromScroll();
+    final targets = <int>{0, playhead};
+    if (project == null) return targets.toList();
+
+    if (excludeAudioId != null) {
+      for (final a in project.audioTracks) {
+        if (a.id == excludeAudioId) continue;
+        final start = _effectiveAudioStartMs(a);
+        targets
+          ..add(start)
+          ..add(start + a.visibleDurationMs);
+      }
+    } else if (excludeTextId != null) {
+      for (final t in project.textLayers) {
+        if (t.id == excludeTextId) continue;
+        final start = _effectiveTextStartMs(t);
+        targets
+          ..add(start)
+          ..add(start + t.visibleDurationMs);
+      }
+    } else if (excludeStickerId != null) {
+      for (final s in project.stickerLayers) {
+        if (s.id == excludeStickerId) continue;
+        final start = _effectiveStickerStartMs(s);
+        targets
+          ..add(start)
+          ..add(start + s.visibleDurationMs);
+      }
+    }
+    return targets.toList();
   }
 
   void _onAudioDragEnd(AudioTrack track) {
@@ -600,8 +651,12 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
   void _onTextDragUpdate(TextLayer layer, double dx) {
     if (_draggingTextLayerId != layer.id) return;
     _textDragAccumulatedDx += dx;
-    final preview = clampTextTimelineStartMs(
+    final raw = clampTextTimelineStartMs(
       _textDragOriginStartMs + timelineMsForPixelDelta(_textDragAccumulatedDx),
+    );
+    final preview = snapTimelineMs(
+      raw,
+      _magneticSnapTargets(excludeTextId: layer.id),
     );
     setState(() {
       _textStartOverrides[layer.id] = preview;
@@ -720,9 +775,14 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
     final visible = _displayStickerLayer(layer).visibleDurationMs;
     final projectMs = _projectDurationMs();
     final maxStart = projectMs > 0 ? projectMs - visible : null;
-    final preview = clampStickerTimelineStartMs(
-      _stickerDragOriginStartMs + timelineMsForPixelDelta(_stickerDragAccumulatedDx),
+    final raw = clampStickerTimelineStartMs(
+      _stickerDragOriginStartMs +
+          timelineMsForPixelDelta(_stickerDragAccumulatedDx),
       maxStartMs: maxStart,
+    );
+    final preview = snapTimelineMs(
+      raw,
+      _magneticSnapTargets(excludeStickerId: layer.id),
     );
     setState(() {
       _stickerStartOverrides[layer.id] = preview;
@@ -1082,10 +1142,22 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
     final selectedStickerId =
         ref.watch(selectedStickerLayerIdProvider(widget.projectId));
     final clips = widget.clips;
+    final mainClips = [
+      for (final clip in clips)
+        if (!clip.isBroll) clip,
+    ];
+    final brollClips = [
+      for (final clip in clips)
+        if (clip.isBroll) clip,
+    ];
     final audioTracks = widget.audioTracks;
     final textLayers = widget.textLayers;
     final stickerLayers = widget.stickerLayers;
-    final videoMs = clips.fold<int>(0, (sum, c) => sum + c.visibleDurationMs);
+    var videoMs = mainClips.fold<int>(0, (sum, c) => sum + c.visibleDurationMs);
+    for (final clip in brollClips) {
+      final end = clip.timelineStartMs + clip.visibleDurationMs;
+      if (end > videoMs) videoMs = end;
+    }
     final liveVoice = ref.watch(liveVoiceRecordingProvider);
     final liveVoiceEndMs =
         liveVoice == null ? 0 : liveVoice.startMs + liveVoice.elapsedMs;
@@ -1210,6 +1282,8 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
         showAudioFull && (voiceTracks.isNotEmpty || liveVoice != null);
     var flexSum = videoFlex + rulerFlex;
     if (showAudioLine) flexSum += collapsedFlex;
+    final showBrollLane = brollClips.isNotEmpty;
+    if (showBrollLane) flexSum += audioLaneFlex;
     if (showAudioFull) {
       if (clips.isNotEmpty) flexSum += audioLaneFlex;
       if (showMusicLane) flexSum += musicLaneFlex;
@@ -1343,12 +1417,29 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
                                           child: ClipRect(
                                             child: _FilmstripTrack(
                                               projectId: widget.projectId,
-                                              clips: clips,
+                                              clips: mainClips,
                                               showMuteBadge: originalMuted,
+                                              fullClips: clips,
                                               onClipTap: widget.onVideoClipTap,
                                             ),
                                           ),
                                         ),
+                                        if (showBrollLane)
+                                          Expanded(
+                                            flex: audioLaneFlex,
+                                            child: Padding(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                vertical: 2,
+                                              ),
+                                              child: _BrollLane(
+                                                projectId: widget.projectId,
+                                                clips: brollClips,
+                                                allClips: clips,
+                                                onClipTap: widget.onVideoClipTap,
+                                              ),
+                                            ),
+                                          ),
                                         if (showAudioLine)
                                           Expanded(
                                             flex: collapsedFlex,
@@ -1413,7 +1504,7 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
                                                       originalSelected,
                                                   originalKey:
                                                       originalAudioWaveformKey(
-                                                    clips.map(
+                                                    mainClips.map(
                                                       (c) => (
                                                         path: c.sourcePath,
                                                         start: c.trimStartMs,
@@ -2617,13 +2708,24 @@ class _FilmstripTrack extends ConsumerWidget {
     required this.projectId,
     required this.clips,
     required this.showMuteBadge,
+    this.fullClips,
     this.onClipTap,
   });
 
   final String projectId;
   final List<VideoClip> clips;
+  /// Full project clip list — used to map filmstrip index → project index.
+  final List<VideoClip>? fullClips;
   final bool showMuteBadge;
   final ValueChanged<int>? onClipTap;
+
+  int _projectIndex(int filmIndex) {
+    final all = fullClips;
+    if (all == null || all.isEmpty) return filmIndex;
+    final id = clips[filmIndex].id;
+    final found = all.indexWhere((c) => c.id == id);
+    return found >= 0 ? found : filmIndex;
+  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -2641,7 +2743,8 @@ class _FilmstripTrack extends ConsumerWidget {
           Builder(
             builder: (context) {
               final clip = clips[index];
-              final isSelected = index == selected;
+              final projectIndex = _projectIndex(index);
+              final isSelected = projectIndex == selected;
               final width = timelineWidthForMs(clip.visibleDurationMs);
               // Every tile is a decoded image the rasterizer has to draw on
               // each frame, so a long clip is capped instead of tiling the
@@ -2652,7 +2755,7 @@ class _FilmstripTrack extends ConsumerWidget {
               return GestureDetector(
                 onTap: () {
                   ref.read(selectedClipIndexProvider(projectId).notifier).state =
-                      index;
+                      projectIndex;
                   ref
                       .read(selectedAudioTrackIdProvider(projectId).notifier)
                       .state = null;
@@ -2660,7 +2763,7 @@ class _FilmstripTrack extends ConsumerWidget {
                       .read(selectedOriginalAudioProvider(projectId).notifier)
                       .state = false;
                   ref.read(audioLanesExpandedProvider.notifier).state = false;
-                  onClipTap?.call(index);
+                  onClipTap?.call(projectIndex);
                 },
                 child: AnimatedContainer(
                   duration: const Duration(milliseconds: 160),
@@ -2695,6 +2798,20 @@ class _FilmstripTrack extends ConsumerWidget {
                             color: Colors.white,
                           ),
                         ),
+                      for (final marker in clip.markers)
+                        if (clip.visibleDurationMs > 0)
+                          Positioned(
+                            left: (marker.timeMs / clip.visibleDurationMs)
+                                    .clamp(0.0, 1.0) *
+                                width -
+                                3,
+                            top: 2,
+                            child: const Icon(
+                              Icons.flag,
+                              size: 10,
+                              color: Color(0xFFE11D48),
+                            ),
+                          ),
                       if (clip.hasExportTransition &&
                           index < clips.length - 1)
                         Positioned(
@@ -2743,6 +2860,16 @@ class _FilmstripTrack extends ConsumerWidget {
                             color: Colors.white,
                           ),
                         ),
+                      if (clip.keyframes.isNotEmpty)
+                        const Positioned(
+                          right: 4,
+                          top: 4,
+                          child: Icon(
+                            Icons.timeline_rounded,
+                            size: 12,
+                            color: Color(0xFFFBBF24),
+                          ),
+                        ),
                     ],
                   ),
                 ),
@@ -2752,6 +2879,96 @@ class _FilmstripTrack extends ConsumerWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Free-placed B-roll clips under the main filmstrip (like the music lane).
+class _BrollLane extends ConsumerWidget {
+  const _BrollLane({
+    required this.projectId,
+    required this.clips,
+    required this.allClips,
+    this.onClipTap,
+  });
+
+  final String projectId;
+  final List<VideoClip> clips;
+  final List<VideoClip> allClips;
+  final ValueChanged<int>? onClipTap;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final home = context.editorHomeTheme;
+    final selected = ref.watch(selectedClipIndexProvider(projectId));
+
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Positioned.fill(
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: Text(
+              'B-roll',
+              style: TextStyle(
+                color: home.actionLabelColor.withValues(alpha: 0.45),
+                fontSize: 10,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ),
+        for (final clip in clips)
+          Builder(
+            builder: (context) {
+              final fullIndex = allClips.indexWhere((c) => c.id == clip.id);
+              final left = timelineWidthForMs(clip.timelineStartMs);
+              final width = timelineWidthForMs(clip.visibleDurationMs)
+                  .clamp(24.0, 100000.0);
+              final isSelected = fullIndex == selected;
+              return Positioned(
+                left: left,
+                top: 0,
+                bottom: 0,
+                width: width,
+                child: GestureDetector(
+                  onTap: () {
+                    if (fullIndex < 0) return;
+                    ref
+                        .read(selectedClipIndexProvider(projectId).notifier)
+                        .state = fullIndex;
+                    onClipTap?.call(fullIndex);
+                  },
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFA855F7).withValues(alpha: 0.85),
+                      borderRadius: BorderRadius.circular(5),
+                      border: Border.all(
+                        color: isSelected
+                            ? home.linkTextColor
+                            : Colors.white24,
+                        width: isSelected ? 2 : 1,
+                      ),
+                    ),
+                    alignment: Alignment.center,
+                    child: Text(
+                      clip.originalFileName?.trim().isNotEmpty == true
+                          ? clip.originalFileName!
+                          : 'B-roll',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+      ],
     );
   }
 }

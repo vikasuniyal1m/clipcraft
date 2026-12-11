@@ -76,13 +76,22 @@ bool timelineHasVoiceover({
 }
 
 /// Recomputes [VideoClip.timelineStartMs] after trim/duration changes.
+///
+/// Only main-lane clips (`lane == 0`) are packed end-to-end. B-roll /
+/// overlay clips keep their free [VideoClip.timelineStartMs].
 List<VideoClip> recalculateTimelinePositions(List<VideoClip> clips) {
   var cursorMs = 0;
-  return clips.map((clip) {
+  final packedMainById = <String, VideoClip>{};
+  for (final clip in clips) {
+    if (clip.isBroll) continue;
     final placed = clip.copyWith(timelineStartMs: cursorMs);
+    packedMainById[clip.id] = placed;
     cursorMs += placed.visibleDurationMs;
-    return placed;
-  }).toList();
+  }
+  return [
+    for (final clip in clips)
+      if (clip.isBroll) clip else (packedMainById[clip.id] ?? clip),
+  ];
 }
 
 /// Minimum kept duration when trimming (ms).
@@ -156,6 +165,23 @@ double timelineWidthForMs(int durationMs) {
 
 /// Clamps an audio clip's timeline start so it cannot begin before 0.
 int clampAudioTimelineStartMs(int startMs) => startMs < 0 ? 0 : startMs;
+
+/// Magnetic snap threshold (ms) for timeline drag (soft — free drag still easy).
+const int kTimelineSnapThresholdMs = 50;
+
+/// Snaps [candidateMs] to the nearest target within [kTimelineSnapThresholdMs].
+int snapTimelineMs(int candidateMs, Iterable<int> targets) {
+  var best = candidateMs;
+  var bestDist = kTimelineSnapThresholdMs + 1;
+  for (final t in targets) {
+    final d = (candidateMs - t).abs();
+    if (d < bestDist) {
+      bestDist = d;
+      best = t;
+    }
+  }
+  return best < 0 ? 0 : best;
+}
 
 /// Converts a horizontal pixel delta to timeline milliseconds.
 int timelineMsForPixelDelta(double dx) {
@@ -361,15 +387,31 @@ AudioTrack? audioTrackAtTimeline({
       clip.effectiveTrimEndMs - sourceCut < kMinTrimDurationMs) {
     return null;
   }
+  // Markers / chapter cues are stored in visible (timeline-local) ms — same
+  // space as addClipMarker — not source-trim ms. Using sourceLocal here
+  // mis-splits markers when speed ≠ 1.
+  final leftVisibleEnd =
+      (playheadTimelineMs - start).clamp(0, clip.visibleDurationMs);
+  final leftMarkers = [
+    for (final m in clip.markers)
+      if (m.timeMs >= 0 && m.timeMs < leftVisibleEnd) m,
+  ];
+  final rightMarkers = [
+    for (final m in clip.markers)
+      if (m.timeMs >= leftVisibleEnd)
+        m.copyWith(timeMs: m.timeMs - leftVisibleEnd),
+  ];
   final left = clip.copyWith(
     trimEndMs: sourceCut,
     clearReversedCachePath: true,
+    markers: leftMarkers,
   );
   final right = clip.copyWith(
     id: VideoClip.newId(),
     trimStartMs: sourceCut,
     timelineStartMs: playheadTimelineMs,
     clearReversedCachePath: true,
+    markers: rightMarkers,
   );
   return (left: left, right: right);
 }

@@ -1,5 +1,7 @@
 // Bakes Flutter [ColorFilter.matrix] grades into an FFmpeg `-vf` fragment.
 
+import 'dart:io';
+
 import 'pve_color_filter_mapper.dart';
 
 /// Builds an FFmpeg `geq` filter that applies the same 4×5 matrix as Flutter
@@ -32,6 +34,26 @@ String appendFfmpegColorMatrixFilter(
 ) {
   final fragment = buildFfmpegColorMatrixFilter(matrix);
   if (fragment == null) return videoFilter;
+  if (videoFilter.isEmpty) return fragment;
+  return '$videoFilter,$fragment';
+}
+
+/// Appends FFmpeg `lut3d` when a `.cube` path exists (escaped for `-vf`).
+///
+/// Missing files are skipped so a stale `lutPath` cannot fail the whole export.
+String appendFfmpegLut3dFilter(String videoFilter, String? lutPath) {
+  final path = lutPath?.trim();
+  if (path == null || path.isEmpty) return videoFilter;
+  if (!File(path).existsSync()) return videoFilter;
+  // Escape characters that break filtergraph parsing.
+  final escaped = path
+      .replaceAll(r'\', r'\\')
+      .replaceAll(':', r'\:')
+      .replaceAll("'", r"\'")
+      .replaceAll('[', r'\[')
+      .replaceAll(']', r'\]')
+      .replaceAll(',', r'\,');
+  final fragment = "lut3d='$escaped'";
   if (videoFilter.isEmpty) return fragment;
   return '$videoFilter,$fragment';
 }

@@ -12,6 +12,7 @@ import '../../projects/models/editor_project.dart';
 import '../../projects/models/sticker_layer.dart';
 import '../../projects/models/text_layer.dart';
 import '../../projects/models/video_clip.dart';
+import '../../editor/models/caption_word.dart';
 import '../../editor/utils/speed_curve.dart';
 import '../models/export_settings.dart';
 import 'clip_crop_export_mapper.dart';
@@ -29,6 +30,17 @@ bool isPveExportSupported() {
 /// Human-readable engine id for logs / tests.
 String exportEngineId() => isPveExportSupported() ? 'pve' : 'ffmpeg';
 
+/// Target encode bitrate for [width]×[height] at [fps].
+///
+/// Scales from an ~8 Mbps 1080p30 baseline so 4K / 60 fps are not capped soft.
+int pveBitrateFor(int width, int height, int fps) {
+  final pixels = math.max(1, width * height);
+  final fpsFactor = math.max(24, fps) / 30.0;
+  final bitrate =
+      (pixels / (1920.0 * 1080.0) * 8e6 * fpsFactor).round();
+  return bitrate.clamp(4 * 1000 * 1000, 45 * 1000 * 1000);
+}
+
 /// Builds [pve.VideoRenderData] for the project timeline.
 ///
 /// Includes: trim, concat, transitions, clip speed, crop/rotate, color grade,
@@ -45,19 +57,22 @@ Future<pve.VideoRenderData> buildPveRenderData({
   int? overlayWidth,
   int? overlayHeight,
 }) async {
-  final clips = project.videoClips;
+  final clips = [
+    for (final clip in project.videoClips)
+      if (!clip.isBroll) clip,
+  ];
   if (clips.isEmpty) {
     throw ArgumentError('videoClips must not be empty');
   }
 
-  // No layout edits: keep the source's own frame so the export matches the
-  // original. Edited projects are fitted to the chosen project canvas.
-  final (outW, outH) = _isUneditedLayout(project)
-      ? await _sourceFrameSize(
-          clips.first,
-          settings.resolution.outputSize(project.canvas),
-        )
-      : settings.resolution.outputSize(project.canvas);
+  // Default 1080 + unedited: keep source frame (old behavior).
+  // 720 / 4K always use the picker size so resolution choice actually applies.
+  final requested = settings.resolution.outputSize(project.canvas);
+  final (outW, outH) =
+      _isUneditedLayout(project) &&
+              settings.resolution == ExportResolution.p1080
+          ? await _sourceFrameSize(clips.first, requested)
+          : requested;
   final replaceOriginal = workDir != null &&
       project.originalAudioDenoise &&
       project.originalPlaybackVolume > 0.001;
@@ -113,6 +128,10 @@ Future<pve.VideoRenderData> buildPveRenderData({
         outputHeight: outH,
         originalVolume: originalVolume,
       ),
+      qualityConfig: pve.VideoQualityConfig.custom(
+        bitrate: pveBitrateFor(outW, outH, settings.fps),
+        resolution: Size(outW.toDouble(), outH.toDouble()),
+      ),
       imageLayers: imageLayers.isEmpty ? null : imageLayers,
       colorFilters: colorFilters,
       blur: blur,
@@ -149,7 +168,7 @@ Future<pve.VideoRenderData> buildPveRenderData({
     // Exact output canvas: the clip is letterboxed and centred on it. Without
     // this the native side keeps the source size and ignores the transform.
     qualityConfig: pve.VideoQualityConfig.custom(
-      bitrate: 8000000,
+      bitrate: pveBitrateFor(outW, outH, settings.fps),
       resolution: Size(outW.toDouble(), outH.toDouble()),
     ),
     imageLayers: imageLayers.isEmpty ? null : imageLayers,
@@ -285,7 +304,7 @@ Future<List<pve.ImageLayer>> mapOverlayImageLayers({
     }
     final text = textsById[id];
     if (text != null) {
-      final mapped = await mapTextLayerToImageLayer(
+      final mapped = await mapTextLayerToImageLayers(
         layer: text,
         outputWidth: outputWidth,
         outputHeight: outputHeight,
@@ -293,7 +312,7 @@ Future<List<pve.ImageLayer>> mapOverlayImageLayers({
         canvasHeight: project.canvas.height,
         space: space,
       );
-      if (mapped != null) result.add(mapped);
+      result.addAll(mapped);
       continue;
     }
     final pip = pipsById[id];
@@ -449,7 +468,30 @@ Future<pve.ImageLayer?> mapStickerLayerToImageLayer({
 }
 
 /// Maps one [TextLayer] by rasterizing it to PNG.
+///
+/// Karaoke captions emit one image segment per word boundary so the active
+/// word highlight matches preview playback.
 Future<pve.ImageLayer?> mapTextLayerToImageLayer({
+  required TextLayer layer,
+  required int outputWidth,
+  required int outputHeight,
+  required int canvasWidth,
+  required int canvasHeight,
+  OverlaySpace? space,
+}) async {
+  final layers = await mapTextLayerToImageLayers(
+    layer: layer,
+    outputWidth: outputWidth,
+    outputHeight: outputHeight,
+    canvasWidth: canvasWidth,
+    canvasHeight: canvasHeight,
+    space: space,
+  );
+  return layers.isEmpty ? null : layers.first;
+}
+
+/// Maps a [TextLayer] to one or more timed PNG overlays (karaoke-aware).
+Future<List<pve.ImageLayer>> mapTextLayerToImageLayers({
   required TextLayer layer,
   required int outputWidth,
   required int outputHeight,
@@ -459,64 +501,108 @@ Future<pve.ImageLayer?> mapTextLayerToImageLayer({
 }) async {
   final startMs = layer.timelineStartMs + layer.trimStartMs;
   final endMs = layer.timelineStartMs + layer.effectiveTrimEndMs;
-  if (endMs <= startMs) return null;
+  if (endMs <= startMs) return const [];
 
   const pixelRatio = 2.0;
-  final raster = await rasterizeTextLayer(
-    layer: layer,
-    outputWidth: outputWidth,
-    outputHeight: outputHeight,
-    canvasWidth: canvasWidth,
-    canvasHeight: canvasHeight,
-    pixelRatio: pixelRatio,
-    previewScale: space?.k,
-  );
-  if (raster == null) return null;
+  final animations = mapTextLayerAnimations(layer);
 
-  final displayW = raster.width / pixelRatio;
-  final displayH = raster.height / pixelRatio;
-  final StickerExportLayout layout;
-  if (space == null) {
-    layout = _centeredLayout(
-      x: layer.x,
-      y: layer.y,
-      displayWidth: displayW,
-      displayHeight: displayH,
+  Future<pve.ImageLayer?> buildSegment({
+    required int segmentStartMs,
+    required int segmentEndMs,
+    int? activeWordIndex,
+  }) async {
+    if (segmentEndMs <= segmentStartMs) return null;
+    final raster = await rasterizeTextLayer(
+      layer: layer,
       outputWidth: outputWidth,
       outputHeight: outputHeight,
-      rotationDeg: layer.rotation,
+      canvasWidth: canvasWidth,
+      canvasHeight: canvasHeight,
+      pixelRatio: pixelRatio,
+      previewScale: space?.k,
+      activeWordIndex: activeWordIndex,
     );
-  } else {
-    // The editor aligns the unscaled text box inside the canvas, then scales
-    // it about its left / centre / right edge. Mirror that exactly.
-    final scale = layer.scale <= 0 ? 1.0 : layer.scale;
-    final unscaledW = displayW / scale;
-    final unscaledH = displayH / scale;
-    final anchorX = outputWidth / 2 + layer.x * (outputWidth - unscaledW) / 2;
-    final centerX = switch (layer.alignment) {
-      'left' => anchorX + displayW / 2,
-      'right' => anchorX - displayW / 2,
-      _ => anchorX,
-    };
-    final centerY =
-        outputHeight / 2 + layer.y * (outputHeight - unscaledH) / 2;
-    layout = StickerExportLayout(
-      offset: Offset(centerX - displayW / 2, centerY - displayH / 2),
-      size: Size(displayW, displayH),
-      rotationRad: layer.rotation * math.pi / 180.0,
+    if (raster == null) return null;
+
+    final displayW = raster.width / pixelRatio;
+    final displayH = raster.height / pixelRatio;
+    final StickerExportLayout layout;
+    if (space == null) {
+      layout = _centeredLayout(
+        x: layer.x,
+        y: layer.y,
+        displayWidth: displayW,
+        displayHeight: displayH,
+        outputWidth: outputWidth,
+        outputHeight: outputHeight,
+        rotationDeg: layer.rotation,
+      );
+    } else {
+      // The editor aligns the unscaled text box inside the canvas, then scales
+      // it about its left / centre / right edge. Mirror that exactly.
+      final scale = layer.scale <= 0 ? 1.0 : layer.scale;
+      final unscaledW = displayW / scale;
+      final unscaledH = displayH / scale;
+      final anchorX = outputWidth / 2 + layer.x * (outputWidth - unscaledW) / 2;
+      final centerX = switch (layer.alignment) {
+        'left' => anchorX + displayW / 2,
+        'right' => anchorX - displayW / 2,
+        _ => anchorX,
+      };
+      final centerY =
+          outputHeight / 2 + layer.y * (outputHeight - unscaledH) / 2;
+      layout = StickerExportLayout(
+        offset: Offset(centerX - displayW / 2, centerY - displayH / 2),
+        size: Size(displayW, displayH),
+        rotationRad: layer.rotation * math.pi / 180.0,
+      );
+    }
+
+    return pve.ImageLayer(
+      image: pve.EditorLayerImage.memory(raster.pngBytes),
+      startTime: Duration(milliseconds: segmentStartMs),
+      endTime: Duration(milliseconds: segmentEndMs),
+      offset: layout.offset,
+      size: layout.size,
+      rotation: layout.rotationRad,
+      loop: false,
+      // Only the first karaoke segment keeps in-animations so text doesn't
+      // re-fade on every word change.
+      animations: segmentStartMs == startMs ? animations : const [],
     );
   }
 
-  return pve.ImageLayer(
-    image: pve.EditorLayerImage.memory(raster.pngBytes),
-    startTime: Duration(milliseconds: startMs),
-    endTime: Duration(milliseconds: endMs),
-    offset: layout.offset,
-    size: layout.size,
-    rotation: layout.rotationRad,
-    loop: false,
-    animations: mapTextLayerAnimations(layer),
-  );
+  if (!layer.hasKaraokeWords) {
+    final single = await buildSegment(
+      segmentStartMs: startMs,
+      segmentEndMs: endMs,
+    );
+    return single == null ? const [] : [single];
+  }
+
+  final edges = <int>{startMs, endMs};
+  for (final word in layer.words) {
+    if (word.startMs > startMs && word.startMs < endMs) {
+      edges.add(word.startMs);
+    }
+    if (word.endMs > startMs && word.endMs < endMs) {
+      edges.add(word.endMs);
+    }
+  }
+  final sorted = edges.toList()..sort();
+  final result = <pve.ImageLayer>[];
+  for (var i = 0; i < sorted.length - 1; i++) {
+    final t0 = sorted[i];
+    final t1 = sorted[i + 1];
+    final active = karaokeActiveWordIndex(layer.words, t0);
+    final segment = await buildSegment(
+      segmentStartMs: t0,
+      segmentEndMs: t1,
+      activeWordIndex: active,
+    );
+    if (segment != null) result.add(segment);
+  }
+  return result;
 }
 
 /// Maps InShot-style in/out/loop animations onto PVE [pve.LayerAnimation]s.

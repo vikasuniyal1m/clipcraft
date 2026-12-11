@@ -9,8 +9,13 @@ import '../../photo/models/doodle_stroke.dart';
 import '../../projects/models/clip_filter_state.dart';
 import '../../projects/models/sticker_layer.dart';
 import '../../projects/models/text_layer.dart';
+import '../../photo/ml/selfie_cutout_processor.dart';
 import '../data/freestyle_draft_repository.dart';
+import '../models/collage_theme_catalog.dart';
 import '../models/freestyle_project.dart';
+
+/// True while freestyle ML background removal is running.
+final freestyleMlCutoutBusyProvider = StateProvider<bool>((ref) => false);
 
 final freestyleProvider =
     NotifierProvider<FreestyleNotifier, FreestyleProject?>(
@@ -83,6 +88,30 @@ class FreestyleNotifier extends Notifier<FreestyleProject?> {
     final current = state;
     if (current == null) return;
     state = current.withBackgroundImage(path);
+  }
+
+  /// Theme pack: canvas color/ratio/filter + optional per-item frames.
+  void applyTheme(CollageThemeSpec theme) {
+    _pushHistory();
+    final current = state;
+    if (current == null) return;
+    var next = current
+        .withBackgroundColor(theme.backgroundColor)
+        .withCanvasRatio(theme.canvasRatio)
+        .withFilter(theme.filterState);
+    for (final item in current.items) {
+      next = next.withUpdatedItem(
+        item.id,
+        (it) => theme.itemBorderColor == null
+            ? it.copyWith(clearBorder: true)
+            : it.copyWith(
+                borderColor: theme.itemBorderColor,
+                borderWidth: theme.itemBorderWidth,
+                borderRoundness: theme.itemBorderRoundness,
+              ),
+      );
+    }
+    state = next;
   }
 
   /// Loads a saved draft back into the editor — same spot [start] sets a
@@ -404,6 +433,26 @@ class FreestyleNotifier extends Notifier<FreestyleProject?> {
     );
   }
 
+  /// Live edge-feather ticks — commit with [setItemEdgeFeather] on change end.
+  void setItemEdgeFeatherLive(int id, double feather) {
+    final current = state;
+    if (current == null) return;
+    state = current.withUpdatedItem(
+      id,
+      (item) => item.copyWith(edgeFeather: feather),
+    );
+  }
+
+  void setItemEdgeFeather(int id, double feather) {
+    _pushHistory();
+    final current = state;
+    if (current == null) return;
+    state = current.withUpdatedItem(
+      id,
+      (item) => item.copyWith(edgeFeather: feather),
+    );
+  }
+
   void replaceImage(int id, String newPath) {
     _pushHistory();
     final current = state;
@@ -413,6 +462,35 @@ class FreestyleNotifier extends Notifier<FreestyleProject?> {
       // A replaced photo invalidates any manual cutout done on the old one.
       (item) => item.copyWith(imagePath: newPath, eraseStrokes: const []),
     );
+  }
+
+  /// ML Kit selfie segmenter → transparent PNG, then swaps the item image.
+  Future<bool> applyMlCutout(int id) async {
+    final current = state;
+    if (current == null) return false;
+    FreestyleItem? item;
+    for (final candidate in current.items) {
+      if (candidate.id == id) {
+        item = candidate;
+        break;
+      }
+    }
+    if (item == null) return false;
+    if (ref.read(freestyleMlCutoutBusyProvider)) return false;
+    ref.read(freestyleMlCutoutBusyProvider.notifier).state = true;
+    try {
+      final outPath = await SelfieCutoutProcessor.process(
+        sourcePath: item.imagePath,
+        mode: SelfieCutoutMode.removeBackground,
+      );
+      if (state == null) return false;
+      replaceImage(id, outPath);
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      ref.read(freestyleMlCutoutBusyProvider.notifier).state = false;
+    }
   }
 
   void removeItem(int id) {

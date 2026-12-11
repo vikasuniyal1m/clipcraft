@@ -9,6 +9,7 @@ import 'package:flutter/painting.dart' show BoxFit;
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:lottie/lottie.dart';
 
+import '../../editor/models/caption_word.dart';
 import '../../editor/utils/text_fonts.dart';
 import '../../projects/models/sticker_layer.dart';
 import '../../projects/models/text_layer.dart';
@@ -37,6 +38,9 @@ class RasterizedOverlay {
 }
 
 /// Paints [layer] text into a PNG sized for [outputWidth]×[outputHeight].
+///
+/// When [activeWordIndex] is set and [layer] has karaoke words, the matching
+/// word is painted in [kKaraokeHighlightHex].
 Future<RasterizedOverlay?> rasterizeTextLayer({
   required TextLayer layer,
   required int outputWidth,
@@ -45,9 +49,10 @@ Future<RasterizedOverlay?> rasterizeTextLayer({
   required int canvasHeight,
   double pixelRatio = 2.0,
   double? previewScale,
+  int? activeWordIndex,
 }) async {
   final content = layer.text.trim();
-  if (content.isEmpty) return null;
+  if (content.isEmpty && layer.words.isEmpty) return null;
 
   await ensureEditorFontLoaded(
     layer.fontFamily,
@@ -73,12 +78,18 @@ Future<RasterizedOverlay?> rasterizeTextLayer({
       : outputWidth * pixelRatio * 0.92;
   final detailScale = matchPreview ? fullScale : 1.0;
 
+  final fillColor = _parseColor(layer.color, layer.opacity);
+  final highlight = _parseColor(kKaraokeHighlightHex, layer.opacity);
+  final karaoke = layer.hasKaraokeWords && activeWordIndex != null;
+
   return _rasterizeParagraph(
-    text: content,
+    text: content.isEmpty
+        ? layer.words.map((w) => w.text).join(' ')
+        : content,
     fontFamily: layer.fontFamily,
     fontSize: fontSize,
     maxWidth: maxWidth,
-    color: _parseColor(layer.color, layer.opacity),
+    color: fillColor,
     background: _parseColor(layer.backgroundColor, 1),
     bold: layer.bold,
     italic: layer.italic,
@@ -91,6 +102,9 @@ Future<RasterizedOverlay?> rasterizeTextLayer({
     strokeWidth: layer.strokeWidth * pixelRatio * detailScale,
     padding: 12 * pixelRatio * detailScale,
     paddingY: matchPreview ? 6 * pixelRatio * detailScale : null,
+    karaokeWords: karaoke ? layer.words : null,
+    activeWordIndex: karaoke ? activeWordIndex : null,
+    highlightColor: highlight,
   );
 }
 
@@ -337,6 +351,9 @@ Future<RasterizedOverlay?> _rasterizeParagraph({
   required double strokeWidth,
   required double padding,
   double? paddingY,
+  List<CaptionWord>? karaokeWords,
+  int? activeWordIndex,
+  ui.Color? highlightColor,
 }) async {
   final padY = paddingY ?? padding;
   final font = editorUiFontFamily(
@@ -344,35 +361,70 @@ Future<RasterizedOverlay?> _rasterizeParagraph({
     weight: bold ? ui.FontWeight.w700 : ui.FontWeight.w400,
     style: italic ? ui.FontStyle.italic : ui.FontStyle.normal,
   );
-  final style = ui.TextStyle(
-    color: color,
-    fontSize: fontSize,
-    fontFamily: font.fontFamily,
-    fontFamilyFallback: font.fontFamilyFallback,
-    fontWeight: bold ? ui.FontWeight.w700 : ui.FontWeight.w400,
-    fontStyle: italic ? ui.FontStyle.italic : ui.FontStyle.normal,
-    decoration:
-        underline ? ui.TextDecoration.underline : ui.TextDecoration.none,
-    decorationColor: color,
-    shadows: shadowEnabled
-        ? [
-            ui.Shadow(
-              color: shadowColor,
-              blurRadius: shadowBlur,
-              offset: const ui.Offset(0, 2),
-            ),
-          ]
-        : null,
-  );
+  final weight = bold ? ui.FontWeight.w700 : ui.FontWeight.w400;
+  final styleFlag = italic ? ui.FontStyle.italic : ui.FontStyle.normal;
+  final decoration =
+      underline ? ui.TextDecoration.underline : ui.TextDecoration.none;
+  final shadows = shadowEnabled
+      ? [
+          ui.Shadow(
+            color: shadowColor,
+            blurRadius: shadowBlur,
+            offset: const ui.Offset(0, 2),
+          ),
+        ]
+      : null;
+
+  ui.TextStyle baseStyle(ui.Color c) => ui.TextStyle(
+        color: c,
+        fontSize: fontSize,
+        fontFamily: font.fontFamily,
+        fontFamilyFallback: font.fontFamilyFallback,
+        fontWeight: weight,
+        fontStyle: styleFlag,
+        decoration: decoration,
+        decorationColor: c,
+        shadows: shadows,
+      );
+
+  void pushKaraokeText(
+    ui.ParagraphBuilder builder, {
+    required ui.Color inactive,
+    required ui.Color? active,
+  }) {
+    final words = karaokeWords!;
+    for (var i = 0; i < words.length; i++) {
+      if (i > 0) {
+        builder
+          ..pushStyle(baseStyle(inactive))
+          ..addText(' ')
+          ..pop();
+      }
+      final isActive = activeWordIndex != null && i == activeWordIndex;
+      builder
+        ..pushStyle(baseStyle(isActive ? (active ?? inactive) : inactive))
+        ..addText(words[i].text)
+        ..pop();
+    }
+  }
 
   final builder = ui.ParagraphBuilder(
     ui.ParagraphStyle(
       textAlign: align,
       maxLines: 12,
     ),
-  )
-    ..pushStyle(style)
-    ..addText(text);
+  );
+  if (karaokeWords != null && karaokeWords.isNotEmpty) {
+    pushKaraokeText(
+      builder,
+      inactive: color,
+      active: highlightColor,
+    );
+  } else {
+    builder
+      ..pushStyle(baseStyle(color))
+      ..addText(text);
+  }
   final paragraph = builder.build()
     ..layout(ui.ParagraphConstraints(width: maxWidth));
 
@@ -402,22 +454,39 @@ Future<RasterizedOverlay?> _rasterizeParagraph({
   }
 
   if (strokeWidth > 0 && strokeColor.a > 0) {
+    final strokePaint = ui.Paint()
+      ..style = ui.PaintingStyle.stroke
+      ..strokeWidth = strokeWidth
+      ..color = strokeColor;
     final strokeStyle = ui.TextStyle(
       fontSize: fontSize,
       fontFamily: font.fontFamily,
       fontFamilyFallback: font.fontFamilyFallback,
-      fontWeight: bold ? ui.FontWeight.w700 : ui.FontWeight.w400,
-      fontStyle: italic ? ui.FontStyle.italic : ui.FontStyle.normal,
-      foreground: ui.Paint()
-        ..style = ui.PaintingStyle.stroke
-        ..strokeWidth = strokeWidth
-        ..color = strokeColor,
+      fontWeight: weight,
+      fontStyle: styleFlag,
+      foreground: strokePaint,
     );
     final strokeBuilder = ui.ParagraphBuilder(
       ui.ParagraphStyle(textAlign: align, maxLines: 12),
-    )
-      ..pushStyle(strokeStyle)
-      ..addText(text);
+    );
+    if (karaokeWords != null && karaokeWords.isNotEmpty) {
+      for (var i = 0; i < karaokeWords.length; i++) {
+        if (i > 0) {
+          strokeBuilder
+            ..pushStyle(strokeStyle)
+            ..addText(' ')
+            ..pop();
+        }
+        strokeBuilder
+          ..pushStyle(strokeStyle)
+          ..addText(karaokeWords[i].text)
+          ..pop();
+      }
+    } else {
+      strokeBuilder
+        ..pushStyle(strokeStyle)
+        ..addText(text);
+    }
     final strokeParagraph = strokeBuilder.build()
       ..layout(ui.ParagraphConstraints(width: layoutW));
     canvas.drawParagraph(strokeParagraph, ui.Offset(padding, padY));

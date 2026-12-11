@@ -13,6 +13,7 @@ Results must always write into the project model (timeline / photo / collage) �
 
 **AI stack principle**
 
+
 | Layer | Use | Examples |
 |-------|-----|----------|
 | On-device | Free, private, fast CV | ML Kit, MediaPipe, FFmpeg heuristics |
@@ -60,17 +61,17 @@ Results must always write into the project model (timeline / photo / collage) �
 
 | # | Feature | Status | AI / tech to use | Output |
 |---|---------|--------|------------------|--------|
-| V1 | Karaoke / word-highlight captions | ➕ | Whisper word timestamps (already stored) + UI bake | Text layers |
+| V1 | Karaoke / word-highlight captions | ✅ | Whisper word timestamps → `TextLayer.words` + preview/export bake | Text layers |
 | V2 | Caption style packs (viral) | 🔧 | Templates (no AI) + optional LLM tone | Styled cues |
-| V3 | Caption → title / hashtags / description | ➕ | **LLM (Groq / Gemini Flash)** on transcript | Share pack |
-| V4 | Multi-lang translate captions | ➕ | **LLM** or Google Translate API | Cue rewrite |
-| V5 | Hook / CTA rewrite | ➕ | **LLM** | Text layers |
+| V3 | Caption → title / hashtags / description | ✅ | **Gemini** `generateSharePack` + AI panel Share Copy | Dialog + clipboard |
+| V4 | Multi-lang translate captions | ✅ | **Gemini** translate + language chip | Cue rewrite |
+| V5 | Hook / CTA rewrite | ✅ | **Gemini** rewriteHooks | Text layers |
 
 ### B. Audio & voice
 
 | # | Feature | Status | AI / tech to use | Output |
 |---|---------|--------|------------------|--------|
-| V6 | AI TTS voiceover | ➕ | **ElevenLabs** or **Google Cloud TTS** / Gemini TTS | Audio track |
+| V6 | AI TTS voiceover | ✅ | **ElevenLabs** → VO lane audio track | Audio track |
 | V7 | Speech denoise / enhance | ➕ | **RNNoise / Adobe-like API** or DeepFilterNet via Replicate | Clean VO |
 | V8 | Auto duck music under VO | 🔧 | Loudness detect (FFmpeg) + rules | Volume envelopes |
 | V9 | AI music mood match | ➕ | Transcript/tags → **LLM** + BPM from beat detect | Track suggest |

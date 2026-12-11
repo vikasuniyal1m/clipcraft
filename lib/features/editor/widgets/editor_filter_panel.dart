@@ -1,10 +1,12 @@
 // Compact Filter / Adjust panel — per-clip [ClipFilterState], live callbacks.
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../../../core/theme/editor_home_theme.dart';
 import '../../projects/models/clip_filter_state.dart';
 import '../../projects/models/curve_point.dart';
+import '../../projects/models/lut_cube.dart';
 import '../../projects/models/preview_look.dart';
 import '../models/filter_catalog.dart';
 import 'editor_tool_panel_shell.dart';
@@ -31,6 +33,7 @@ class _EditorFilterPanelState extends State<EditorFilterPanel>
     with SingleTickerProviderStateMixin {
   late TabController _tabs;
   late ClipFilterState _state;
+  FilterStylePack? _packFilter;
 
   @override
   void initState() {
@@ -105,16 +108,39 @@ class _EditorFilterPanelState extends State<EditorFilterPanel>
   }
 
   Widget _filterTab(EditorHomeTheme home) {
-    return Column(
+    final filters = _packFilter == null
+        ? FilterCatalog.filters
+        : FilterCatalog.filtersInPack(_packFilter!);
+    // Needs ~216px of body; collage/photo docks give less, so scroll rather
+    // than overflow (no Spacer/Expanded — they need bounded height).
+    return SingleChildScrollView(
+      physics: const ClampingScrollPhysics(),
+      child: Column(
+      mainAxisSize: MainAxisSize.min,
       children: [
-        Expanded(
+        SizedBox(
+          height: 34,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.fromLTRB(10, 4, 10, 0),
+            children: [
+              _packChip(home, null, 'All'),
+              for (final pack in FilterStylePack.values)
+                _packChip(home, pack, FilterCatalog.packLabel(pack)),
+            ],
+          ),
+        ),
+        // Fixed height — never Expanded here. Pack chips + intensity + LUT
+        // already fill a compact dock; Expanded collapsed this strip to ~0.
+        SizedBox(
+          height: 72,
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.fromLTRB(10, 8, 10, 4),
-            itemCount: FilterCatalog.filters.length,
+            itemCount: filters.length,
             separatorBuilder: (_, _) => const SizedBox(width: 8),
             itemBuilder: (context, index) {
-              final filter = FilterCatalog.filters[index];
+              final filter = filters[index];
               final selected = _state.filterId == filter.id;
               return AnimatedScale(
                 scale: selected ? 1.05 : 1.0,
@@ -222,7 +248,85 @@ class _EditorFilterPanelState extends State<EditorFilterPanel>
             ],
           ),
         ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+          child: Row(
+            children: [
+              TextButton.icon(
+                onPressed: _importLut,
+                icon: const Icon(Icons.upload_file, size: 16),
+                label: Text(
+                  _state.lutPath == null ? 'Import .cube LUT' : 'LUT attached',
+                  style: const TextStyle(fontSize: 11),
+                ),
+              ),
+              if (_state.lutPath != null)
+                TextButton(
+                  onPressed: () =>
+                      _emit(_state.copyWith(clearLutPath: true)),
+                  child: const Text('Clear', style: TextStyle(fontSize: 11)),
+                ),
+            ],
+          ),
+        ),
       ],
+      ),
+    );
+  }
+
+  Future<void> _importLut() async {
+    final file = await FilePicker.pickFile(
+      type: FileType.custom,
+      allowedExtensions: const ['cube'],
+    );
+    final path = file?.path;
+    if (path == null) return;
+    try {
+      await LutCube.loadFile(path);
+      _emit(_state.copyWith(lutPath: path));
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          const SnackBar(
+            content: Text('LUT attached — applied on export (not live preview)'),
+          ),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          const SnackBar(content: Text('Invalid .cube LUT file')),
+        );
+      }
+    }
+  }
+
+  Widget _packChip(EditorHomeTheme home, FilterStylePack? pack, String label) {
+    final selected = _packFilter == pack;
+    return Padding(
+      padding: const EdgeInsets.only(right: 6),
+      child: GestureDetector(
+        onTap: () => setState(() => _packFilter = pack),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: selected
+                ? home.linkTextColor.withValues(alpha: 0.18)
+                : Colors.white10,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: selected ? home.linkTextColor : Colors.white24,
+            ),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              color: selected ? home.linkTextColor : home.actionLabelColor,
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -348,6 +452,15 @@ class _EditorFilterPanelState extends State<EditorFilterPanel>
           onReset: () => _emit(_state.copyWith(tint: 0)),
           leftHint: 'Green',
           rightHint: 'Magenta',
+        ),
+        _adjSlider(
+          home,
+          label: 'Hue (HSL)',
+          value: _state.hue,
+          onChanged: (v) => _emit(_state.copyWith(hue: v)),
+          onReset: () => _emit(_state.copyWith(hue: 0)),
+          leftHint: 'Shift −',
+          rightHint: 'Shift +',
         ),
         _adjSlider(
           home,

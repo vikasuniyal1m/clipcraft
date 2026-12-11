@@ -16,6 +16,12 @@ enum EditorVideoClipAction {
   split,
   freeze,
   duplicate,
+  /// Move clip to B-roll lane (overlay) or back to main.
+  toggleBroll,
+  /// Add opacity/transform keyframe at the playhead.
+  addKeyframe,
+  /// Chapter marker at the playhead (relative to clip).
+  addMarker,
   delete,
 }
 
@@ -35,6 +41,8 @@ class EditorVideoClipPanel extends StatelessWidget {
     this.reframeBusy = false,
     this.privacyBlur = false,
     this.privacyBlurBusy = false,
+    this.isBroll = false,
+    this.keyframeCount = 0,
   });
 
   final VoidCallback onConfirm;
@@ -69,6 +77,12 @@ class EditorVideoClipPanel extends StatelessWidget {
 
   /// True while a privacy-blur bake is running.
   final bool privacyBlurBusy;
+
+  /// Whether the clip is on the B-roll / overlay lane.
+  final bool isBroll;
+
+  /// How many transform keyframes the clip already has.
+  final int keyframeCount;
 
   @override
   Widget build(BuildContext context) {
@@ -135,6 +149,32 @@ class EditorVideoClipPanel extends StatelessWidget {
         icon: Icons.ac_unit_rounded,
         color: const Color(0xFF38BDF8),
         enabled: !freezeBusy,
+        selected: false,
+      ),
+      (
+        id: EditorVideoClipAction.toggleBroll,
+        label: isBroll ? 'Main lane' : 'B-roll',
+        icon: isBroll
+            ? Icons.view_agenda_outlined
+            : Icons.picture_in_picture_alt_outlined,
+        color: const Color(0xFFA855F7),
+        enabled: true,
+        selected: isBroll,
+      ),
+      (
+        id: EditorVideoClipAction.addKeyframe,
+        label: keyframeCount > 0 ? 'KF ($keyframeCount)' : 'Keyframe',
+        icon: Icons.timeline_rounded,
+        color: const Color(0xFFF59E0B),
+        enabled: true,
+        selected: keyframeCount > 0,
+      ),
+      (
+        id: EditorVideoClipAction.addMarker,
+        label: 'Marker',
+        icon: Icons.flag_outlined,
+        color: const Color(0xFFE11D48),
+        enabled: true,
         selected: false,
       ),
       (

@@ -14,8 +14,12 @@ import '../../editor/utils/lottie_gif_baker.dart';
 import '../../projects/models/editor_project.dart';
 import '../../projects/models/sticker_layer.dart';
 import '../../projects/providers/projects_provider.dart';
+import '../data/ffmpeg_export_repository.dart';
 import '../data/i_export_repository.dart';
 import '../models/export_settings.dart';
+import '../utils/export_honesty.dart';
+import '../utils/pve_render_mapper.dart';
+import '../utils/srt_exporter.dart';
 import 'export_provider.dart';
 
 /// Export UI state: idle, running progress, completed path, or error.
@@ -75,6 +79,9 @@ class ExportActionNotifier extends Notifier<ExportUiState> {
 
   IExportRepository get _repository => ref.read(exportRepositoryProvider);
 
+  /// Repo currently rendering (may be FFmpeg when a LUT forces that path).
+  IExportRepository? _activeExport;
+
   /// Resets UI to idle.
   void reset() {
     state = const ExportUiIdle();
@@ -87,7 +94,7 @@ class ExportActionNotifier extends Notifier<ExportUiState> {
   /// Cancels active export work.
   Future<void> cancelExport() async {
     _userCancelled = true;
-    await _repository.cancelActiveExport();
+    await (_activeExport ?? _repository).cancelActiveExport();
     state = const ExportUiIdle();
   }
 
@@ -120,7 +127,12 @@ class ExportActionNotifier extends Notifier<ExportUiState> {
       return false;
     }
 
-    final result = await _repository.exportProject(
+    // PVE cannot apply .cube LUTs — force FFmpeg so export matches the grade.
+    final repo = (isPveExportSupported() && projectHasCubeLut(bakedProject))
+        ? FfmpegExportRepository()
+        : _repository;
+    _activeExport = repo;
+    final result = await repo.exportProject(
       project: bakedProject,
       settings: settings,
       onProgress: (progress) {
@@ -131,6 +143,7 @@ class ExportActionNotifier extends Notifier<ExportUiState> {
         );
       },
     );
+    _activeExport = null;
     if (_userCancelled) {
       state = const ExportUiIdle();
       return false;
@@ -145,6 +158,12 @@ class ExportActionNotifier extends Notifier<ExportUiState> {
         }
         return false;
       case Success(:final data):
+        if (settings.exportSrt) {
+          await writeSidecarSrt(
+            videoPath: data,
+            textLayers: bakedProject.textLayers,
+          );
+        }
         state = ExportUiDone(outputPath: data);
         await saveToGallery();
         return true;

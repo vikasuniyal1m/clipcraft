@@ -4,9 +4,12 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../core/ai/ai_env.dart';
+import '../../../core/ai/caption_share_pack.dart';
 import '../../../core/api/api_result.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/providers/core_providers.dart';
@@ -44,6 +47,7 @@ import '../widgets/editor_audio_clip_panel.dart';
 import '../widgets/editor_audio_clip_speed_panel.dart';
 import '../widgets/editor_video_clip_panel.dart';
 import '../widgets/editor_chroma_panel.dart';
+import '../widgets/editor_video_clip_keyframe_panel.dart';
 import '../widgets/editor_video_clip_rotate_panel.dart';
 import '../widgets/editor_video_speed_panel.dart';
 import '../widgets/editor_audio_clip_tone_panel.dart';
@@ -143,6 +147,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
   String? _aiStatus;
   String? _aiError;
   EditorVideoClipAction? _videoClipSubpanel;
+  double _keyframeOpacityDraft = 1;
 
   /// Live chroma values while a Cutout slider is held.
   ///
@@ -443,8 +448,188 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
     }
   }
 
-  Future<void> _onAiAction(EditorAiAction action, EditorProject project) async {
-    if (_aiBusy != null) return;
+  Future<void> _showSharePackDialog(CaptionSharePack pack) async {
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: const Text('Share copy'),
+          content: SingleChildScrollView(
+            child: SelectableText(pack.clipboardText),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Close'),
+            ),
+            FilledButton(
+              onPressed: () async {
+                await Clipboard.setData(
+                  ClipboardData(text: pack.clipboardText),
+                );
+                if (context.mounted) Navigator.of(context).pop();
+                if (!mounted) return;
+                ScaffoldMessenger.of(this.context).showSnackBar(
+                  const SnackBar(content: Text('Copied share copy')),
+                );
+              },
+              child: const Text('Copy'),
+            ),
+            TextButton(
+              onPressed: () async {
+                Navigator.of(context).pop();
+                final actions = ref.read(editorActionProvider.notifier);
+                final projectAsync =
+                    ref.read(editorProjectProvider(widget.projectId));
+                final project = projectAsync.asData?.value;
+                final playhead = project == null
+                    ? 0
+                    : _playheadTimelineMs(project);
+                setState(() {
+                  _aiBusy = EditorAiAction.aiVoice;
+                  _aiProgress = 0;
+                  _aiError = null;
+                  _aiStatus = 'Generating AI voice…';
+                });
+                final result = await actions.addAiVoiceover(
+                  projectId: widget.projectId,
+                  timelineStartMs: playhead,
+                  scriptOverride: pack.voiceScript,
+                );
+                if (!mounted) return;
+                setState(() {
+                  _aiBusy = null;
+                  _aiError = result.errorMessage;
+                  _aiStatus = result.errorMessage == null
+                      ? 'AI Voice added to timeline'
+                      : null;
+                });
+              },
+              child: const Text('Speak'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  /// Ask AI entry: prompt dialog first (no busy / "Listening…" on tap).
+  Future<void> _runAskAiAssistant(EditorProject project) async {
+    final message = await showDialog<String>(
+      context: context,
+      builder: (ctx) => const _AskAiPromptDialog(),
+    );
+    if (!mounted) return;
+    if (message == null || message.trim().isEmpty) return;
+
+    setState(() {
+      _aiBusy = EditorAiAction.assistantChat;
+      _aiProgress = 0;
+      _aiError = null;
+      _aiStatus = 'Finding the right tool…';
+    });
+    try {
+      final result =
+          await ref.read(llmRepositoryProvider).suggestEditorAction(message);
+      if (!mounted) return;
+      switch (result) {
+        case Failure(:final message):
+          setState(() {
+            _aiError = message;
+            _aiStatus = null;
+          });
+          return;
+        case Success(:final data):
+          final mapped = switch (data.action) {
+            'autoCaption' => EditorAiAction.autoCaption,
+            'aiCut' => EditorAiAction.aiCut,
+            'sceneCut' => EditorAiAction.sceneCut,
+            'beatSync' => EditorAiAction.beatSync,
+            'highlightReel' => EditorAiAction.highlightReel,
+            'sharePack' => EditorAiAction.sharePack,
+            'rewriteHooks' => EditorAiAction.rewriteHooks,
+            'translateCaptions' => EditorAiAction.translateCaptions,
+            'aiVoice' => EditorAiAction.aiVoice,
+            _ => null,
+          };
+          if (mapped == null) {
+            setState(() {
+              _aiError = data.detail.isEmpty
+                  ? 'Try: “add captions”, “remove silence”, “hashtags”.'
+                  : data.detail;
+              _aiStatus = null;
+            });
+            return;
+          }
+          final label = switch (mapped) {
+            EditorAiAction.autoCaption => 'Auto Captions',
+            EditorAiAction.aiCut => 'Remove Silence',
+            EditorAiAction.sceneCut => 'Scene Cut',
+            EditorAiAction.beatSync => 'Beat Sync',
+            EditorAiAction.highlightReel => 'Highlight Reel',
+            EditorAiAction.sharePack => 'Share Copy',
+            EditorAiAction.rewriteHooks => 'Rewrite Hooks',
+            EditorAiAction.translateCaptions => 'Translate',
+            EditorAiAction.aiVoice => 'AI Voice',
+            EditorAiAction.assistantChat => 'Ask AI',
+          };
+          final detail = data.detail.trim();
+          final confirmed = await showDialog<bool>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              title: Text('Run $label?'),
+              content: Text(
+                detail.isEmpty
+                    ? 'Ask AI matched “$message” to $label.'
+                    : detail,
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text('Not now'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(ctx, true),
+                  child: Text('Run $label'),
+                ),
+              ],
+            ),
+          );
+          if (!mounted) return;
+          if (confirmed != true) {
+            setState(() {
+              _aiStatus = 'Cancelled — $label not run';
+              _aiError = null;
+            });
+            return;
+          }
+          await _onAiAction(mapped, project, continueFromAskAi: true);
+      }
+    } finally {
+      if (mounted && _aiBusy == EditorAiAction.assistantChat) {
+        setState(() {
+          _aiBusy = null;
+          _aiProgress = 0;
+        });
+      }
+    }
+  }
+
+  Future<void> _onAiAction(
+    EditorAiAction action,
+    EditorProject project, {
+    bool continueFromAskAi = false,
+  }) async {
+    // Ask AI: show the prompt FIRST — never flash "Listening…" on tap.
+    if (action == EditorAiAction.assistantChat && !continueFromAskAi) {
+      if (_aiBusy != null) return;
+      await _runAskAiAssistant(project);
+      return;
+    }
+
+    // Ask AI chains into a real tool while still "busy" — allow that path only.
+    if (_aiBusy != null && !continueFromAskAi) return;
     setState(() {
       _aiBusy = action;
       _aiProgress = 0;
@@ -455,11 +640,103 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
         EditorAiAction.beatSync => 'Listening for beats…',
         EditorAiAction.highlightReel => 'Ranking your clips…',
         EditorAiAction.aiCut => 'Looking for silent gaps…',
+        EditorAiAction.sharePack => 'Writing title & hashtags…',
+        EditorAiAction.rewriteHooks => 'Rewriting captions…',
+        EditorAiAction.translateCaptions => 'Translating captions…',
+        EditorAiAction.aiVoice => 'Generating AI voice…',
+        EditorAiAction.assistantChat => 'Ask AI…',
       };
     });
 
     final actions = ref.read(editorActionProvider.notifier);
     try {
+
+      if (action == EditorAiAction.sharePack) {
+        final result = await actions.generateSharePack(
+          projectId: widget.projectId,
+          languageCode: _aiLanguage,
+        );
+        if (!mounted) return;
+        setState(() {
+          _aiError = result.errorMessage;
+          _aiStatus =
+              result.errorMessage == null ? 'Share copy ready' : null;
+        });
+        if (result.pack != null) {
+          await _showSharePackDialog(result.pack!);
+        }
+        return;
+      }
+
+      if (action == EditorAiAction.rewriteHooks) {
+        final result = await actions.rewriteCaptionHooks(
+          projectId: widget.projectId,
+        );
+        if (!mounted) return;
+        setState(() {
+          _aiError = result.errorMessage;
+          _aiStatus = result.errorMessage == null
+              ? 'Rewrote ${result.updatedCount} captions'
+              : null;
+        });
+        if (result.errorMessage == null) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Rewrote ${result.updatedCount} captions'),
+            ),
+          );
+        }
+        return;
+      }
+
+      if (action == EditorAiAction.translateCaptions) {
+        final code = _aiLanguage;
+        if (code == null || code.isEmpty) {
+          if (!mounted) return;
+          setState(() => _aiError = 'Pick a language chip first (not Auto).');
+          return;
+        }
+        final result = await actions.translateCaptions(
+          projectId: widget.projectId,
+          languageCode: code,
+        );
+        if (!mounted) return;
+        setState(() {
+          _aiError = result.errorMessage;
+          _aiStatus = result.errorMessage == null
+              ? 'Translated ${result.updatedCount} captions'
+              : null;
+        });
+        if (result.errorMessage == null) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Translated ${result.updatedCount} captions'),
+            ),
+          );
+        }
+        return;
+      }
+
+      if (action == EditorAiAction.aiVoice) {
+        final playhead = _playheadTimelineMs(project);
+        final result = await actions.addAiVoiceover(
+          projectId: widget.projectId,
+          timelineStartMs: playhead,
+        );
+        if (!mounted) return;
+        setState(() {
+          _aiError = result.errorMessage;
+          _aiStatus =
+              result.errorMessage == null ? 'AI Voice added to timeline' : null;
+        });
+        if (result.errorMessage == null) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('AI Voice added')),
+          );
+        }
+        return;
+      }
+
       if (action == EditorAiAction.autoCaption) {
         final result = await actions.autoCaptionProject(
           projectId: widget.projectId,
@@ -1276,6 +1553,47 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
             SnackBar(content: Text(errorMessage)),
           );
         }
+      case EditorVideoClipAction.toggleBroll:
+        final ok = await actions.toggleClipBrollLane(
+          projectId: widget.projectId,
+          clipId: clip.id,
+        );
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              ok
+                  ? (clip.isBroll
+                      ? 'Moved back to main lane'
+                      : 'Moved to B-roll lane')
+                  : 'Keep at least one clip on the main lane',
+            ),
+          ),
+        );
+      case EditorVideoClipAction.addKeyframe:
+        setState(() {
+          _videoClipSubpanel = EditorVideoClipAction.addKeyframe;
+          _keyframeOpacityDraft = clip.opacity;
+        });
+      case EditorVideoClipAction.addMarker:
+        final playhead = _playheadTimelineMs(project);
+        final localMs = (playhead - clip.timelineStartMs)
+            .clamp(0, clip.visibleDurationMs);
+        final ok = await actions.addClipMarker(
+          projectId: widget.projectId,
+          clipId: clip.id,
+          localMs: localMs,
+        );
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              ok
+                  ? 'Marker added at ${formatPreciseDurationMs(localMs)}'
+                  : 'Could not add marker',
+            ),
+          ),
+        );
       case EditorVideoClipAction.duplicate:
         final ok = await actions.duplicateClip(
           projectId: widget.projectId,
@@ -1360,7 +1678,12 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
     if (_stickerAnimationOpen || _stickerTransformOpen) {
       return editorFracHeight(h, 0.45, minFrac: 0.36, maxFrac: 0.52);
     }
-    if (filterMode || effectMode) {
+    if (filterMode) {
+      // Filter needs TabBar + pack chips + thumbs + intensity + LUT — 0.30
+      // left the Expanded filter ListView at ~0 height (chips "missing").
+      return editorFracHeight(h, 0.46, minFrac: 0.40, maxFrac: 0.52);
+    }
+    if (effectMode) {
       // Compact: header + pills + square thumbs (~1/3 of editor column).
       return editorFracHeight(h, 0.30, minFrac: 0.24, maxFrac: 0.36);
     }
@@ -1410,6 +1733,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
     final selected = clips.isEmpty ? null : clips[index];
     final rotateOpen = _videoClipSubpanel == EditorVideoClipAction.rotate;
     final cutoutOpen = _videoClipSubpanel == EditorVideoClipAction.cutout;
+    final keyframeOpen =
+        _videoClipSubpanel == EditorVideoClipAction.addKeyframe;
     final Widget clipPanel;
     if (rotateOpen && selected != null) {
       clipPanel = EditorVideoClipRotatePanel(
@@ -1435,6 +1760,44 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
           _chromaDraft = null;
         }),
       );
+    } else if (keyframeOpen && selected != null) {
+      clipPanel = EditorVideoClipKeyframePanel(
+        opacity: _keyframeOpacityDraft,
+        keyframeCount: selected.keyframes.length,
+        onOpacityChanged: (value) {
+          setState(() => _keyframeOpacityDraft = value);
+          unawaited(
+            ref.read(editorActionProvider.notifier).updateClipOpacity(
+                  projectId: widget.projectId,
+                  clipId: selected.id,
+                  opacity: value,
+                ),
+          );
+        },
+        onAddKeyframe: () async {
+          final playhead = _playheadTimelineMs(project);
+          final local = (playhead - selected.timelineStartMs)
+              .clamp(0, selected.visibleDurationMs);
+          final ok = await ref.read(editorActionProvider.notifier).addClipKeyframe(
+                projectId: widget.projectId,
+                clipId: selected.id,
+                localMs: local,
+                opacity: _keyframeOpacityDraft,
+              );
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                ok
+                    ? 'Keyframe saved · ${(_keyframeOpacityDraft * 100).round()}%'
+                    : 'Could not save keyframe',
+              ),
+            ),
+          );
+        },
+        onConfirm: _deselectVideoClip,
+        onBack: () => setState(() => _videoClipSubpanel = null),
+      );
     } else {
       clipPanel = EditorVideoClipPanel(
         onConfirm: _deselectVideoClip,
@@ -1448,6 +1811,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
         reframeBusy: _reframeBusy,
         privacyBlur: selected?.privacyBlur ?? false,
         privacyBlurBusy: _privacyBlurBusy,
+        isBroll: selected?.isBroll ?? false,
+        keyframeCount: selected?.keyframes.length ?? 0,
         onAction: (action) => unawaited(
           _onVideoClipAction(action: action, project: project),
         ),
@@ -4406,6 +4771,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
                                   canAutoCaption: ref
                                       .read(speechToTextRepositoryProvider)
                                       .isConfigured,
+                                  canLlm: AiEnv.isLlmConfigured,
+                                  canTts: AiEnv.isTtsConfigured,
                                   onConfirm: _clearToolDrafts,
                                   onAction: (action) => unawaited(
                                     _onAiAction(action, project),
@@ -4514,6 +4881,74 @@ class _EmptyPreview extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Owns its [TextEditingController] so dispose happens with the route, not
+/// while the dialog exit animation still holds the [TextField].
+class _AskAiPromptDialog extends StatefulWidget {
+  const _AskAiPromptDialog();
+
+  @override
+  State<_AskAiPromptDialog> createState() => _AskAiPromptDialogState();
+}
+
+class _AskAiPromptDialogState extends State<_AskAiPromptDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final text = _controller.text.trim();
+    if (text.isEmpty) return;
+    Navigator.pop(context, text);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Ask AI'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text(
+            'Describe what you want. We’ll suggest a tool — nothing runs until you confirm.',
+            style: TextStyle(fontSize: 13),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _controller,
+            autofocus: true,
+            textInputAction: TextInputAction.done,
+            decoration: const InputDecoration(
+              hintText: 'e.g. add captions, cut silence, beat sync…',
+            ),
+            onSubmitted: (_) => _submit(),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: _submit,
+          child: const Text('Suggest'),
+        ),
+      ],
     );
   }
 }

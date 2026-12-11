@@ -18,6 +18,7 @@ class EditorStickerTransformPanel extends StatelessWidget {
     required this.onScale,
     required this.onRotation,
     required this.onOpacity,
+    this.onBlendMode,
   });
 
   final StickerLayer layer;
@@ -28,6 +29,7 @@ class EditorStickerTransformPanel extends StatelessWidget {
   final ValueChanged<double> onScale;
   final ValueChanged<int> onRotation;
   final ValueChanged<double> onOpacity;
+  final ValueChanged<StickerBlendMode>? onBlendMode;
 
   @override
   Widget build(BuildContext context) {
@@ -103,7 +105,23 @@ class EditorStickerTransformPanel extends StatelessWidget {
                 divisions: 100,
                 onChanged: onOpacity,
               ),
-              const SizedBox(height: 8),
+              if (onBlendMode != null) ...[
+                const SizedBox(height: 12),
+                _header('BLEND'),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final mode in StickerBlendMode.values)
+                      ChoiceChip(
+                        label: Text(stickerBlendModeLabel(mode)),
+                        selected: layer.blendMode == mode,
+                        onSelected: (_) => onBlendMode!(mode),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+              ],
               GestureDetector(
                 onTap: () {
                   onX(0);

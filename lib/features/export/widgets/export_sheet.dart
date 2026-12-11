@@ -36,6 +36,9 @@ class _ExportSheetBody extends ConsumerStatefulWidget {
 
 class _ExportSheetBodyState extends ConsumerState<_ExportSheetBody> {
   ExportResolution _resolution = ExportResolution.p1080;
+  ExportPlatformPreset _platform = ExportPlatformPreset.custom;
+  int _fps = 30;
+  bool _exportSrt = false;
 
   @override
   void initState() {
@@ -54,6 +57,9 @@ class _ExportSheetBodyState extends ConsumerState<_ExportSheetBody> {
           projectId: widget.project.id,
           settings: ExportSettings(
             resolution: _resolution,
+            fps: _fps,
+            platform: _platform,
+            exportSrt: _exportSrt,
             previewCanvasSize: ref.read(editorPreviewCanvasSizeProvider),
           ),
         );
@@ -128,6 +134,31 @@ class _ExportSheetBodyState extends ConsumerState<_ExportSheetBody> {
           ),
         ],
         const SizedBox(height: AppConstants.compactPadding),
+        Text('Platform', style: theme.textTheme.titleSmall),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final preset in ExportPlatformPreset.values)
+              ChoiceChip(
+                label: Text(preset.label),
+                selected: _platform == preset,
+                onSelected: exportState is ExportUiRunning
+                    ? null
+                    : (_) {
+                        setState(() {
+                          _platform = preset;
+                          if (preset != ExportPlatformPreset.custom) {
+                            _resolution = preset.resolution;
+                            _fps = preset.fps;
+                          }
+                        });
+                      },
+              ),
+          ],
+        ),
+        const SizedBox(height: 12),
         Text('Resolution', style: theme.textTheme.titleSmall),
         const SizedBox(height: 8),
         SegmentedButton<ExportResolution>(
@@ -143,13 +174,47 @@ class _ExportSheetBodyState extends ConsumerState<_ExportSheetBody> {
           onSelectionChanged: exportState is ExportUiRunning
               ? null
               : (selection) {
-                  setState(() => _resolution = selection.first);
+                  setState(() {
+                    _resolution = selection.first;
+                    _platform = ExportPlatformPreset.custom;
+                  });
+                },
+        ),
+        const SizedBox(height: 12),
+        Text('Frame rate', style: theme.textTheme.titleSmall),
+        const SizedBox(height: 8),
+        SegmentedButton<int>(
+          segments: const [
+            ButtonSegment(value: 30, label: Text('30 fps')),
+            ButtonSegment(value: 60, label: Text('60 fps')),
+          ],
+          selected: {_fps},
+          onSelectionChanged: exportState is ExportUiRunning
+              ? null
+              : (selection) {
+                  setState(() {
+                    _fps = selection.first;
+                    _platform = ExportPlatformPreset.custom;
+                  });
                 },
         ),
         const SizedBox(height: 8),
         Text(
-          'Output: ${outW}x$outH @ 30fps · H.264 MP4',
+          'Output: ${outW}x$outH @ ${_fps}fps · H.264 MP4'
+          '${_platform == ExportPlatformPreset.custom ? '' : ' · ${_platform.label}'}',
           style: theme.textTheme.bodySmall,
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: Text('Also export .srt captions', style: theme.textTheme.bodyMedium),
+          subtitle: Text(
+            'Sidecar subtitle file from Auto Captions',
+            style: theme.textTheme.bodySmall,
+          ),
+          value: _exportSrt,
+          onChanged: exportState is ExportUiRunning
+              ? null
+              : (value) => setState(() => _exportSrt = value),
         ),
         const SizedBox(height: AppConstants.defaultPadding),
         switch (exportState) {

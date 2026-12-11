@@ -10,7 +10,7 @@ import 'dart:ui' as ui;
 import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
 import 'package:path_provider/path_provider.dart';
 
-enum FaceBeautyMode { none, smoothSkin, faceMesh }
+enum FaceBeautyMode { none, smoothSkin, faceMesh, softMakeup }
 
 const int kFaceMeshColor = 0xFF00E5A8;
 
@@ -82,6 +82,9 @@ class FaceBeautyProcessor {
       case FaceBeautyMode.faceMesh:
         canvas.drawImage(sourceImage, ui.Offset.zero, ui.Paint());
         _drawFaceMesh(canvas, faces, width);
+      case FaceBeautyMode.softMakeup:
+        canvas.drawImage(sourceImage, ui.Offset.zero, ui.Paint());
+        _drawSoftMakeup(canvas, faces, intensity, width);
       case FaceBeautyMode.none:
         break;
     }
@@ -156,6 +159,64 @@ class FaceBeautyProcessor {
         ),
     );
     canvas.restore();
+  }
+
+  /// Soft blush + lip tint from ML Kit landmarks (lightweight makeup).
+  static void _drawSoftMakeup(
+    ui.Canvas canvas,
+    List<Face> faces,
+    double intensity,
+    int width,
+  ) {
+    final blushAlpha = (90 * intensity).round().clamp(0, 160);
+    final lipAlpha = (110 * intensity).round().clamp(0, 180);
+    final blushPaint = ui.Paint()
+      ..color = ui.Color.fromARGB(blushAlpha, 255, 120, 140)
+      ..maskFilter = ui.MaskFilter.blur(
+        ui.BlurStyle.normal,
+        width * 0.02,
+      );
+    final lipPaint = ui.Paint()
+      ..color = ui.Color.fromARGB(lipAlpha, 190, 40, 70)
+      ..style = ui.PaintingStyle.fill
+      ..maskFilter = ui.MaskFilter.blur(
+        ui.BlurStyle.normal,
+        width * 0.008,
+      );
+
+    for (final face in faces) {
+      final box = face.boundingBox;
+      final cheekY = box.top + box.height * 0.55;
+      final cheekR = box.width * 0.12;
+      canvas.drawCircle(
+        ui.Offset(box.left + box.width * 0.28, cheekY),
+        cheekR,
+        blushPaint,
+      );
+      canvas.drawCircle(
+        ui.Offset(box.left + box.width * 0.72, cheekY),
+        cheekR,
+        blushPaint,
+      );
+
+      final upper = face.contours[FaceContourType.upperLipTop]?.points;
+      final lower = face.contours[FaceContourType.lowerLipBottom]?.points;
+      if (upper != null &&
+          lower != null &&
+          upper.length >= 3 &&
+          lower.length >= 3) {
+        final path = ui.Path()
+          ..moveTo(upper.first.x.toDouble(), upper.first.y.toDouble());
+        for (final p in upper.skip(1)) {
+          path.lineTo(p.x.toDouble(), p.y.toDouble());
+        }
+        for (final p in lower.reversed) {
+          path.lineTo(p.x.toDouble(), p.y.toDouble());
+        }
+        path.close();
+        canvas.drawPath(path, lipPaint);
+      }
+    }
   }
 
   /// Draws every detected contour as a thin wireframe, InShot/Snapchat

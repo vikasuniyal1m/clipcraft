@@ -76,10 +76,12 @@ class StickerOverlayInput {
   required List<StickerOverlayInput> inputs,
   required int outputWidth,
   required int outputHeight,
+  int fps = 30,
   String baseLabel = '0:v',
 }) {
   if (inputs.isEmpty) return null;
 
+  final safeFps = fps <= 0 ? 30 : fps;
   final filterParts = <String>[];
   var lastLabel = baseLabel;
 
@@ -103,7 +105,7 @@ class StickerOverlayInput {
     final outLabel = i == inputs.length - 1 ? 'vout' : 'vst$i';
 
     final chain = StringBuffer(
-      '[$inputIndex:v]fps=30,scale=$w:$h:force_original_aspect_ratio=decrease,'
+      '[$inputIndex:v]fps=$safeFps,scale=$w:$h:force_original_aspect_ratio=decrease,'
       'format=rgba',
     );
     if (rotDeg != 0) {

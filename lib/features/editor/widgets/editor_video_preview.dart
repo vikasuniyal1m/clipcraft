@@ -1230,7 +1230,14 @@ class _CroppedPlayer extends StatelessWidget {
       );
     }
 
-    return ClipRect(child: framed);
+    final localMs =
+        (controller.value.position.inMilliseconds - clip.trimStartMs)
+            .clamp(0, 1 << 30);
+    final opacity = clip.transformAt(localMs).opacity.clamp(0.0, 1.0);
+    return Opacity(
+      opacity: opacity,
+      child: ClipRect(child: framed),
+    );
   }
 }
 

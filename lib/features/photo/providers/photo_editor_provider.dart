@@ -8,10 +8,12 @@ import '../../projects/models/sticker_layer.dart';
 import '../../projects/models/text_layer.dart';
 import '../data/photo_draft_repository.dart';
 import '../ml/face_beauty_processor.dart';
+import '../ml/magic_erase_processor.dart';
 import '../ml/object_detection_processor.dart';
 import '../ml/pose_detection_processor.dart';
 import '../ml/selfie_cutout_processor.dart';
 import '../models/photo_creative_mode.dart';
+import '../utils/outpaint_baker.dart';
 import '../utils/sky_replacer.dart';
 import '../utils/style_filter_processor.dart';
 import '../models/doodle_stroke.dart';
@@ -55,6 +57,9 @@ final photoPoseErrorProvider = StateProvider<String?>((ref) => null);
 /// True while a Creative bake (sky replacement / style filter) is running.
 final photoCreativeBusyProvider = StateProvider<bool>((ref) => false);
 
+/// True while Magic Erase heal is running.
+final photoMagicEraseBusyProvider = StateProvider<bool>((ref) => false);
+
 /// Id of the draft currently being edited (null for a brand-new photo) —
 /// lets Save-as-Draft overwrite the same entry instead of duplicating it.
 final activePhotoDraftIdProvider = StateProvider<String?>((ref) => null);
@@ -66,11 +71,55 @@ final photoEditorProvider =
     );
 
 class PhotoEditorNotifier extends Notifier<PhotoProject?> {
+  final List<PhotoProject> _undoStack = [];
+  final List<PhotoProject> _redoStack = [];
+  static const int _maxHistory = 40;
+
   @override
   PhotoProject? build() => null;
 
+  /// True when [undo] can restore a prior project snapshot.
+  bool get canUndo => _undoStack.isNotEmpty;
+
+  /// True when [redo] can re-apply an undone snapshot.
+  bool get canRedo => _redoStack.isNotEmpty;
+
+  void _clearHistory() {
+    _undoStack.clear();
+    _redoStack.clear();
+  }
+
+  void _commit(PhotoProject next, {bool record = true}) {
+    final current = state;
+    if (record && current != null) {
+      _undoStack.add(current);
+      if (_undoStack.length > _maxHistory) {
+        _undoStack.removeAt(0);
+      }
+      _redoStack.clear();
+    }
+    state = next;
+  }
+
+  /// Restores the previous project snapshot.
+  void undo() {
+    final current = state;
+    if (current == null || _undoStack.isEmpty) return;
+    _redoStack.add(current);
+    state = _undoStack.removeLast();
+  }
+
+  /// Re-applies the last undone snapshot.
+  void redo() {
+    final current = state;
+    if (_redoStack.isEmpty) return;
+    if (current != null) _undoStack.add(current);
+    state = _redoStack.removeLast();
+  }
+
   /// Starts a fresh session with the picked image.
   void start(String imagePath) {
+    _clearHistory();
     state = PhotoProject(imagePath: imagePath);
   }
 
@@ -84,6 +133,7 @@ class PhotoEditorNotifier extends Notifier<PhotoProject?> {
   /// before the clamp existed) is permanently untouchable until pulled
   /// back in.
   void resume(PhotoProject project) {
+    _clearHistory();
     state = project.copyWith(
       textLayers: [
         for (final layer in project.textLayers)
@@ -104,87 +154,102 @@ class PhotoEditorNotifier extends Notifier<PhotoProject?> {
 
   /// Clears the session (call after export or when leaving the editor).
   void clear() {
+    _clearHistory();
     state = null;
   }
 
   void updateFilter(ClipFilterState filter) {
     final current = state;
     if (current == null) return;
-    state = current.copyWith(filter: filter);
+    _commit(current.copyWith(filter: filter));
   }
 
   void addText(TextLayer layer) {
     final current = state;
     if (current == null) return;
-    state = current.copyWith(textLayers: [...current.textLayers, layer]);
+    _commit(current.copyWith(textLayers: [...current.textLayers, layer]));
   }
 
   void updateText(TextLayer layer) {
     final current = state;
     if (current == null) return;
-    state = current.copyWith(
-      textLayers: [
-        for (final existing in current.textLayers)
-          if (existing.id == layer.id) layer else existing,
-      ],
+    _commit(
+      current.copyWith(
+        textLayers: [
+          for (final existing in current.textLayers)
+            if (existing.id == layer.id) layer else existing,
+        ],
+      ),
     );
   }
 
   void removeText(String id) {
     final current = state;
     if (current == null) return;
-    state = current.copyWith(
-      textLayers: current.textLayers.where((layer) => layer.id != id).toList(),
+    _commit(
+      current.copyWith(
+        textLayers:
+            current.textLayers.where((layer) => layer.id != id).toList(),
+      ),
     );
   }
 
   void addSticker(StickerLayer layer) {
     final current = state;
     if (current == null) return;
-    state = current.copyWith(stickerLayers: [...current.stickerLayers, layer]);
+    _commit(
+      current.copyWith(stickerLayers: [...current.stickerLayers, layer]),
+    );
   }
 
   void updateSticker(StickerLayer layer) {
     final current = state;
     if (current == null) return;
-    state = current.copyWith(
-      stickerLayers: [
-        for (final existing in current.stickerLayers)
-          if (existing.id == layer.id) layer else existing,
-      ],
+    _commit(
+      current.copyWith(
+        stickerLayers: [
+          for (final existing in current.stickerLayers)
+            if (existing.id == layer.id) layer else existing,
+        ],
+      ),
     );
   }
 
   void removeSticker(String id) {
     final current = state;
     if (current == null) return;
-    state = current.copyWith(
-      stickerLayers: current.stickerLayers
-          .where((layer) => layer.id != id)
-          .toList(),
+    _commit(
+      current.copyWith(
+        stickerLayers:
+            current.stickerLayers.where((layer) => layer.id != id).toList(),
+      ),
     );
   }
 
   void rotateClockwise() {
     final current = state;
     if (current == null) return;
-    state = current.copyWith(
-      rotationQuarterTurns: current.rotationQuarterTurns + 1,
+    _commit(
+      current.copyWith(
+        rotationQuarterTurns: current.rotationQuarterTurns + 1,
+      ),
     );
   }
 
   void toggleFlipH() {
     final current = state;
     if (current == null) return;
-    state = current.copyWith(flipH: !current.flipH);
+    _commit(current.copyWith(flipH: !current.flipH));
   }
 
   void setCropRatio(double? ratio) {
     final current = state;
     if (current == null) return;
-    state = ratio == null
-        ? current.copyWith(clearCropRatio: true)
-        : current.copyWith(cropRatio: ratio);
+    _commit(
+      ratio == null
+          ? current.copyWith(clearCropRatio: true)
+          : current.copyWith(cropRatio: ratio),
+    );
   }
 
   /// Undoes every crop adjustment — ratio, drag-box, and pinch pan/zoom —
@@ -192,19 +257,23 @@ class PhotoEditorNotifier extends Notifier<PhotoProject?> {
   void resetCrop() {
     final current = state;
     if (current == null) return;
-    state = current.copyWith(
-      clearCropRatio: true,
-      cropBox: PhotoCropBox.full,
-      cropImageTransform: CollageCellTransform.identity,
+    _commit(
+      current.copyWith(
+        clearCropRatio: true,
+        cropBox: PhotoCropBox.full,
+        cropImageTransform: CollageCellTransform.identity,
+      ),
     );
   }
 
   void setCanvasRatio(double? ratio) {
     final current = state;
     if (current == null) return;
-    state = ratio == null
-        ? current.copyWith(clearCanvasRatio: true)
-        : current.copyWith(canvasRatio: ratio);
+    _commit(
+      ratio == null
+          ? current.copyWith(clearCanvasRatio: true)
+          : current.copyWith(canvasRatio: ratio),
+    );
   }
 
   /// Default inset applied the first time a background is chosen, so the
@@ -215,46 +284,114 @@ class PhotoEditorNotifier extends Notifier<PhotoProject?> {
   void setCanvasBackgroundColor(int argb) {
     final current = state;
     if (current == null) return;
-    state = current.copyWith(
-      canvasBackgroundColor: argb,
-      clearBackgroundFill: true,
-      canvasPadding: current.canvasPadding > 0
-          ? null
-          : _kDefaultBackgroundPadding,
+    _commit(
+      current.copyWith(
+        canvasBackgroundColor: argb,
+        clearBackgroundFill: true,
+        clearBackgroundImage: true,
+        canvasPadding: current.canvasPadding > 0
+            ? null
+            : _kDefaultBackgroundPadding,
+      ),
     );
   }
 
   void setBackgroundFill(String? presetId) {
     final current = state;
     if (current == null) return;
-    state = presetId == null
-        ? current.copyWith(clearBackgroundFill: true)
-        : current.copyWith(
-            backgroundFillId: presetId,
-            canvasPadding: current.canvasPadding > 0
-                ? null
-                : _kDefaultBackgroundPadding,
-          );
+    _commit(
+      presetId == null
+          ? current.copyWith(clearBackgroundFill: true)
+          : current.copyWith(
+              backgroundFillId: presetId,
+              clearBackgroundImage: true,
+              canvasPadding: current.canvasPadding > 0
+                  ? null
+                  : _kDefaultBackgroundPadding,
+            ),
+    );
+  }
+
+  /// Custom gallery image as canvas background (cutout / expand look).
+  void setBackgroundImage(String? path) {
+    final current = state;
+    if (current == null) return;
+    _commit(
+      path == null
+          ? current.copyWith(clearBackgroundImage: true)
+          : current.copyWith(
+              backgroundImagePath: path,
+              clearBackgroundFill: true,
+              canvasRatio: current.canvasRatio ?? 1.0,
+              canvasPadding: current.canvasPadding > 0
+                  ? null
+                  : _kDefaultBackgroundPadding,
+            ),
+    );
+  }
+
+  /// Expand / outpaint — bakes mirrored+blurred margins into a new PNG.
+  ///
+  /// Returns `true` when a real baked PNG was written; `false` when the soft
+  /// padding fallback was used (or nothing changed).
+  Future<bool> expandCanvas({double padding = 0.18}) async {
+    final current = state;
+    if (current == null) return false;
+    try {
+      final baked = await bakeOutpaintExpand(
+        sourcePath: current.renderImagePath,
+        padFraction: padding,
+      );
+      _commit(
+        current.copyWith(
+          imagePath: baked,
+          clearCutout: true,
+          clearFaceBeauty: true,
+          clearObjectMode: true,
+          clearPoseMode: true,
+          clearCreative: true,
+          canvasRatio: current.canvasRatio ?? 1.0,
+          canvasPadding: 0,
+        ),
+      );
+      return true;
+    } catch (_) {
+      // Fallback: soft canvas padding + blur BG if bake fails.
+      _commit(
+        current.copyWith(
+          canvasRatio: current.canvasRatio ?? 1.0,
+          canvasPadding: padding.clamp(0.05, 0.4),
+          backgroundFillId: current.backgroundImagePath == null
+              ? (current.backgroundFillId ?? 'blur_classic')
+              : current.backgroundFillId,
+        ),
+      );
+      return false;
+    }
   }
 
   void setCanvasPadding(double value) {
     final current = state;
     if (current == null) return;
-    state = current.copyWith(canvasPadding: value.clamp(0.0, 0.4));
+    _commit(current.copyWith(canvasPadding: value.clamp(0.0, 0.4)));
   }
 
   void setFrame(int? color, {double? width}) {
     final current = state;
     if (current == null) return;
-    state = color == null
-        ? current.copyWith(clearFrameColor: true, frameWidth: width)
-        : current.copyWith(frameColor: color, frameWidth: width);
+    _commit(
+      color == null
+          ? current.copyWith(clearFrameColor: true, frameWidth: width)
+          : current.copyWith(frameColor: color, frameWidth: width),
+    );
   }
 
   void addDoodleStroke(DoodleStroke stroke) {
     final current = state;
     if (current == null) return;
-    state = current.copyWith(doodleStrokes: [...current.doodleStrokes, stroke]);
+    _commit(
+      current.copyWith(doodleStrokes: [...current.doodleStrokes, stroke]),
+    );
   }
 
   void appendToLastDoodleStroke(DoodlePoint point) {
@@ -262,10 +399,16 @@ class PhotoEditorNotifier extends Notifier<PhotoProject?> {
     if (current == null || current.doodleStrokes.isEmpty) return;
     final strokes = [...current.doodleStrokes];
     strokes[strokes.length - 1] = strokes.last.withPoint(point);
+    // Live stroke points — don't push undo every frame.
     state = current.copyWith(doodleStrokes: strokes);
   }
 
   void undoLastDoodleStroke() {
+    // Prefer full project undo when history exists.
+    if (canUndo) {
+      undo();
+      return;
+    }
     final current = state;
     if (current == null || current.doodleStrokes.isEmpty) return;
     final strokes = [...current.doodleStrokes]..removeLast();
@@ -275,21 +418,23 @@ class PhotoEditorNotifier extends Notifier<PhotoProject?> {
   void clearDoodle() {
     final current = state;
     if (current == null) return;
-    state = current.copyWith(doodleStrokes: const []);
+    _commit(current.copyWith(doodleStrokes: const []));
   }
 
   void setEffect(String? id) {
     final current = state;
     if (current == null) return;
-    state = id == null
-        ? current.copyWith(clearEffect: true)
-        : current.copyWith(effectId: id);
+    _commit(
+      id == null
+          ? current.copyWith(clearEffect: true)
+          : current.copyWith(effectId: id),
+    );
   }
 
   void setEffectIntensity(double value) {
     final current = state;
     if (current == null) return;
-    state = current.copyWith(effectIntensity: value.clamp(0.0, 1.0));
+    _commit(current.copyWith(effectIntensity: value.clamp(0.0, 1.0)));
   }
 
   void setFrameShape(FrameShapeId id) {
@@ -436,10 +581,13 @@ class PhotoEditorNotifier extends Notifier<PhotoProject?> {
   /// re-runs once per gesture.
   Future<void> setFaceBeautyIntensity(double value) async {
     final current = state;
-    if (current == null || current.faceBeautyMode != FaceBeautyMode.smoothSkin) {
+    if (current == null) return;
+    final mode = current.faceBeautyMode;
+    if (mode != FaceBeautyMode.smoothSkin &&
+        mode != FaceBeautyMode.softMakeup) {
       return;
     }
-    await setFaceBeautyMode(FaceBeautyMode.smoothSkin, intensity: value);
+    await setFaceBeautyMode(mode, intensity: value);
   }
 
   /// Runs ML Kit object detection and bakes [mode] (privacy blur over every
@@ -564,6 +712,34 @@ class PhotoEditorNotifier extends Notifier<PhotoProject?> {
       }
     } finally {
       ref.read(photoCreativeBusyProvider.notifier).state = false;
+    }
+  }
+
+  /// Brush-mask Magic Erase — heals [strokes] on the current render image
+  /// and replaces [PhotoProject.imagePath] with the baked PNG (undoable).
+  Future<void> applyMagicErase(List<DoodleStroke> strokes) async {
+    final current = state;
+    if (current == null || strokes.isEmpty) return;
+    if (ref.read(photoMagicEraseBusyProvider)) return;
+    ref.read(photoMagicEraseBusyProvider.notifier).state = true;
+    try {
+      final outPath = await MagicEraseProcessor.process(
+        sourcePath: current.renderImagePath,
+        strokes: strokes,
+      );
+      if (state?.imagePath != current.imagePath) return;
+      _commit(
+        current.copyWith(
+          imagePath: outPath,
+          clearCutout: true,
+          clearFaceBeauty: true,
+          clearObjectMode: true,
+          clearPoseMode: true,
+          clearCreative: true,
+        ),
+      );
+    } finally {
+      ref.read(photoMagicEraseBusyProvider.notifier).state = false;
     }
   }
 

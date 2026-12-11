@@ -7,19 +7,26 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:image/image.dart' as img;
 import 'package:path_provider/path_provider.dart';
 
 import '../../export/utils/text_layer_rasterizer.dart';
 import '../../photo/models/doodle_stroke.dart';
+import '../../photo/models/photo_export_options.dart';
 import '../../projects/models/filter_catalog.dart';
 import '../models/collage_project.dart';
 
 /// Output canvas long edge in pixels; the short edge follows [canvasRatio].
 const _kCollageCanvasLongSide = 1600.0;
 
-/// Renders [project] to a PNG file and returns its path.
-Future<String> exportCollageProject(CollageProject project) async {
-  final ratio = project.canvasRatio <= 0 ? 1.0 : project.canvasRatio;
+/// Renders [project] to PNG/JPG and returns its path.
+Future<String> exportCollageProject(
+  CollageProject project, {
+  PhotoExportOptions options = const PhotoExportOptions(),
+}) async {
+  var ratio = project.canvasRatio <= 0 ? 1.0 : project.canvasRatio;
+  final presetAspect = options.targetAspect;
+  if (presetAspect != null) ratio = presetAspect;
   final width = ratio >= 1
       ? _kCollageCanvasLongSide
       : _kCollageCanvasLongSide * ratio;
@@ -156,7 +163,14 @@ Future<String> exportCollageProject(CollageProject project) async {
       width: dispWidth,
       height: dispHeight,
     );
-    canvas.drawImageRect(image, srcRect, destRect, ui.Paint());
+    final cellLook = project.cellFilterAt(i).toPreviewLook(
+      filterPresetName: FilterCatalog.presetNameForId(
+        project.cellFilterAt(i).filterId,
+      ),
+    );
+    final cellPaint = ui.Paint()
+      ..colorFilter = ui.ColorFilter.matrix(cellLook.colorMatrix());
+    canvas.drawImageRect(image, srcRect, destRect, cellPaint);
     canvas.restore();
     image.dispose();
   }
@@ -222,14 +236,27 @@ Future<String> exportCollageProject(CollageProject project) async {
   picture.dispose();
 
   if (byteData == null) {
-    throw StateError('Failed to encode the collage to PNG.');
+    throw StateError('Failed to encode the collage.');
   }
 
+  final pngBytes = byteData.buffer.asUint8List();
   final dir = await getTemporaryDirectory();
+  final stamp = DateTime.now().millisecondsSinceEpoch;
   final outPath =
-      '${dir.path}/clipkit_collage_${DateTime.now().millisecondsSinceEpoch}.png';
-  final file = File(outPath);
-  await file.writeAsBytes(byteData.buffer.asUint8List());
+      '${dir.path}/clipkit_collage_$stamp.${options.fileExtension}';
+  if (options.format == PhotoExportFormat.png) {
+    await File(outPath).writeAsBytes(pngBytes);
+  } else {
+    final decoded = img.decodePng(pngBytes);
+    if (decoded == null) {
+      throw StateError('Failed to convert collage export.');
+    }
+    final quality = options.jpgQuality.clamp(40, 100);
+    final bytes = options.format == PhotoExportFormat.webp
+        ? img.encodeWebP(decoded, quality: quality)
+        : img.encodeJpg(decoded.convert(numChannels: 3), quality: quality);
+    await File(outPath).writeAsBytes(bytes);
+  }
   return outPath;
 }
 

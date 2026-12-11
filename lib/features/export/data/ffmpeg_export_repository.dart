@@ -316,6 +316,8 @@ class FfmpegExportRepository implements IExportRepository {
       textFilter,
       exportColorMatrixForClipFilter(clip.filter),
     );
+    // .cube LUT (preview cannot ColorFilter a 3D LUT — applied on export).
+    textFilter = appendFfmpegLut3dFilter(textFilter, clip.filter.lutPath);
     // Exact tone curve (preview only approximates this via the matrix above).
     final curveFx = ffmpegCurvesFilter(clip.filter.curvePoints);
     if (curveFx != null) {
@@ -780,6 +782,7 @@ class FfmpegExportRepository implements IExportRepository {
       inputs: resolved,
       outputWidth: outputWidth,
       outputHeight: outputHeight,
+      fps: fps,
     );
     if (graph == null) {
       await File(videoPath).copy(outputPath);

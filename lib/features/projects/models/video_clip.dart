@@ -5,9 +5,14 @@ import 'dart:math';
 
 import 'chroma_key_state.dart';
 import 'clip_filter_state.dart';
+import 'clip_keyframe.dart';
+import 'clip_marker.dart';
 import 'clip_transition.dart';
 
-/// One imported video segment on the primary video track.
+/// One imported video segment on the timeline.
+///
+/// [lane] `0` = main filmstrip (sequential). `1+` = B-roll / overlay track
+/// (free timeline placement, composited like PIP).
 class VideoClip {
   /// Creates a [VideoClip].
   const VideoClip({
@@ -36,6 +41,13 @@ class VideoClip {
     this.transitionDurationMs = 500,
     this.filter = const ClipFilterState(),
     this.chromaKey = const ChromaKeyState(),
+    this.lane = 0,
+    this.opacity = 1.0,
+    this.overlayX = 0.55,
+    this.overlayY = 0.55,
+    this.overlayScale = 1.0,
+    this.keyframes = const [],
+    this.markers = const [],
   });
 
   /// Parses clip JSON from a saved project file.
@@ -78,7 +90,37 @@ class VideoClip {
             ? Map<String, dynamic>.from(json['chromaKey'] as Map)
             : null,
       ),
+      lane: json['lane'] as int? ?? 0,
+      opacity: ((json['opacity'] as num?)?.toDouble() ?? 1.0).clamp(0.0, 1.0),
+      overlayX: (json['overlayX'] as num?)?.toDouble() ?? 0.55,
+      overlayY: (json['overlayY'] as num?)?.toDouble() ?? 0.55,
+      overlayScale:
+          ((json['overlayScale'] as num?)?.toDouble() ?? 1.0).clamp(0.2, 3.0),
+      keyframes: _keyframesFromJson(json['keyframes']),
+      markers: _markersFromJson(json['markers']),
     );
+  }
+
+  static List<ClipTransformKeyframe> _keyframesFromJson(Object? raw) {
+    if (raw is! List) return const [];
+    return [
+      for (final item in raw)
+        if (item is Map<String, dynamic>)
+          ClipTransformKeyframe.fromJson(item)
+        else if (item is Map)
+          ClipTransformKeyframe.fromJson(Map<String, dynamic>.from(item)),
+    ];
+  }
+
+  static List<ClipMarker> _markersFromJson(Object? raw) {
+    if (raw is! List) return const [];
+    return [
+      for (final item in raw)
+        if (item is Map<String, dynamic>)
+          ClipMarker.fromJson(item)
+        else if (item is Map)
+          ClipMarker.fromJson(Map<String, dynamic>.from(item)),
+    ];
   }
 
   /// Stable clip id.
@@ -160,6 +202,45 @@ class VideoClip {
 
   /// Colour-key background removal, applied on export.
   final ChromaKeyState chromaKey;
+
+  /// Timeline lane: `0` main (sequential), `1+` B-roll overlay.
+  final int lane;
+
+  /// Static opacity when [keyframes] is empty (0…1).
+  final double opacity;
+
+  /// B-roll window X (−1…1), used when [lane] >= 1.
+  final double overlayX;
+
+  /// B-roll window Y (−1…1), used when [lane] >= 1.
+  final double overlayY;
+
+  /// B-roll window scale, used when [lane] >= 1.
+  final double overlayScale;
+
+  /// Optional motion / opacity keyframes (relative to visible start).
+  final List<ClipTransformKeyframe> keyframes;
+
+  /// Chapter / cue markers (ms relative to clip timeline start).
+  final List<ClipMarker> markers;
+
+  /// True when this clip lives on an overlay / B-roll lane.
+  bool get isBroll => lane > 0;
+
+  /// Transform at [localMs] within the visible clip span.
+  ClipTransformSample transformAt(int localMs) {
+    return sampleClipTransform(
+      keyframes: keyframes,
+      localMs: localMs,
+      fallback: ClipTransformSample(
+        x: overlayX,
+        y: overlayY,
+        scale: overlayScale,
+        rotationDeg: rotation.toDouble(),
+        opacity: opacity,
+      ),
+    );
+  }
 
   /// Preview / decode path: reversed bake when available, else original.
   String get playbackSourcePath {
@@ -279,6 +360,15 @@ class VideoClip {
       if (chromaKey != ChromaKeyState.off) 'chromaKey': chromaKey.toJson(),
       if (thumbnailPath != null) 'thumbnailPath': thumbnailPath,
       if (originalFileName != null) 'originalFileName': originalFileName,
+      if (lane != 0) 'lane': lane,
+      if (opacity != 1.0) 'opacity': opacity,
+      if (isBroll) 'overlayX': overlayX,
+      if (isBroll) 'overlayY': overlayY,
+      if (isBroll) 'overlayScale': overlayScale,
+      if (keyframes.isNotEmpty)
+        'keyframes': [for (final k in keyframes) k.toJson()],
+      if (markers.isNotEmpty)
+        'markers': [for (final m in markers) m.toJson()],
     };
   }
 
@@ -314,6 +404,13 @@ class VideoClip {
     ClipFilterState? filter,
     ChromaKeyState? chromaKey,
     double? tint,
+    int? lane,
+    double? opacity,
+    double? overlayX,
+    double? overlayY,
+    double? overlayScale,
+    List<ClipTransformKeyframe>? keyframes,
+    List<ClipMarker>? markers,
   }) {
     var nextFilter = filter ?? this.filter;
     if (tint != null) {
@@ -354,6 +451,13 @@ class VideoClip {
           transitionDurationMs ?? this.transitionDurationMs,
       filter: nextFilter,
       chromaKey: chromaKey ?? this.chromaKey,
+      lane: lane ?? this.lane,
+      opacity: opacity ?? this.opacity,
+      overlayX: overlayX ?? this.overlayX,
+      overlayY: overlayY ?? this.overlayY,
+      overlayScale: overlayScale ?? this.overlayScale,
+      keyframes: keyframes ?? this.keyframes,
+      markers: markers ?? this.markers,
     );
   }
 

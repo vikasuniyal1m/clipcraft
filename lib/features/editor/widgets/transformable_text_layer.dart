@@ -12,6 +12,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/theme/editor_home_theme.dart';
 import '../../projects/models/text_layer.dart';
+import '../models/caption_word.dart';
 import '../providers/editor_provider.dart';
 import '../utils/text_fonts.dart';
 
@@ -267,6 +268,10 @@ class _TransformableTextLayerState extends ConsumerState<TransformableTextLayer>
 
   Widget _buildStyledText(TextLayer layer) {
     final fillColor = _parseColor(layer.color);
+    final highlightColor = _parseColor(kKaraokeHighlightHex);
+    final activeWord = layer.hasKaraokeWords
+        ? karaokeActiveWordIndex(layer.words, widget.playbackPositionMs)
+        : null;
     final weight = layer.bold ? FontWeight.w700 : FontWeight.w400;
     final styleFlag = layer.italic ? FontStyle.italic : FontStyle.normal;
     final decoration = layer.underline
@@ -302,20 +307,44 @@ class _TransformableTextLayerState extends ConsumerState<TransformableTextLayer>
       shadows: shadows,
     );
 
-    Widget buildLine(TextStyle style) {
+    InlineSpan buildSpan(TextStyle style, {Color? Function(int index)? colorFor}) {
+      if (!layer.hasKaraokeWords) {
+        return TextSpan(text: layer.text, style: style);
+      }
+      final children = <InlineSpan>[];
+      for (var i = 0; i < layer.words.length; i++) {
+        if (i > 0) children.add(TextSpan(text: ' ', style: style));
+        final wordStyle = colorFor == null
+            ? style
+            : style.copyWith(color: colorFor(i) ?? style.color);
+        children.add(TextSpan(text: layer.words[i].text, style: wordStyle));
+      }
+      return TextSpan(children: children);
+    }
+
+    Widget buildLine(TextStyle style, {Color? Function(int index)? colorFor}) {
       return ConstrainedBox(
         constraints: BoxConstraints(maxWidth: maxW),
-        child: Text(layer.text, style: style, textAlign: align, softWrap: true),
+        child: Text.rich(
+          buildSpan(style, colorFor: colorFor),
+          textAlign: align,
+          softWrap: true,
+        ),
       );
     }
 
+    Color? fillColorFor(int index) {
+      if (activeWord == null) return fillColor;
+      return index == activeWord ? highlightColor : fillColor;
+    }
+
     if (layer.strokeWidth <= 0) {
-      return buildLine(fill);
+      return buildLine(fill, colorFor: fillColorFor);
     }
 
     final strokeColor = _parseColor(layer.strokeColor);
     if (strokeColor.a <= 0) {
-      return buildLine(fill);
+      return buildLine(fill, colorFor: fillColorFor);
     }
 
     final stroke = editorTextFontStyle(
@@ -333,7 +362,10 @@ class _TransformableTextLayerState extends ConsumerState<TransformableTextLayer>
 
     return Stack(
       alignment: boxAlign,
-      children: [buildLine(stroke), buildLine(fill)],
+      children: [
+        buildLine(stroke),
+        buildLine(fill, colorFor: fillColorFor),
+      ],
     );
   }
 

@@ -1,6 +1,9 @@
 // One transcribed caption segment on the project timeline.
 
 import '../../projects/models/text_layer.dart';
+import 'caption_word.dart';
+
+export 'caption_word.dart';
 
 /// Shortest cue we keep on screen so captions stay readable.
 const int kMinCaptionDurationMs = 700;
@@ -14,38 +17,6 @@ const int kCaptionMergeGapMs = 180;
 /// example clip audio and a voiceover talking at once) and is split apart
 /// instead of being concatenated into one unreadable caption.
 const int kCaptionOverlapToleranceMs = 120;
-
-/// A single word with its own timing, when the engine reports word timestamps.
-///
-/// Groq Whisper returns these when `timestamp_granularities[]` includes
-/// `word`. They are kept alongside the cue so karaoke-style highlighting can
-/// be built later without re-transcribing.
-class CaptionWord {
-  /// Creates a [CaptionWord].
-  const CaptionWord({
-    required this.startMs,
-    required this.endMs,
-    required this.text,
-  });
-
-  /// Word start, in the same time base as the parent [CaptionCue].
-  final int startMs;
-
-  /// Word end, in the same time base as the parent [CaptionCue].
-  final int endMs;
-
-  /// The word itself.
-  final String text;
-
-  /// Returns a copy shifted by [deltaMs] and scaled by [scale].
-  CaptionWord shifted({required int deltaMs, double scale = 1.0}) {
-    return CaptionWord(
-      startMs: deltaMs + (startMs * scale).round(),
-      endMs: deltaMs + (endMs * scale).round(),
-      text: text,
-    );
-  }
-}
 
 /// A timed speech segment produced by the transcription engine.
 class CaptionCue {
@@ -165,6 +136,18 @@ enum CaptionStyle {
 
   /// Small, unobtrusive white text with only a soft shadow.
   minimal,
+
+  /// Viral meme look — thick white fill, heavy black stroke.
+  meme,
+
+  /// Neon cyan fill with dark stroke (Reels style).
+  neon,
+
+  /// Soft pink fill for lifestyle / aesthetic packs.
+  soft,
+
+  /// Upper boxed bar, large bold white (news / podcast).
+  boxed,
 }
 
 /// Short label for [style], used by the AI panel chips.
@@ -174,6 +157,10 @@ String captionStyleLabel(CaptionStyle style) {
     CaptionStyle.bold => 'Bold',
     CaptionStyle.highlight => 'Highlight',
     CaptionStyle.minimal => 'Minimal',
+    CaptionStyle.meme => 'Meme',
+    CaptionStyle.neon => 'Neon',
+    CaptionStyle.soft => 'Soft',
+    CaptionStyle.boxed => 'Boxed',
   };
 }
 
@@ -196,6 +183,7 @@ TextLayer captionCueToTextLayer(
     fontFamily: 'Open Sans',
     alignment: 'center',
     isCaption: true,
+    words: cue.words,
     inAnimation: 'fade',
     inAnimationDurationMs: 180,
     outAnimation: 'fade',
@@ -244,6 +232,46 @@ TextLayer captionCueToTextLayer(
         shadowColor: '#A6000000',
         shadowOpacity: 0.65,
         shadowBlur: 5,
+      ),
+    CaptionStyle.meme => base.copyWith(
+        fontSize: 32,
+        bold: true,
+        color: '#FFFFFFFF',
+        backgroundColor: '#00000000',
+        strokeColor: '#FF000000',
+        strokeWidth: 6,
+        shadowEnabled: true,
+        shadowColor: '#CC000000',
+        shadowOpacity: 0.85,
+        shadowBlur: 2,
+      ),
+    CaptionStyle.neon => base.copyWith(
+        fontSize: 28,
+        bold: true,
+        color: '#FF22F2FF',
+        backgroundColor: '#00000000',
+        strokeColor: '#FF0B1026',
+        strokeWidth: 4,
+        shadowEnabled: true,
+        shadowColor: '#FF22F2FF',
+        shadowOpacity: 0.55,
+        shadowBlur: 12,
+      ),
+    CaptionStyle.soft => base.copyWith(
+        fontSize: 24,
+        color: '#FFFFE4F1',
+        backgroundColor: '#66000000',
+        shadowEnabled: true,
+        shadowColor: '#99000000',
+        shadowOpacity: 0.5,
+        shadowBlur: 8,
+      ),
+    CaptionStyle.boxed => base.copyWith(
+        fontSize: 26,
+        bold: true,
+        color: '#FFFFFFFF',
+        backgroundColor: '#E6000000',
+        shadowEnabled: false,
       ),
   };
 }

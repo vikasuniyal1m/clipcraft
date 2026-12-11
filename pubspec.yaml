@@ -77,6 +77,9 @@ dependencies:
   google_mlkit_text_recognition: ^0.17.1
   google_mlkit_image_labeling: ^0.16.1
   google_mlkit_pose_detection: ^0.16.1
+  # Genkit — Gemini via unified Dart SDK (Ask AI / share / story JSON).
+  genkit: ^1.0.3
+  genkit_google_genai: ^1.2.0
 
 dev_dependencies:
   flutter_test:

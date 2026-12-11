@@ -105,6 +105,7 @@ class PhotoProject {
     this.frameShapeScale = 0.85,
     this.frameImageTransform = CollageCellTransform.identity,
     this.backgroundFillId,
+    this.backgroundImagePath,
     this.canvasPadding = 0.0,
     this.cutoutMode = SelfieCutoutMode.none,
     this.cutoutImagePath,
@@ -231,6 +232,9 @@ class PhotoProject {
   /// Texture); null = plain [canvasBackgroundColor] fill.
   final String? backgroundFillId;
 
+  /// Custom photo used as canvas background (beats presets when set).
+  final String? backgroundImagePath;
+
   /// Shrinks the photo within the canvas (0..0.4) so the Background fill
   /// shows as a uniform border — otherwise a canvas ratio matching the
   /// photo's own aspect leaves no margin for the background to appear in.
@@ -300,6 +304,8 @@ class PhotoProject {
     CollageCellTransform? frameImageTransform,
     String? backgroundFillId,
     bool clearBackgroundFill = false,
+    String? backgroundImagePath,
+    bool clearBackgroundImage = false,
     double? canvasPadding,
     SelfieCutoutMode? cutoutMode,
     String? cutoutImagePath,
@@ -353,6 +359,9 @@ class PhotoProject {
       backgroundFillId: clearBackgroundFill
           ? null
           : (backgroundFillId ?? this.backgroundFillId),
+      backgroundImagePath: clearBackgroundImage
+          ? null
+          : (backgroundImagePath ?? this.backgroundImagePath),
       canvasPadding: canvasPadding ?? this.canvasPadding,
       cutoutMode: clearCutout
           ? SelfieCutoutMode.none
@@ -440,6 +449,7 @@ class PhotoProject {
             : null,
       ),
       backgroundFillId: json['backgroundFillId'] as String?,
+      backgroundImagePath: json['backgroundImagePath'] as String?,
       canvasPadding: (json['canvasPadding'] as num?)?.toDouble() ?? 0.0,
       cutoutMode: SelfieCutoutMode.values.firstWhere(
         (v) => v.name == json['cutoutMode'],
@@ -492,6 +502,8 @@ class PhotoProject {
     'frameShapeScale': frameShapeScale,
     'frameImageTransform': frameImageTransform.toJson(),
     if (backgroundFillId != null) 'backgroundFillId': backgroundFillId,
+    if (backgroundImagePath != null)
+      'backgroundImagePath': backgroundImagePath,
     'canvasPadding': canvasPadding,
     'cutoutMode': cutoutMode.name,
     if (cutoutImagePath != null) 'cutoutImagePath': cutoutImagePath,

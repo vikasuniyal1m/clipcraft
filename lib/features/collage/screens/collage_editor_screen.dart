@@ -9,11 +9,13 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gal/gal.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:photo_manager/photo_manager.dart';
 
+import '../../../core/api/api_result.dart';
 import '../../../core/theme/editor_home_theme.dart';
 import '../../../core/widgets/custom_dialog.dart';
 import '../../editor/widgets/editor_emoji_browser.dart';
@@ -26,6 +28,7 @@ import '../../editor/widgets/transformable_text_layer.dart';
 import '../../media_gallery/constants/media_gallery_constants.dart';
 import '../../media_gallery/widgets/album_gallery_panel.dart';
 import '../../photo/models/doodle_stroke.dart';
+import '../../photo/models/photo_export_options.dart';
 import '../../projects/data/emoji_catalog.dart';
 import '../../projects/models/clip_filter_state.dart';
 import '../../projects/models/filter_catalog.dart';
@@ -35,13 +38,16 @@ import '../models/collage_layout.dart';
 import '../models/collage_mode.dart';
 import '../models/blend_modes.dart';
 import '../models/collage_project.dart';
+import '../models/collage_theme_catalog.dart';
 import '../models/freestyle_project.dart';
 import '../models/stitch_project.dart';
 import '../providers/ai_blend_provider.dart';
 import '../providers/collage_provider.dart';
 import '../providers/freestyle_provider.dart';
 import '../providers/stitch_provider.dart';
+import '../utils/alignment_snap.dart';
 import '../utils/collage_exporter.dart';
+import '../utils/collage_reel_exporter.dart';
 import '../utils/freestyle_exporter.dart';
 import '../utils/stitch_exporter.dart';
 
@@ -87,6 +93,7 @@ enum _CollageTool {
   none,
   gallery,
   layout,
+  theme,
   adjust,
   ratio,
   filter,
@@ -108,6 +115,7 @@ enum _FreestyleTool {
   none,
   background,
   ratio,
+  theme,
   border,
   filter,
   sticker,
@@ -133,14 +141,19 @@ class CollageEditorScreen extends ConsumerStatefulWidget {
       _CollageEditorScreenState();
 }
 
-enum _SaveChoice { gallery, draft }
+enum _SaveChoice { gallery, draft, reel }
 
 class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
     with WidgetsBindingObserver {
   bool _exporting = false;
+  PhotoExportFormat _exportFormat = PhotoExportFormat.jpg;
+  PhotoSocialPreset _exportPreset = PhotoSocialPreset.original;
+  int _exportJpgQuality = 92;
   _CollageTool _tool = _CollageTool.none;
   int? _selectedCell;
   int? _swapSourceCell;
+  /// When true, cell toolbar is replaced by a per-cell [EditorFilterPanel].
+  bool _editingCellFilter = false;
 
   /// Which cell a photo is currently being drag-swapped onto (for the
   /// highlight), and the canvas Stack's key so each tile can hit-test its
@@ -154,6 +167,8 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
   double _freestyleEraseWidth = 40.0;
   _FreestyleTool _freestyleTool = _FreestyleTool.none;
   final _freestyleCanvasKey = GlobalKey();
+  bool _snapShowVertical = false;
+  bool _snapShowHorizontal = false;
 
   /// Toggle for whether items can be dragged/pinched partially off the
   /// canvas. On (default) = items are confined — their center is clamped
@@ -365,44 +380,181 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
   Future<void> _showSaveSheet() async {
     final choice = await showModalBottomSheet<_SaveChoice>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: const Color(0xFF1C1C1E),
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.image_outlined, color: Colors.white),
-              title: const Text(
-                'Save to Gallery',
-                style: TextStyle(color: Colors.white),
+      builder: (context) {
+        var format = _exportFormat;
+        var preset = _exportPreset;
+        var quality = _exportJpgQuality;
+        return SafeArea(
+          child: StatefulBuilder(
+            builder: (context, setSheet) => Padding(
+              padding: const EdgeInsets.fromLTRB(8, 8, 8, 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Padding(
+                    padding: EdgeInsets.fromLTRB(12, 8, 12, 4),
+                    child: Text(
+                      'Format',
+                      style: TextStyle(
+                        color: Colors.white70,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  Row(
+                    children: [
+                      for (final f in PhotoExportFormat.values)
+                        Padding(
+                          padding: const EdgeInsets.only(left: 8),
+                          child: ChoiceChip(
+                            label: Text(
+                              switch (f) {
+                                PhotoExportFormat.jpg => 'JPG',
+                                PhotoExportFormat.webp => 'WebP',
+                                PhotoExportFormat.png => 'PNG',
+                              },
+                            ),
+                            selected: format == f,
+                            onSelected: (_) => setSheet(() => format = f),
+                          ),
+                        ),
+                    ],
+                  ),
+                  if (format != PhotoExportFormat.png) ...[
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                      child: Text(
+                        'Quality $quality%',
+                        style: const TextStyle(color: Colors.white54),
+                      ),
+                    ),
+                    Slider(
+                      value: quality.toDouble(),
+                      min: 50,
+                      max: 100,
+                      divisions: 10,
+                      onChanged: (v) => setSheet(() => quality = v.round()),
+                    ),
+                  ],
+                  const Padding(
+                    padding: EdgeInsets.fromLTRB(12, 4, 12, 4),
+                    child: Text(
+                      'Social size',
+                      style: TextStyle(
+                        color: Colors.white70,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      for (final entry in const [
+                        (PhotoSocialPreset.original, 'Original'),
+                        (PhotoSocialPreset.igPost, 'IG 1:1'),
+                        (PhotoSocialPreset.igPortrait, 'IG 4:5'),
+                        (PhotoSocialPreset.igStory, 'Story 9:16'),
+                      ])
+                        ChoiceChip(
+                          label: Text(entry.$2),
+                          selected: preset == entry.$1,
+                          onSelected: (_) =>
+                              setSheet(() => preset = entry.$1),
+                        ),
+                    ],
+                  ),
+                  ListTile(
+                    leading: const Icon(
+                      Icons.image_outlined,
+                      color: Colors.white,
+                    ),
+                    title: const Text(
+                      'Save to Gallery',
+                      style: TextStyle(color: Colors.white),
+                    ),
+                    onTap: () {
+                      _exportFormat = format;
+                      _exportPreset = preset;
+                      _exportJpgQuality = quality;
+                      Navigator.of(context).pop(_SaveChoice.gallery);
+                    },
+                  ),
+                  ListTile(
+                    leading: const Icon(
+                      Icons.movie_creation_outlined,
+                      color: Colors.white,
+                    ),
+                    title: const Text(
+                      'Save as Reel',
+                      style: TextStyle(color: Colors.white),
+                    ),
+                    subtitle: const Text(
+                      '9:16 MP4 with gentle zoom',
+                      style: TextStyle(color: Colors.white54, fontSize: 12),
+                    ),
+                    onTap: () {
+                      _exportFormat = format;
+                      _exportPreset = preset;
+                      _exportJpgQuality = quality;
+                      Navigator.of(context).pop(_SaveChoice.reel);
+                    },
+                  ),
+                  ListTile(
+                    leading: const Icon(
+                      Icons.edit_note_rounded,
+                      color: Colors.white,
+                    ),
+                    title: const Text(
+                      'Save as Draft',
+                      style: TextStyle(color: Colors.white),
+                    ),
+                    onTap: () =>
+                        Navigator.of(context).pop(_SaveChoice.draft),
+                  ),
+                ],
               ),
-              subtitle: const Text(
-                'Flattens everything into a final image',
-                style: TextStyle(color: Colors.white54, fontSize: 12),
-              ),
-              onTap: () => Navigator.of(context).pop(_SaveChoice.gallery),
             ),
-            ListTile(
-              leading: const Icon(Icons.edit_note_rounded, color: Colors.white),
-              title: const Text(
-                'Save as Draft',
-                style: TextStyle(color: Colors.white),
-              ),
-              subtitle: const Text(
-                'Keep editing later — layout, crop, text and stickers stay editable',
-                style: TextStyle(color: Colors.white54, fontSize: 12),
-              ),
-              onTap: () => Navigator.of(context).pop(_SaveChoice.draft),
-            ),
-          ],
-        ),
-      ),
+          ),
+        );
+      },
     );
     if (choice == null || !mounted) return;
     if (choice == _SaveChoice.gallery) {
       await _export();
+    } else if (choice == _SaveChoice.reel) {
+      await _exportReel();
     } else {
       await _saveDraft();
+    }
+  }
+
+  Future<void> _exportReel() async {
+    final project = ref.read(collageProvider);
+    if (project == null || _exporting) return;
+    setState(() => _exporting = true);
+    try {
+      final path = await exportCollageAsReel(project);
+      final hasAccess = await Gal.hasAccess();
+      if (!hasAccess) {
+        final granted = await Gal.requestAccess();
+        if (!granted) throw StateError('Gallery access denied');
+      }
+      await Gal.putVideo(path);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Reel saved to gallery')),
+      );
+    } catch (e, st) {
+      debugPrint('Collage reel export failed: $e\n$st');
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not save Reel: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _exporting = false);
     }
   }
 
@@ -600,7 +752,14 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
     if (project == null || project.isEmpty || _exporting) return;
     setState(() => _exporting = true);
     try {
-      final path = await exportFreestyleProject(project);
+      final path = await exportFreestyleProject(
+        project,
+        options: PhotoExportOptions(
+          format: _exportFormat,
+          jpgQuality: _exportJpgQuality,
+          preset: _exportPreset,
+        ),
+      );
       final hasAccess = await Gal.hasAccess();
       if (!hasAccess) {
         final granted = await Gal.requestAccess();
@@ -675,44 +834,155 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
   Future<void> _showFreestyleSaveSheet() async {
     final choice = await showModalBottomSheet<_SaveChoice>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: const Color(0xFF1C1C1E),
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.image_outlined, color: Colors.white),
-              title: const Text(
-                'Save to Gallery',
-                style: TextStyle(color: Colors.white),
+      builder: (context) {
+        var format = _exportFormat;
+        var preset = _exportPreset;
+        var quality = _exportJpgQuality;
+        return SafeArea(
+          child: StatefulBuilder(
+            builder: (context, setSheet) => Padding(
+              padding: const EdgeInsets.fromLTRB(8, 8, 8, 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      for (final f in PhotoExportFormat.values)
+                        Padding(
+                          padding: const EdgeInsets.only(left: 8),
+                          child: ChoiceChip(
+                            label: Text(switch (f) {
+                              PhotoExportFormat.jpg => 'JPG',
+                              PhotoExportFormat.webp => 'WebP',
+                              PhotoExportFormat.png => 'PNG',
+                            }),
+                            selected: format == f,
+                            onSelected: (_) => setSheet(() => format = f),
+                          ),
+                        ),
+                    ],
+                  ),
+                  if (format != PhotoExportFormat.png) ...[
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                      child: Text(
+                        'Quality $quality%',
+                        style: const TextStyle(color: Colors.white54),
+                      ),
+                    ),
+                    Slider(
+                      value: quality.toDouble(),
+                      min: 50,
+                      max: 100,
+                      divisions: 10,
+                      onChanged: (v) => setSheet(() => quality = v.round()),
+                    ),
+                  ],
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      for (final entry in const [
+                        (PhotoSocialPreset.original, 'Original'),
+                        (PhotoSocialPreset.igPost, 'IG 1:1'),
+                        (PhotoSocialPreset.igPortrait, 'IG 4:5'),
+                        (PhotoSocialPreset.igStory, 'Story 9:16'),
+                      ])
+                        ChoiceChip(
+                          label: Text(entry.$2),
+                          selected: preset == entry.$1,
+                          onSelected: (_) =>
+                              setSheet(() => preset = entry.$1),
+                        ),
+                    ],
+                  ),
+                  ListTile(
+                    leading: const Icon(
+                      Icons.image_outlined,
+                      color: Colors.white,
+                    ),
+                    title: const Text(
+                      'Save to Gallery',
+                      style: TextStyle(color: Colors.white),
+                    ),
+                    onTap: () {
+                      _exportFormat = format;
+                      _exportPreset = preset;
+                      _exportJpgQuality = quality;
+                      Navigator.of(context).pop(_SaveChoice.gallery);
+                    },
+                  ),
+                  ListTile(
+                    leading: const Icon(
+                      Icons.movie_creation_outlined,
+                      color: Colors.white,
+                    ),
+                    title: const Text(
+                      'Save as Reel',
+                      style: TextStyle(color: Colors.white),
+                    ),
+                    onTap: () {
+                      _exportFormat = format;
+                      _exportPreset = preset;
+                      _exportJpgQuality = quality;
+                      Navigator.of(context).pop(_SaveChoice.reel);
+                    },
+                  ),
+                  ListTile(
+                    leading: const Icon(
+                      Icons.edit_note_rounded,
+                      color: Colors.white,
+                    ),
+                    title: const Text(
+                      'Save as Draft',
+                      style: TextStyle(color: Colors.white),
+                    ),
+                    onTap: () =>
+                        Navigator.of(context).pop(_SaveChoice.draft),
+                  ),
+                ],
               ),
-              subtitle: const Text(
-                'Flattens everything into a final image',
-                style: TextStyle(color: Colors.white54, fontSize: 12),
-              ),
-              onTap: () => Navigator.of(context).pop(_SaveChoice.gallery),
             ),
-            ListTile(
-              leading: const Icon(Icons.edit_note_rounded, color: Colors.white),
-              title: const Text(
-                'Save as Draft',
-                style: TextStyle(color: Colors.white),
-              ),
-              subtitle: const Text(
-                'Keep editing later — positions, crop, text and stickers stay editable',
-                style: TextStyle(color: Colors.white54, fontSize: 12),
-              ),
-              onTap: () => Navigator.of(context).pop(_SaveChoice.draft),
-            ),
-          ],
-        ),
-      ),
+          ),
+        );
+      },
     );
     if (choice == null || !mounted) return;
     if (choice == _SaveChoice.gallery) {
       await _exportFreestyle();
+    } else if (choice == _SaveChoice.reel) {
+      await _exportFreestyleReel();
     } else {
       await _saveFreestyleDraft();
+    }
+  }
+
+  Future<void> _exportFreestyleReel() async {
+    final project = ref.read(freestyleProvider);
+    if (project == null || project.isEmpty || _exporting) return;
+    setState(() => _exporting = true);
+    try {
+      final path = await exportFreestyleAsReel(project);
+      final hasAccess = await Gal.hasAccess();
+      if (!hasAccess) {
+        final granted = await Gal.requestAccess();
+        if (!granted) throw StateError('Gallery access denied');
+      }
+      await Gal.putVideo(path);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Reel saved to gallery')),
+      );
+    } catch (e, st) {
+      debugPrint('Freestyle reel export failed: $e\n$st');
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not save Reel: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _exporting = false);
     }
   }
 
@@ -779,6 +1049,58 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
               : count == 1
                   ? 'Added 1 caption.'
                   : 'Added $count captions.',
+        ),
+      ),
+    );
+  }
+
+  Future<void> _addAiStory() async {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Writing story…'),
+        duration: Duration(seconds: 2),
+      ),
+    );
+    final result =
+        await ref.read(collageProvider.notifier).addStoryFromPhotos();
+    if (!mounted) return;
+    switch (result) {
+      case Failure(:final message):
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(message)),
+        );
+        return;
+      case Success(:final data):
+        if (data.isEmpty) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('AI returned an empty story.')),
+          );
+          return;
+        }
+        await Clipboard.setData(ClipboardData(text: data));
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Story on collage + copied')),
+        );
+    }
+  }
+
+  Future<void> _applyFreestyleMlCutout(int id) async {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Removing background…'),
+        duration: Duration(seconds: 2),
+      ),
+    );
+    final ok =
+        await ref.read(freestyleProvider.notifier).applyMlCutout(id);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          ok
+              ? 'Background removed'
+              : 'Could not cut out — try a clear selfie / person shot.',
         ),
       ),
     );
@@ -945,12 +1267,14 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
       setState(() {
         _swapSourceCell = null;
         _selectedCell = index;
+        _editingCellFilter = false;
       });
       return;
     }
     setState(() {
       _swapSourceCell = null;
       _selectedCell = _selectedCell == index ? null : index;
+      _editingCellFilter = false;
     });
   }
 
@@ -959,7 +1283,14 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
     if (project == null || _exporting) return;
     setState(() => _exporting = true);
     try {
-      final path = await exportCollageProject(project);
+      final path = await exportCollageProject(
+        project,
+        options: PhotoExportOptions(
+          format: _exportFormat,
+          jpgQuality: _exportJpgQuality,
+          preset: _exportPreset,
+        ),
+      );
       final hasAccess = await Gal.hasAccess();
       if (!hasAccess) {
         final granted = await Gal.requestAccess();
@@ -1027,6 +1358,16 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
         foregroundColor: Colors.white,
         title: Text(_mode.label),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.undo_rounded),
+            tooltip: 'Undo',
+            onPressed: () => ref.read(collageProvider.notifier).undo(),
+          ),
+          IconButton(
+            icon: const Icon(Icons.redo_rounded),
+            tooltip: 'Redo',
+            onPressed: () => ref.read(collageProvider.notifier).redo(),
+          ),
           if (_selectedOverlayTextId != null)
             IconButton(
               icon: const Icon(Icons.edit_rounded),
@@ -1110,7 +1451,7 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
                 _selectedOverlayTextId != null && !_textComposerOpen;
             final panelHeight = showTextStylePanel
                 ? 180.0
-                : _tool == _CollageTool.layout
+                : _tool == _CollageTool.layout || _tool == _CollageTool.theme
                 ? 116.0
                 : _tool == _CollageTool.gallery
                 ? (constraints.maxHeight * 0.55).clamp(260.0, 520.0)
@@ -1137,7 +1478,21 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
                       cacheWidth: 300,
                     ),
                   ),
-                if (_selectedCell != null)
+                if (_selectedCell != null && _editingCellFilter)
+                  SizedBox(
+                    height: (constraints.maxHeight * 0.32).clamp(220.0, 320.0),
+                    child: EditorFilterPanel(
+                      state: project.cellFilterAt(_selectedCell!),
+                      onChanged: (next) => ref
+                          .read(collageProvider.notifier)
+                          .updateCellFilter(_selectedCell!, next),
+                      onConfirm: () =>
+                          setState(() => _editingCellFilter = false),
+                      onBack: () =>
+                          setState(() => _editingCellFilter = false),
+                    ),
+                  )
+                else if (_selectedCell != null)
                   _buildCellToolbar(project, home)
                 else if (showTextStylePanel)
                   SizedBox(
@@ -1413,42 +1768,42 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
                                 onDragStart: () => ref
                                     .read(freestyleProvider.notifier)
                                     .commitItemTransform(),
-                                onChanged: (cx, cy, size, rotation) => ref
-                                    .read(freestyleProvider.notifier)
-                                    .updateItemTransform(
-                                      item.id,
-                                      // Confine toggle — when on, clamp the
-                                      // center back into 0..1 so the item
-                                      // can be dragged freely WITHIN the
-                                      // canvas but never partially off it;
-                                      // off (default) keeps the original
-                                      // unbounded "no boundation" drag.
-                                      // Free mode still keeps a generous
-                                      // (not 0..1) bound instead of being
-                                      // truly unbounded — the item's own
-                                      // Positioned box lives inside a Stack
-                                      // sized to the canvas, so Flutter
-                                      // only ever hit-tests within that
-                                      // box; a center pushed far enough
-                                      // past the edge put the ENTIRE item
-                                      // outside that hit-testable area,
-                                      // making it permanently untouchable
-                                      // (no tap/drag could ever reach it
-                                      // again — the exact "stuck in the
-                                      // black area" bug). ±0.49 canvas
-                                      // widths/heights past each edge
-                                      // still lets most of an item hang
-                                      // well off-canvas, just never ALL of
-                                      // it.
-                                      cx: _freestyleConfineToCanvas
-                                          ? cx.clamp(0.0, 1.0)
-                                          : cx.clamp(-0.49, 1.49),
-                                      cy: _freestyleConfineToCanvas
-                                          ? cy.clamp(0.0, 1.0)
-                                          : cy.clamp(-0.49, 1.49),
-                                      sizeFraction: size,
-                                      rotation: rotation,
-                                    ),
+                                onGestureEnd: () {
+                                  if (_snapShowVertical ||
+                                      _snapShowHorizontal) {
+                                    setState(() {
+                                      _snapShowVertical = false;
+                                      _snapShowHorizontal = false;
+                                    });
+                                  }
+                                },
+                                onChanged: (cx, cy, size, rotation) {
+                                  final snapped = AlignmentSnap.snap(cx, cy);
+                                  setState(() {
+                                    _snapShowVertical = snapped.showVertical;
+                                    _snapShowHorizontal =
+                                        snapped.showHorizontal;
+                                  });
+                                  // Confine toggle — when on, clamp the
+                                  // center back into 0..1 so the item can
+                                  // be dragged freely WITHIN the canvas
+                                  // but never partially off it; off
+                                  // (default) keeps generous ±0.49 bounds
+                                  // so items stay hit-testable.
+                                  ref
+                                      .read(freestyleProvider.notifier)
+                                      .updateItemTransform(
+                                        item.id,
+                                        cx: _freestyleConfineToCanvas
+                                            ? snapped.cx.clamp(0.0, 1.0)
+                                            : snapped.cx.clamp(-0.49, 1.49),
+                                        cy: _freestyleConfineToCanvas
+                                            ? snapped.cy.clamp(0.0, 1.0)
+                                            : snapped.cy.clamp(-0.49, 1.49),
+                                        sizeFraction: size,
+                                        rotation: rotation,
+                                      );
+                                },
                                 onCropChanged: (zoom, panX, panY) => ref
                                     .read(freestyleProvider.notifier)
                                     .updateItemCrop(
@@ -1467,6 +1822,18 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
                           ],
                         ),
                       ),
+                      if (_snapShowVertical || _snapShowHorizontal)
+                        Positioned.fill(
+                          child: IgnorePointer(
+                            child: CustomPaint(
+                              painter: _AlignmentGuidePainter(
+                                showVertical: _snapShowVertical,
+                                showHorizontal: _snapShowHorizontal,
+                                color: home.actionCollageColor,
+                              ),
+                            ),
+                          ),
+                        ),
                       // Doodle layer — only takes gestures while its tool is
                       // open; passes through to items underneath otherwise.
                       IgnorePointer(
@@ -1732,6 +2099,12 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
                   active: item?.eraseStrokes.isNotEmpty ?? false,
                   accent: home.actionCollageColor,
                   onTap: () => setState(() => _freestyleCutoutModeId = id),
+                ),
+                _CellToolButton(
+                  icon: Icons.person_off_outlined,
+                  label: 'AI Cut',
+                  accent: home.actionCollageColor,
+                  onTap: () => unawaited(_applyFreestyleMlCutout(id)),
                 ),
                 // AI Blend's own tool — not shown in plain Freestyle, which
                 // is what actually distinguishes the two now (both reuse
@@ -2205,6 +2578,7 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
     if (existing == null) return;
     var mode = existing.blendMode;
     var opacity = existing.opacity;
+    var edgeFeather = existing.edgeFeather;
     final home = context.editorHomeTheme;
     await showModalBottomSheet<void>(
       context: context,
@@ -2291,6 +2665,35 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
                             .read(freestyleProvider.notifier)
                             .setItemOpacity(id, v),
                       ),
+                    ),
+                  ],
+                ),
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.blur_on_rounded,
+                      color: Colors.white54,
+                      size: 16,
+                    ),
+                    Expanded(
+                      child: Slider(
+                        value: edgeFeather,
+                        min: 0,
+                        max: 24,
+                        onChanged: (v) {
+                          setSheetState(() => edgeFeather = v);
+                          ref
+                              .read(freestyleProvider.notifier)
+                              .setItemEdgeFeatherLive(id, v);
+                        },
+                        onChangeEnd: (v) => ref
+                            .read(freestyleProvider.notifier)
+                            .setItemEdgeFeather(id, v),
+                      ),
+                    ),
+                    Text(
+                      '${edgeFeather.round()}',
+                      style: const TextStyle(color: Colors.white54, fontSize: 11),
                     ),
                   ],
                 ),
@@ -2388,6 +2791,12 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
                     active: _freestyleTool == _FreestyleTool.background,
                     onTap: () => toggle(_FreestyleTool.background),
                   ),
+                button(
+                  Icons.style_outlined,
+                  'Theme',
+                  active: _freestyleTool == _FreestyleTool.theme,
+                  onTap: () => toggle(_FreestyleTool.theme),
+                ),
                 button(
                   Icons.border_outer_rounded,
                   'Border',
@@ -2492,6 +2901,12 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
                 ),
             ],
           ),
+        );
+      case _FreestyleTool.theme:
+        return _buildThemeChips(
+          home,
+          onPick: (theme) =>
+              ref.read(freestyleProvider.notifier).applyTheme(theme),
         );
       case _FreestyleTool.ratio:
         return Center(
@@ -3277,6 +3692,7 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
                               cornerRadius: project.cornerRadius,
                               imagePath: project.imagePaths[i],
                               transform: project.transforms[i],
+                              cellFilter: project.cellFilterAt(i),
                               accent: home.actionCollageColor,
                               selected: _selectedCell == i,
                               swapPending: _swapSourceCell == i,
@@ -3436,6 +3852,13 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
                   unawaited(ref.read(collageProvider.notifier).autoCenterFace(index)),
             ),
             _CellToolButton(
+              icon: Icons.filter_vintage_outlined,
+              label: 'Filter',
+              active: project.cellFilterAt(index) != ClipFilterState.identity,
+              accent: home.actionCollageColor,
+              onTap: () => setState(() => _editingCellFilter = true),
+            ),
+            _CellToolButton(
               icon: Icons.swap_horiz,
               label: _swapSourceCell == index ? 'Tap target' : 'Swap',
               active: _swapSourceCell == index,
@@ -3467,6 +3890,7 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
               onTap: () => setState(() {
                 _selectedCell = null;
                 _swapSourceCell = null;
+                _editingCellFilter = false;
               }),
             ),
           ],
@@ -3557,6 +3981,27 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
         // No panel of its own — Text opens the composer dialog directly
         // (see the toolbar button) and immediately drops back to `none`.
         return const SizedBox.shrink();
+      case _CollageTool.theme:
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _buildAdjustPanelHeader(
+                'Theme',
+                home.actionCollageColor,
+                () => setState(() => _tool = _CollageTool.none),
+              ),
+              Expanded(
+                child: _buildThemeChips(
+                  home,
+                  onPick: (theme) =>
+                      ref.read(collageProvider.notifier).applyTheme(theme),
+                ),
+              ),
+            ],
+          ),
+        );
       case _CollageTool.layout:
         // Only layouts with the SAME cell count as what's already on the
         // canvas — switching to a different count would mean some photos
@@ -3928,6 +4373,63 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
     );
   }
 
+  Widget _buildThemeChips(
+    EditorHomeTheme home, {
+    required ValueChanged<CollageThemeSpec> onPick,
+  }) {
+    return ListView.separated(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+      itemCount: CollageThemeCatalog.themes.length,
+      separatorBuilder: (_, _) => const SizedBox(width: 10),
+      itemBuilder: (context, index) {
+        final theme = CollageThemeCatalog.themes[index];
+        return GestureDetector(
+          onTap: () => onPick(theme),
+          child: SizedBox(
+            width: 72,
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Container(
+                  width: 48,
+                  height: 48,
+                  decoration: BoxDecoration(
+                    color: Color(theme.backgroundColor),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: home.actionCollageColor),
+                  ),
+                  child: Center(
+                    child: Container(
+                      width: 22,
+                      height: 22,
+                      decoration: BoxDecoration(
+                        color: Colors.black26,
+                        borderRadius:
+                            BorderRadius.circular(theme.cornerRadius / 4),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  theme.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: home.actionCollageColor,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   Widget _buildAdjustPanelHeader(
     String title,
     Color accent,
@@ -4048,6 +4550,12 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
                   onTap: () => toggle(_CollageTool.layout),
                 ),
                 button(
+                  Icons.style_outlined,
+                  'Theme',
+                  active: _tool == _CollageTool.theme,
+                  onTap: () => toggle(_CollageTool.theme),
+                ),
+                button(
                   Icons.auto_awesome_mosaic_outlined,
                   'Smart Order',
                   active: false,
@@ -4064,6 +4572,12 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
                   'Captions',
                   active: false,
                   onTap: () => unawaited(_addSmartCaptions()),
+                ),
+                button(
+                  Icons.auto_stories_outlined,
+                  'AI Story',
+                  active: false,
+                  onTap: () => unawaited(_addAiStory()),
                 ),
                 button(
                   Icons.tune,
@@ -4212,6 +4726,7 @@ class _FreestyleItemTile extends StatefulWidget {
     required this.onChanged,
     required this.onDelete,
     required this.canvasKey,
+    this.onGestureEnd,
     this.cropMode = false,
     this.onCropChanged,
     this.cutoutMode = false,
@@ -4239,6 +4754,9 @@ class _FreestyleItemTile extends StatefulWidget {
   /// first [onChanged] tick — lets the host record a single undo step for
   /// the whole gesture instead of one per frame.
   final VoidCallback onDragStart;
+
+  /// Fired when the move/crop/erase scale gesture ends or is cancelled.
+  final VoidCallback? onGestureEnd;
 
   /// Reports the item's new (cx, cy, sizeFraction, rotation).
   final void Function(
@@ -4353,9 +4871,18 @@ class _FreestyleItemTileState extends State<_FreestyleItemTile> {
     // against whatever's painted beneath (earlier items/canvas), via the
     // same cheap saveLayer-on-paint technique the sticker layer's own
     // blend modes already use — not an export-only effect.
+    final featheredContent = item.edgeFeather > 0
+        ? ImageFiltered(
+            imageFilter: ui.ImageFilter.blur(
+              sigmaX: item.edgeFeather,
+              sigmaY: item.edgeFeather,
+            ),
+            child: imageContent,
+          )
+        : imageContent;
     final opacityContent = item.opacity >= 1.0
-        ? imageContent
-        : Opacity(opacity: item.opacity, child: imageContent);
+        ? featheredContent
+        : Opacity(opacity: item.opacity, child: featheredContent);
     final blendedContent = item.blendMode == BlendMode.srcOver
         ? opacityContent
         : BlendCompositeLayer(blendMode: item.blendMode, child: opacityContent);
@@ -4446,6 +4973,11 @@ class _FreestyleItemTileState extends State<_FreestyleItemTile> {
                       final nextRotation = base.rotation + details.rotation;
                       widget.onChanged(nextCx, nextCy, nextSize, nextRotation);
                     },
+              onScaleEnd: (_) {
+                _moveGestureBase = null;
+                _cropGestureBase = null;
+                widget.onGestureEnd?.call();
+              },
               child: Container(
                 // Explicit box size — a Stack only gives non-positioned
                 // children LOOSE constraints, so without this, Image's own
@@ -5099,6 +5631,7 @@ class _CollageCellTile extends StatefulWidget {
     required this.cornerRadius,
     required this.imagePath,
     required this.transform,
+    required this.cellFilter,
     required this.accent,
     required this.selected,
     required this.swapPending,
@@ -5132,6 +5665,7 @@ class _CollageCellTile extends StatefulWidget {
   final double cornerRadius;
   final String? imagePath;
   final CollageCellTransform transform;
+  final ClipFilterState cellFilter;
   final Color accent;
   final bool selected;
   final bool swapPending;
@@ -5312,10 +5846,20 @@ class _CollageCellTileState extends State<_CollageCellTile> {
                         // photo shows (letterboxed) the moment it's placed;
                         // zooming/panning in to crop is entirely up to the
                         // user via pinch/drag, never forced automatically.
-                        child: Image.file(
-                          File(widget.imagePath!),
-                          fit: BoxFit.contain,
-                          cacheWidth: 1200,
+                        child: _OptionalColorFilter(
+                          matrix: widget.cellFilter
+                              .toPreviewLook(
+                                filterPresetName:
+                                    FilterCatalog.presetNameForId(
+                                  widget.cellFilter.filterId,
+                                ),
+                              )
+                              .colorMatrix(),
+                          child: Image.file(
+                            File(widget.imagePath!),
+                            fit: BoxFit.contain,
+                            cacheWidth: 1200,
+                          ),
                         ),
                       ),
                     ),
@@ -5332,6 +5876,45 @@ class _CollageCellTileState extends State<_CollageCellTile> {
 /// strokes are grouped into one layer so an eraser stroke's
 /// `BlendMode.clear` only punches through earlier INK in this doodle
 /// layer, never the grid photos underneath.
+class _AlignmentGuidePainter extends CustomPainter {
+  _AlignmentGuidePainter({
+    required this.showVertical,
+    required this.showHorizontal,
+    required this.color,
+  });
+
+  final bool showVertical;
+  final bool showHorizontal;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color.withValues(alpha: 0.85)
+      ..strokeWidth = 1.25;
+    if (showVertical) {
+      canvas.drawLine(
+        Offset(size.width / 2, 0),
+        Offset(size.width / 2, size.height),
+        paint,
+      );
+    }
+    if (showHorizontal) {
+      canvas.drawLine(
+        Offset(0, size.height / 2),
+        Offset(size.width, size.height / 2),
+        paint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _AlignmentGuidePainter oldDelegate) =>
+      oldDelegate.showVertical != showVertical ||
+      oldDelegate.showHorizontal != showHorizontal ||
+      oldDelegate.color != color;
+}
+
 class _CollageDoodlePainter extends CustomPainter {
   const _CollageDoodlePainter(this.strokes);
 

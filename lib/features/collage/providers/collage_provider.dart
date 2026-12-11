@@ -5,6 +5,8 @@ import 'dart:ui' as ui;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/ai/llm_repository.dart';
+import '../../../core/api/api_result.dart';
 import '../../photo/models/doodle_stroke.dart';
 import '../../projects/models/clip_filter_state.dart';
 import '../../projects/models/sticker_layer.dart';
@@ -17,6 +19,7 @@ import '../ml/cell_caption_suggester.dart';
 import '../ml/face_center_processor.dart';
 import '../models/collage_layout.dart';
 import '../models/collage_project.dart';
+import '../models/collage_theme_catalog.dart';
 import '../utils/collage_exporter.dart' show computeFaceCenterTransform;
 import '../utils/content_order_suggester.dart';
 import '../utils/layout_suggester.dart';
@@ -55,34 +58,74 @@ final collageDraftRepositoryProvider = Provider<CollageDraftRepository>(
 final activeCollageDraftIdProvider = StateProvider<String?>((ref) => null);
 
 class CollageNotifier extends Notifier<CollageProject?> {
+  final List<CollageProject> _undoStack = [];
+  final List<CollageProject> _redoStack = [];
+  static const int _maxHistory = 40;
+
   @override
   CollageProject? build() => null;
 
+  bool get canUndo => _undoStack.isNotEmpty;
+
+  bool get canRedo => _redoStack.isNotEmpty;
+
+  void _clearHistory() {
+    _undoStack.clear();
+    _redoStack.clear();
+  }
+
+  void _commit(CollageProject next, {bool record = true}) {
+    final current = state;
+    if (record && current != null) {
+      _undoStack.add(current);
+      if (_undoStack.length > _maxHistory) _undoStack.removeAt(0);
+      _redoStack.clear();
+    }
+    state = next;
+  }
+
+  void undo() {
+    final current = state;
+    if (current == null || _undoStack.isEmpty) return;
+    _redoStack.add(current);
+    state = _undoStack.removeLast();
+  }
+
+  void redo() {
+    final current = state;
+    if (_redoStack.isEmpty) return;
+    if (current != null) _undoStack.add(current);
+    state = _redoStack.removeLast();
+  }
+
   void start(CollageLayout layout) {
+    _clearHistory();
     state = CollageProject.empty(layout);
   }
 
   /// Loads a saved draft back into the editor — same spot [start] sets a
   /// fresh empty session, just with the loaded project instead.
   void resume(CollageProject project) {
+    _clearHistory();
     state = project.withClampedPositions();
   }
 
   void clear() {
+    _clearHistory();
     state = null;
   }
 
   void setImageAt(int index, String path) {
     final current = state;
     if (current == null) return;
-    state = current.withImageAt(index, path);
+    _commit(current.withImageAt(index, path));
   }
 
   /// Clears a cell back to empty — the Delete action on a selected cell.
   void removeImageAt(int index) {
     final current = state;
     if (current == null) return;
-    state = current.withImageRemovedAt(index);
+    _commit(current.withImageRemovedAt(index));
   }
 
   /// Adds one more photo from the editor's own Gallery tool — fills the
@@ -274,9 +317,9 @@ class CollageNotifier extends Notifier<CollageProject?> {
   /// tuned to the combined set — the single global filter can't correct
   /// one outlier photo independently of the others, but it does pull the
   /// collage's overall look toward a consistent, well-balanced default
-  /// instead of whatever each photo's own exposure happened to be.
-  /// Returns false if fewer than 2 photos are placed, or the result is a
-  /// no-op.
+  /// Per-cell exposure match — auto-enhances each photo into its own
+  /// [CollageProject.cellFilters] so mixed lighting looks closer together.
+  /// Returns false if fewer than 2 photos are placed, or nothing changed.
   Future<bool> harmonizeColors() async {
     final current = state;
     if (current == null) return false;
@@ -285,42 +328,38 @@ class CollageNotifier extends Notifier<CollageProject?> {
     if (ref.read(collageHarmonizeBusyProvider)) return false;
     ref.read(collageHarmonizeBusyProvider.notifier).state = true;
     try {
-      var sumBrightness = 0.0;
-      var sumContrast = 0.0;
-      var sumSaturation = 0.0;
-      var samples = 0;
-      for (final path in paths) {
+      final nextFilters = List<ClipFilterState>.generate(
+        current.imagePaths.length,
+        (i) => current.cellFilterAt(i),
+      );
+      var changed = false;
+      for (var i = 0; i < current.imagePaths.length; i++) {
+        final path = current.imagePaths[i];
+        if (path == null) continue;
         try {
           final bytes = await File(path).readAsBytes();
           final codec = await ui.instantiateImageCodec(bytes);
           final frame = await codec.getNextFrame();
           final adjustments = await computeAutoEnhance(frame.image);
           frame.image.dispose();
-          sumBrightness += adjustments.brightness;
-          sumContrast += adjustments.contrast;
-          sumSaturation += adjustments.saturation;
-          samples++;
+          if (adjustments.isNoOp) continue;
+          nextFilters[i] = current.cellFilterAt(i).copyWith(
+                brightness: adjustments.brightness,
+                contrast: adjustments.contrast,
+                saturation: adjustments.saturation,
+              );
+          changed = true;
         } catch (_) {
-          // One unreadable photo shouldn't abort the whole suggestion —
-          // it's just excluded from the average.
+          // Skip unreadable cells.
         }
       }
-      if (samples == 0) return false;
+      if (!changed) return false;
       if (state?.layout.id != current.layout.id) return false;
-
-      final adjustments = AutoEnhanceAdjustments(
-        brightness: sumBrightness / samples,
-        contrast: sumContrast / samples,
-        saturation: sumSaturation / samples,
-      );
-      if (adjustments.isNoOp) return false;
-      state = state?.withFilter(
-        current.filter.copyWith(
-          brightness: adjustments.brightness,
-          contrast: adjustments.contrast,
-          saturation: adjustments.saturation,
-        ),
-      );
+      var updated = current;
+      for (var i = 0; i < nextFilters.length; i++) {
+        updated = updated.withCellFilterAt(i, nextFilters[i]);
+      }
+      _commit(updated);
       return true;
     } finally {
       ref.read(collageHarmonizeBusyProvider.notifier).state = false;
@@ -369,6 +408,85 @@ class CollageNotifier extends Notifier<CollageProject?> {
     }
   }
 
+  /// LLM story overlay from photo labels (hook + title + hashtags text).
+  Future<Result<String>> addStoryFromPhotos() async {
+    final current = state;
+    if (current == null) {
+      return const Failure(
+        message: 'Open a collage first.',
+        code: 'COLLAGE_EMPTY',
+      );
+    }
+    if (ref.read(collageCaptionBusyProvider)) {
+      return const Failure(
+        message: 'Story is already generating.',
+        code: 'COLLAGE_BUSY',
+      );
+    }
+    ref.read(collageCaptionBusyProvider.notifier).state = true;
+    try {
+      final hints = <String>[];
+      for (final path in current.imagePaths) {
+        if (path == null) continue;
+        final caption = await suggestCellCaption(path);
+        if (caption != null && caption.isNotEmpty) {
+          hints.add(caption);
+        } else {
+          hints.add('a photo');
+        }
+      }
+      final result =
+          await LlmRepository().generateStoryFromPhotos(photoHints: hints);
+      switch (result) {
+        case Failure(:final message, :final code):
+          return Failure(message: message, code: code);
+        case Success(:final data):
+          final hook = data.hook.isNotEmpty ? data.hook : data.title;
+          final layers = <TextLayer>[
+            if (hook.isNotEmpty)
+              TextLayer(
+                id: TextLayer.newId(),
+                text: hook,
+                timelineStartMs: 0,
+                y: -0.72,
+                fontSize: 28,
+              ),
+            if (data.title.isNotEmpty && data.title != hook)
+              TextLayer(
+                id: TextLayer.newId(),
+                text: data.title,
+                timelineStartMs: 0,
+                y: 0.55,
+                fontSize: 22,
+              ),
+            if (data.hashtags.isNotEmpty)
+              TextLayer(
+                id: TextLayer.newId(),
+                text: data.hashtags.take(5).join(' '),
+                timelineStartMs: 0,
+                y: 0.78,
+                fontSize: 14,
+              ),
+          ];
+          if (layers.isEmpty) return Success(data.clipboardText);
+          if (state?.layout.id != current.layout.id) {
+            return const Failure(
+              message: 'Collage changed while writing story. Try again.',
+              code: 'COLLAGE_STALE',
+            );
+          }
+          var updated = state!;
+          for (final layer in layers) {
+            updated = updated.withAddedText(layer);
+          }
+          _commit(updated);
+          return Success(data.clipboardText);
+      }
+    } finally {
+      ref.read(collageCaptionBusyProvider.notifier).state = false;
+    }
+  }
+
   void setLayout(CollageLayout layout) {
     final current = state;
     if (current == null) return;
@@ -378,6 +496,7 @@ class CollageNotifier extends Notifier<CollageProject?> {
   void setSpacing(double value) {
     final current = state;
     if (current == null) return;
+    // Live slider — no per-tick undo (themes / filters use _commit).
     state = current.withSpacing(value);
   }
 
@@ -390,7 +509,7 @@ class CollageNotifier extends Notifier<CollageProject?> {
   void setBackgroundColor(int argb) {
     final current = state;
     if (current == null) return;
-    state = current.withBackgroundColor(argb);
+    _commit(current.withBackgroundColor(argb));
   }
 
   void setCornerRadius(double value) {
@@ -402,7 +521,22 @@ class CollageNotifier extends Notifier<CollageProject?> {
   void setCanvasRatio(double ratio) {
     final current = state;
     if (current == null) return;
-    state = current.withCanvasRatio(ratio);
+    _commit(current.withCanvasRatio(ratio));
+  }
+
+  /// Applies a curated [CollageThemeSpec] look (spacing / bg / corners / filter).
+  void applyTheme(CollageThemeSpec theme) {
+    final current = state;
+    if (current == null) return;
+    _commit(
+      current
+          .withSpacing(theme.spacing)
+          .withOuterSpacing(theme.outerSpacing)
+          .withBackgroundColor(theme.backgroundColor)
+          .withCornerRadius(theme.cornerRadius)
+          .withCanvasRatio(theme.canvasRatio)
+          .withFilter(theme.filterState),
+    );
   }
 
   // Whole-collage overlay — filter/text/sticker/doodle on top of the grid,
@@ -412,7 +546,14 @@ class CollageNotifier extends Notifier<CollageProject?> {
   void updateFilter(ClipFilterState filter) {
     final current = state;
     if (current == null) return;
-    state = current.withFilter(filter);
+    _commit(current.withFilter(filter));
+  }
+
+  /// Applies a color filter to a single cell (selected cell in the UI).
+  void updateCellFilter(int index, ClipFilterState filter) {
+    final current = state;
+    if (current == null) return;
+    _commit(current.withCellFilterAt(index, filter));
   }
 
   void addText(TextLayer layer) {

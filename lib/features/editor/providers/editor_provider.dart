@@ -4,6 +4,8 @@ import 'dart:ui' show Size;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/ai/llm_repository.dart';
+import '../../../core/ai/tts_repository.dart';
 import '../../../core/api/api_result.dart';
 import '../../projects/models/editor_project.dart';
 import '../../projects/models/audio_track.dart';
@@ -51,6 +53,16 @@ final audioExtractRepositoryProvider = Provider<IAudioExtractRepository>((ref) {
 final speechToTextRepositoryProvider =
     Provider<ISpeechToTextRepository>((ref) {
   return SpeechToTextRepository();
+});
+
+/// Exposes [LlmRepository] (Genkit flows) for share / rewrite / Ask AI / story.
+final llmRepositoryProvider = Provider<LlmRepository>((ref) {
+  return LlmRepository();
+});
+
+/// Exposes [TtsRepository] for AI Voice.
+final ttsRepositoryProvider = Provider<TtsRepository>((ref) {
+  return TtsRepository();
 });
 
 /// Exposes [IStickerImportRepository].

@@ -30,6 +30,9 @@ import '../../collage/models/collage_project.dart' show CollageCellTransform;
 import '../models/background_fill.dart';
 import '../models/doodle_stroke.dart';
 import '../models/effect_catalog.dart';
+import '../../../core/ai/caption_share_pack.dart';
+import '../../../core/ai/llm_repository.dart';
+import '../../../core/api/api_result.dart';
 import '../ml/face_beauty_processor.dart';
 import '../ml/image_labeling_processor.dart';
 import '../ml/object_detection_processor.dart';
@@ -39,12 +42,15 @@ import '../ml/selfie_cutout_processor.dart';
 import '../ml/text_scan_processor.dart';
 import '../utils/auto_enhance.dart';
 import '../utils/background_color_suggester.dart';
+import '../utils/batch_photo_exporter.dart';
 import '../utils/blur_detector.dart';
 import '../models/frame_shape.dart';
+import '../models/photo_export_options.dart';
 import '../models/photo_project.dart';
 import '../providers/photo_editor_provider.dart';
 import '../utils/photo_compositor.dart';
 import '../utils/photo_exporter.dart';
+import '../../projects/models/clip_filter_state.dart';
 
 enum _SaveChoice { gallery, draft }
 
@@ -57,6 +63,7 @@ enum _PhotoTool {
   canvas,
   frame,
   doodle,
+  magicErase,
   pip,
   effect,
   cutout,
@@ -65,6 +72,7 @@ enum _PhotoTool {
   lottie,
   pose,
   creative,
+  aiAssist,
 }
 
 const _kCropRatios = <(String, double?)>[
@@ -147,6 +155,13 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
   bool _exporting = false;
   bool _textComposerOpen = false;
 
+  /// Temporary brush strokes for Magic Erase (not stored on the project).
+  List<DoodleStroke> _eraseStrokes = [];
+  double _eraseBrush = 8;
+  PhotoExportFormat _exportFormat = PhotoExportFormat.jpg;
+  PhotoSocialPreset _exportPreset = PhotoSocialPreset.original;
+  int _exportJpgQuality = 92;
+
   /// Mirrors the composer's text on every keystroke so the canvas shows a
   /// live preview of what's being typed, InShot-style, instead of only
   /// revealing it once the composer is confirmed. For an edit, this carries
@@ -172,6 +187,8 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
 
   ui.Image? _sourceImage;
   String? _sourceImagePath;
+  ui.Image? _customBgImage;
+  String? _customBgPath;
 
   /// Fraction of available body height the tool panel occupies; the drag
   /// handle lets the user pull it up to reveal more sliders/options.
@@ -203,6 +220,8 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
     _autoSaveSub?.close();
     _sourceImage?.dispose();
     _sourceImage = null;
+    _customBgImage?.dispose();
+    _customBgImage = null;
     super.dispose();
   }
 
@@ -280,6 +299,51 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
     }
   }
 
+  Future<void> _ensureCustomBgLoaded(String? path) async {
+    if (path == null) {
+      if (_customBgImage != null) {
+        final previous = _customBgImage;
+        setState(() {
+          _customBgImage = null;
+          _customBgPath = null;
+        });
+        previous?.dispose();
+      }
+      return;
+    }
+    if (_customBgPath == path && _customBgImage != null) return;
+    try {
+      final bytes = await File(path).readAsBytes();
+      final codec = await ui.instantiateImageCodec(bytes);
+      final frame = await codec.getNextFrame();
+      codec.dispose();
+      if (!mounted) {
+        frame.image.dispose();
+        return;
+      }
+      final previous = _customBgImage;
+      setState(() {
+        _customBgImage = frame.image;
+        _customBgPath = path;
+      });
+      if (previous != null) {
+        WidgetsBinding.instance
+            .addPostFrameCallback((_) => previous.dispose());
+      }
+    } catch (_) {
+      // Keep solid canvas color if decode fails.
+    }
+  }
+
+  Future<void> _pickCustomBackground() async {
+    final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
+    if (!mounted || picked == null) return;
+    ref.read(photoEditorProvider.notifier).setBackgroundImage(picked.path);
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Custom background set')),
+    );
+  }
+
   Future<void> _addPipImage() async {
     final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
     if (!mounted || picked == null) return;
@@ -320,12 +384,82 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
         .appendToLastDoodleStroke(DoodlePoint(nx, ny));
   }
 
+  void _startEraseStroke(double nx, double ny) {
+    setState(() {
+      _eraseStrokes = [
+        ..._eraseStrokes,
+        DoodleStroke(
+          points: [DoodlePoint(nx, ny)],
+          colorArgb: 0xAAEF4444,
+          strokeWidth: _eraseBrush,
+        ),
+      ];
+    });
+  }
+
+  void _continueEraseStroke(double nx, double ny) {
+    if (_eraseStrokes.isEmpty) return;
+    setState(() {
+      final strokes = [..._eraseStrokes];
+      strokes[strokes.length - 1] =
+          strokes.last.withPoint(DoodlePoint(nx, ny));
+      _eraseStrokes = strokes;
+    });
+  }
+
+  Future<void> _applyMagicErase() async {
+    if (_eraseStrokes.isEmpty) return;
+    final project = ref.read(photoEditorProvider);
+    final image = _sourceImage;
+    if (project == null || image == null) return;
+    try {
+      // Brush is painted in canvas px; the healer expects diameter as a % of
+      // the image's short side, so convert or it erases ~7x too much.
+      final side = _canvasKey.currentContext?.size?.shortestSide ?? 360.0;
+      final layout = computePhotoLayout(
+        project,
+        image.width.toDouble(),
+        image.height.toDouble(),
+      );
+      final widthScaled = [
+        for (final s in _eraseStrokes)
+          DoodleStroke(
+            points: s.points,
+            colorArgb: s.colorArgb,
+            strokeWidth: s.strokeWidth / (side <= 0 ? 360.0 : side) * 100,
+          ),
+      ];
+      // Canvas UV → source bitmap UV (crop / rotate / flip / letterbox).
+      final strokes = mapCanvasStrokesToSourceImage(
+        strokes: widthScaled,
+        project: project,
+        layout: layout,
+        imageWidth: image.width.toDouble(),
+        imageHeight: image.height.toDouble(),
+      );
+      await ref.read(photoEditorProvider.notifier).applyMagicErase(strokes);
+      if (!mounted) return;
+      setState(() => _eraseStrokes = []);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Erased — undo if needed')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Erase failed: $e')),
+      );
+    }
+  }
+
   void _setTool(_PhotoTool tool) {
     setState(() {
       final opening = _tool != tool;
       _tool = opening ? tool : _PhotoTool.none;
       _selectedTextId = null;
       _selectedStickerId = null;
+      if (!opening || tool != _PhotoTool.magicErase) {
+        _eraseStrokes = [];
+      }
       // Crop's menu is much shorter than Filter/Effect/etc. — default it
       // small so it doesn't eat preview space; still draggable to expand.
       if (opening && tool == _PhotoTool.crop) {
@@ -549,8 +683,16 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
       final tags = await ImageLabelingProcessor.suggestHashtags(
         project.renderImagePath,
       );
+      CaptionSharePack? pack;
+      final llm = LlmRepository();
+      if (llm.isConfigured && tags.isNotEmpty) {
+        final result = await llm.generateStoryFromPhotos(photoHints: tags);
+        if (result case Success(:final data)) {
+          pack = data;
+        }
+      }
       if (!mounted) return;
-      _showHashtagSheet(tags);
+      _showHashtagSheet(tags, pack: pack);
     } on NoLabelsFoundException {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -561,9 +703,16 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
     }
   }
 
-  void _showHashtagSheet(List<String> tags) {
+  void _showHashtagSheet(List<String> tags, {CaptionSharePack? pack}) {
+    final mergedTags = <String>[
+      ...tags,
+      if (pack != null)
+        for (final t in pack.hashtags)
+          if (!tags.contains(t)) t,
+    ];
     showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: const Color(0xFF1C1C1E),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
@@ -575,20 +724,38 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
-                'Suggested hashtags',
-                style: TextStyle(
+              Text(
+                pack == null ? 'Suggested hashtags' : 'Caption + hashtags',
+                style: const TextStyle(
                   color: Colors.white,
                   fontSize: 16,
                   fontWeight: FontWeight.w600,
                 ),
               ),
+              if (pack != null) ...[
+                const SizedBox(height: 10),
+                if (pack.title.isNotEmpty)
+                  Text(
+                    pack.title,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                if (pack.description.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    pack.description,
+                    style: const TextStyle(color: Colors.white70),
+                  ),
+                ],
+              ],
               const SizedBox(height: 12),
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
                 children: [
-                  for (final tag in tags)
+                  for (final tag in mergedTags)
                     Chip(
                       label: Text(tag),
                       backgroundColor: Colors.white12,
@@ -602,12 +769,13 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
                 width: double.infinity,
                 child: ElevatedButton(
                   onPressed: () {
-                    Clipboard.setData(ClipboardData(text: tags.join(' ')));
+                    final text = pack?.clipboardText ?? mergedTags.join(' ');
+                    Clipboard.setData(ClipboardData(text: text));
                     ScaffoldMessenger.of(sheetContext).showSnackBar(
                       const SnackBar(content: Text('Copied to clipboard')),
                     );
                   },
-                  child: const Text('Copy All'),
+                  child: Text(pack == null ? 'Copy All' : 'Copy Caption Pack'),
                 ),
               ),
             ],
@@ -720,41 +888,137 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
     if (_exporting) return;
     final choice = await showModalBottomSheet<_SaveChoice>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: const Color(0xFF1C1C1E),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
       ),
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.image_rounded, color: Colors.white),
-              title: const Text(
-                'Save to Gallery',
-                style: TextStyle(color: Colors.white),
+      builder: (context) {
+        var format = _exportFormat;
+        var preset = _exportPreset;
+        var quality = _exportJpgQuality;
+        return SafeArea(
+          child: StatefulBuilder(
+            builder: (context, setSheet) => Padding(
+              padding: const EdgeInsets.fromLTRB(8, 8, 8, 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Padding(
+                    padding: EdgeInsets.fromLTRB(12, 8, 12, 4),
+                    child: Text(
+                      'Format',
+                      style: TextStyle(
+                        color: Colors.white70,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  Row(
+                    children: [
+                      for (final f in PhotoExportFormat.values)
+                        Padding(
+                          padding: const EdgeInsets.only(left: 8),
+                          child: ChoiceChip(
+                            label: Text(switch (f) {
+                              PhotoExportFormat.jpg => 'JPG',
+                              PhotoExportFormat.webp => 'WebP',
+                              PhotoExportFormat.png => 'PNG',
+                            }),
+                            selected: format == f,
+                            onSelected: (_) => setSheet(() => format = f),
+                          ),
+                        ),
+                    ],
+                  ),
+                  if (format != PhotoExportFormat.png) ...[
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                      child: Text(
+                        'Quality $quality%',
+                        style: const TextStyle(color: Colors.white54),
+                      ),
+                    ),
+                    Slider(
+                      value: quality.toDouble(),
+                      min: 50,
+                      max: 100,
+                      divisions: 10,
+                      onChanged: (v) =>
+                          setSheet(() => quality = v.round()),
+                    ),
+                  ],
+                  const Padding(
+                    padding: EdgeInsets.fromLTRB(12, 4, 12, 4),
+                    child: Text(
+                      'Social size',
+                      style: TextStyle(
+                        color: Colors.white70,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      for (final entry in const [
+                        (PhotoSocialPreset.original, 'Original'),
+                        (PhotoSocialPreset.igPost, 'IG 1:1'),
+                        (PhotoSocialPreset.igPortrait, 'IG 4:5'),
+                        (PhotoSocialPreset.igStory, 'Story 9:16'),
+                      ])
+                        ChoiceChip(
+                          label: Text(entry.$2),
+                          selected: preset == entry.$1,
+                          onSelected: (_) =>
+                              setSheet(() => preset = entry.$1),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  ListTile(
+                    leading:
+                        const Icon(Icons.image_rounded, color: Colors.white),
+                    title: const Text(
+                      'Save to Gallery',
+                      style: TextStyle(color: Colors.white),
+                    ),
+                    subtitle: const Text(
+                      'Flattens with chosen format / size',
+                      style: TextStyle(color: Colors.white54, fontSize: 12),
+                    ),
+                    onTap: () {
+                      _exportFormat = format;
+                      _exportPreset = preset;
+                      _exportJpgQuality = quality;
+                      Navigator.of(context).pop(_SaveChoice.gallery);
+                    },
+                  ),
+                  ListTile(
+                    leading: const Icon(
+                      Icons.edit_note_rounded,
+                      color: Colors.white,
+                    ),
+                    title: const Text(
+                      'Save as Draft',
+                      style: TextStyle(color: Colors.white),
+                    ),
+                    subtitle: const Text(
+                      'Keep editing later — crop, text and stickers stay editable',
+                      style:
+                          TextStyle(color: Colors.white54, fontSize: 12),
+                    ),
+                    onTap: () =>
+                        Navigator.of(context).pop(_SaveChoice.draft),
+                  ),
+                ],
               ),
-              subtitle: const Text(
-                'Flattens everything into a final photo',
-                style: TextStyle(color: Colors.white54, fontSize: 12),
-              ),
-              onTap: () => Navigator.of(context).pop(_SaveChoice.gallery),
             ),
-            ListTile(
-              leading: const Icon(Icons.edit_note_rounded, color: Colors.white),
-              title: const Text(
-                'Save as Draft',
-                style: TextStyle(color: Colors.white),
-              ),
-              subtitle: const Text(
-                'Keep editing later — crop, text and stickers stay editable',
-                style: TextStyle(color: Colors.white54, fontSize: 12),
-              ),
-              onTap: () => Navigator.of(context).pop(_SaveChoice.draft),
-            ),
-          ],
-        ),
-      ),
+          ),
+        );
+      },
     );
     if (choice == null || !mounted) return;
     if (choice == _SaveChoice.gallery) {
@@ -802,7 +1066,14 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
     if (project == null) return;
     setState(() => _exporting = true);
     try {
-      final path = await exportPhotoProject(project);
+      final path = await exportPhotoProject(
+        project,
+        options: PhotoExportOptions(
+          format: _exportFormat,
+          jpgQuality: _exportJpgQuality,
+          preset: _exportPreset,
+        ),
+      );
       final hasAccess = await Gal.hasAccess();
       if (!hasAccess) {
         final granted = await Gal.requestAccess();
@@ -869,6 +1140,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
     }
 
     unawaited(_ensureSourceImageLoaded(project.renderImagePath));
+    unawaited(_ensureCustomBgLoaded(project.backgroundImagePath));
 
     ref.listen<String?>(photoObjectMessageProvider, (previous, next) {
       if (next == null) return;
@@ -950,6 +1222,16 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
           foregroundColor: Colors.white,
           title: const Text('Edit Photo'),
           actions: [
+            IconButton(
+              icon: const Icon(Icons.undo_rounded, color: Colors.white),
+              tooltip: 'Undo',
+              onPressed: () => ref.read(photoEditorProvider.notifier).undo(),
+            ),
+            IconButton(
+              icon: const Icon(Icons.redo_rounded, color: Colors.white),
+              tooltip: 'Redo',
+              onPressed: () => ref.read(photoEditorProvider.notifier).redo(),
+            ),
             // The shared TransformableTextLayer (same widget the video
             // editor uses) has no on-canvas corner "Edit" handle of its
             // own — unlike the old _DraggableOverlay, it only selects/
@@ -1200,6 +1482,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
                 // letting it reach the canvas gesture these tools expect.
                 final blockOverlayTaps =
                     _tool == _PhotoTool.doodle ||
+                    _tool == _PhotoTool.magicErase ||
                     _tool == _PhotoTool.crop ||
                     _tool == _PhotoTool.frame;
                 return Stack(
@@ -1229,7 +1512,14 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
                                   details.localPosition.dy /
                                       constraints.maxHeight,
                                 )
-                              : null,
+                              : _tool == _PhotoTool.magicErase
+                                  ? (details) => _startEraseStroke(
+                                      details.localPosition.dx /
+                                          constraints.maxWidth,
+                                      details.localPosition.dy /
+                                          constraints.maxHeight,
+                                    )
+                                  : null,
                           onPanUpdate: _tool == _PhotoTool.doodle
                               ? (details) => _continueDoodleStroke(
                                   details.localPosition.dx /
@@ -1237,7 +1527,14 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
                                   details.localPosition.dy /
                                       constraints.maxHeight,
                                 )
-                              : null,
+                              : _tool == _PhotoTool.magicErase
+                                  ? (details) => _continueEraseStroke(
+                                      details.localPosition.dx /
+                                          constraints.maxWidth,
+                                      details.localPosition.dy /
+                                          constraints.maxHeight,
+                                    )
+                                  : null,
                           onScaleStart: scaleAdjustActive
                               ? (_) {
                                   // ScaleUpdateDetails.scale is cumulative from
@@ -1365,6 +1662,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
                               project: project,
                               layout: layout,
                               filterPaint: filterPaint,
+                              customBackground: _customBgImage,
                             ),
                           ),
                         );
@@ -1377,6 +1675,15 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
                           onChanged: (box) => ref
                               .read(photoEditorProvider.notifier)
                               .setCropBox(box),
+                        ),
+                      ),
+                    if (_tool == _PhotoTool.magicErase &&
+                        _eraseStrokes.isNotEmpty)
+                      Positioned.fill(
+                        child: IgnorePointer(
+                          child: CustomPaint(
+                            painter: _EraseMaskPainter(strokes: _eraseStrokes),
+                          ),
                         ),
                       ),
                     // Same widget the video editor's canvas uses for its sticker
@@ -1539,6 +1846,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
         onScale: (v) => update(selected.copyWith(scale: v)),
         onRotation: (v) => update(selected.copyWith(rotation: v)),
         onOpacity: (v) => update(selected.copyWith(opacity: v)),
+        onBlendMode: (mode) => update(selected.copyWith(blendMode: mode)),
       ),
     );
   }
@@ -1575,6 +1883,11 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
         return SizedBox(height: panelHeight, child: _buildFramePanel(project));
       case _PhotoTool.doodle:
         return SizedBox(height: panelHeight, child: _buildDoodlePanel(project));
+      case _PhotoTool.magicErase:
+        return SizedBox(
+          height: panelHeight,
+          child: _buildMagicErasePanel(project),
+        );
       case _PhotoTool.effect:
         return SizedBox(height: panelHeight, child: _buildEffectPanel(project));
       case _PhotoTool.cutout:
@@ -1590,6 +1903,11 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
         return SizedBox(height: panelHeight, child: _buildPosePanel(project));
       case _PhotoTool.creative:
         return SizedBox(height: panelHeight, child: _buildCreativePanel(project));
+      case _PhotoTool.aiAssist:
+        return SizedBox(
+          height: panelHeight,
+          child: _buildPhotoAiPanel(project),
+        );
       case _PhotoTool.lottie:
         return SizedBox(height: panelHeight, child: _buildLottiePanel());
       case _PhotoTool.text:
@@ -1597,6 +1915,88 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
       case _PhotoTool.none:
         return const SizedBox.shrink();
     }
+  }
+
+  Widget _buildPhotoAiPanel(PhotoProject project) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _buildPanelHeader('AI Assist'),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              _aiChip('Auto Enhance', Icons.auto_fix_high, _autoEnhance),
+              _aiChip('Remove BG', Icons.layers_clear, () async {
+                await ref
+                    .read(photoEditorProvider.notifier)
+                    .setCutoutMode(SelfieCutoutMode.removeBackground);
+              }),
+              _aiChip('Smart Crop', Icons.crop_free, () async {
+                await ref.read(photoEditorProvider.notifier).smartAutoCrop();
+              }),
+              _aiChip('Expand', Icons.open_in_full, () async {
+                final baked =
+                    await ref.read(photoEditorProvider.notifier).expandCanvas();
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      baked
+                          ? 'Outpaint expand baked'
+                          : 'Expand applied as soft padding (bake failed)',
+                    ),
+                  ),
+                );
+              }),
+              _aiChip('Caption Pack', Icons.sell_outlined, _suggestHashtags),
+              _aiChip('Batch Edit', Icons.collections, _runBatchEdit),
+              _aiChip('Makeup', Icons.brush_outlined, () async {
+                await ref
+                    .read(photoEditorProvider.notifier)
+                    .setFaceBeautyMode(FaceBeautyMode.softMakeup);
+              }),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _runBatchEdit() async {
+    final picked = await ImagePicker().pickMultiImage(limit: 20);
+    if (!mounted || picked.isEmpty) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Batch editing ${picked.length} photos…')),
+    );
+    try {
+      final current = ref.read(photoEditorProvider)?.filter;
+      final n = await batchExportPhotos(
+        paths: [for (final x in picked) x.path],
+        filter: current ?? ClipFilterState.identity,
+        autoEnhance: true,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Saved $n photos to gallery')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Batch failed: $e')),
+      );
+    }
+  }
+
+  Widget _aiChip(String label, IconData icon, Future<void> Function() action) {
+    return ActionChip(
+      avatar: Icon(icon, size: 16, color: Colors.white70),
+      label: Text(label, style: const TextStyle(color: Colors.white)),
+      backgroundColor: Colors.white12,
+      onPressed: () => unawaited(action()),
+    );
   }
 
   static const _kCutoutOptions = <(SelfieCutoutMode, String, IconData)>[
@@ -1694,6 +2094,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
   static const _kFaceBeautyOptions = <(FaceBeautyMode, String, IconData)>[
     (FaceBeautyMode.none, 'Original', Icons.image_outlined),
     (FaceBeautyMode.smoothSkin, 'Smooth Skin', Icons.face_retouching_natural),
+    (FaceBeautyMode.softMakeup, 'Makeup', Icons.brush_outlined),
     (FaceBeautyMode.faceMesh, 'Face Mesh', Icons.grid_4x4),
   ];
 
@@ -1729,7 +2130,8 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
               ],
             ),
           ),
-          if (project.faceBeautyMode == FaceBeautyMode.smoothSkin)
+          if (project.faceBeautyMode == FaceBeautyMode.smoothSkin ||
+              project.faceBeautyMode == FaceBeautyMode.softMakeup)
             Padding(
               padding: const EdgeInsets.only(top: 12),
               child: Row(
@@ -2328,11 +2730,37 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
             child: _backgroundCategoryIndex == 0
                 ? ListView.separated(
                     scrollDirection: Axis.horizontal,
-                    itemCount: kBackgroundColorSwatches.length,
+                    itemCount: kBackgroundColorSwatches.length + 1,
                     separatorBuilder: (_, _) => const SizedBox(width: 8),
                     itemBuilder: (context, index) {
-                      final argb = kBackgroundColorSwatches[index];
+                      if (index == 0) {
+                        final selected =
+                            project.backgroundImagePath != null;
+                        return GestureDetector(
+                          onTap: () => unawaited(_pickCustomBackground()),
+                          child: Container(
+                            width: 28,
+                            height: 28,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: selected
+                                    ? Colors.white
+                                    : Colors.white24,
+                                width: selected ? 2 : 1,
+                              ),
+                            ),
+                            child: const Icon(
+                              Icons.image_outlined,
+                              size: 14,
+                              color: Colors.white70,
+                            ),
+                          ),
+                        );
+                      }
+                      final argb = kBackgroundColorSwatches[index - 1];
                       final selected =
+                          project.backgroundImagePath == null &&
                           project.backgroundFillId == null &&
                           argb == project.canvasBackgroundColor;
                       return GestureDetector(
@@ -2576,6 +3004,62 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
                 ),
               ),
             ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMagicErasePanel(PhotoProject _) {
+    final busy = ref.watch(photoMagicEraseBusyProvider);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _buildPanelHeader('Magic Erase'),
+          Text(
+            'Paint over what to remove, then Apply',
+            style: TextStyle(
+              color: Colors.white.withValues(alpha: 0.55),
+              fontSize: 12,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              const Text('Brush', style: TextStyle(color: Colors.white70)),
+              Expanded(
+                child: Slider(
+                  value: _eraseBrush,
+                  min: 4,
+                  max: 28,
+                  onChanged: busy
+                      ? null
+                      : (v) => setState(() => _eraseBrush = v),
+                ),
+              ),
+              TextButton(
+                onPressed: busy || _eraseStrokes.isEmpty
+                    ? null
+                    : () => setState(() => _eraseStrokes = []),
+                child: const Text('Clear'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          FilledButton.icon(
+            onPressed: busy || _eraseStrokes.isEmpty
+                ? null
+                : () => unawaited(_applyMagicErase()),
+            icon: busy
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.auto_fix_off),
+            label: Text(busy ? 'Healing…' : 'Apply Erase'),
           ),
         ],
       ),
@@ -2858,6 +3342,31 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
               onTap: () => unawaited(_autoEnhance()),
             ),
             _ToolBarButton(
+              icon: Icons.smart_toy_outlined,
+              label: 'AI',
+              active: _tool == _PhotoTool.aiAssist,
+              onTap: () => _setTool(_PhotoTool.aiAssist),
+            ),
+            _ToolBarButton(
+              icon: Icons.open_in_full,
+              label: 'Expand',
+              active: false,
+              onTap: () => unawaited(() async {
+                final baked =
+                    await ref.read(photoEditorProvider.notifier).expandCanvas();
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      baked
+                          ? 'Outpaint expand baked'
+                          : 'Expand applied as soft padding (bake failed)',
+                    ),
+                  ),
+                );
+              }()),
+            ),
+            _ToolBarButton(
               icon: Icons.crop,
               label: 'Crop',
               active: _tool == _PhotoTool.crop,
@@ -2880,6 +3389,12 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
               label: 'Effect',
               active: _tool == _PhotoTool.effect,
               onTap: () => _setTool(_PhotoTool.effect),
+            ),
+            _ToolBarButton(
+              icon: Icons.auto_fix_off,
+              label: 'Erase',
+              active: _tool == _PhotoTool.magicErase,
+              onTap: () => _setTool(_PhotoTool.magicErase),
             ),
             _ToolBarButton(
               icon: Icons.portrait,
@@ -2974,18 +3489,59 @@ Color _parseHexColor(String hex) {
 
 /// Paints the full base photo (crop/rotate/canvas/effect/frame/doodle) using
 /// the exact same routine the exporter uses, so preview matches export.
+class _EraseMaskPainter extends CustomPainter {
+  _EraseMaskPainter({required this.strokes});
+
+  final List<DoodleStroke> strokes;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    for (final stroke in strokes) {
+      if (stroke.points.isEmpty) continue;
+      final paint = Paint()
+        ..color = Color(stroke.colorArgb)
+        ..strokeWidth = stroke.strokeWidth
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round
+        ..style = PaintingStyle.stroke;
+      final path = Path();
+      final first = stroke.points.first;
+      path.moveTo(first.x * size.width, first.y * size.height);
+      for (var i = 1; i < stroke.points.length; i++) {
+        final p = stroke.points[i];
+        path.lineTo(p.x * size.width, p.y * size.height);
+      }
+      if (stroke.points.length == 1) {
+        canvas.drawCircle(
+          Offset(first.x * size.width, first.y * size.height),
+          stroke.strokeWidth / 2,
+          paint..style = PaintingStyle.fill,
+        );
+      } else {
+        canvas.drawPath(path, paint);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _EraseMaskPainter oldDelegate) =>
+      oldDelegate.strokes != strokes;
+}
+
 class _PhotoPreviewPainter extends CustomPainter {
   const _PhotoPreviewPainter({
     required this.image,
     required this.project,
     required this.layout,
     required this.filterPaint,
+    this.customBackground,
   });
 
   final ui.Image image;
   final PhotoProject project;
   final PhotoLayout layout;
   final Paint filterPaint;
+  final ui.Image? customBackground;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -2998,6 +3554,7 @@ class _PhotoPreviewPainter extends CustomPainter {
       project: project,
       layout: layout,
       filterPaint: filterPaint,
+      customBackground: customBackground,
     );
     canvas.restore();
   }
@@ -3005,6 +3562,7 @@ class _PhotoPreviewPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _PhotoPreviewPainter oldDelegate) =>
       oldDelegate.image != image ||
+      oldDelegate.customBackground != customBackground ||
       oldDelegate.project != project ||
       // Paint has no value equality (a new one is built every frame), so
       // compare the ColorFilter inside it, which does.

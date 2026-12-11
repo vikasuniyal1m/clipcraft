@@ -2,6 +2,8 @@
 
 import 'dart:math';
 
+import '../../editor/models/caption_word.dart';
+
 /// A text overlay on the video timeline.
 class TextLayer {
   /// Creates a [TextLayer].
@@ -42,6 +44,7 @@ class TextLayer {
     this.loopAnimation = 'none',
     this.loopAnimationDurationMs = 1000,
     this.isCaption = false,
+    this.words = const [],
   });
 
   /// Parses text layer JSON from a saved project file.
@@ -84,7 +87,19 @@ class TextLayer {
       loopAnimation: json['loopAnimation'] as String? ?? 'none',
       loopAnimationDurationMs: json['loopAnimationDurationMs'] as int? ?? 1000,
       isCaption: json['isCaption'] as bool? ?? false,
+      words: _wordsFromJson(json['words']),
     );
+  }
+
+  static List<CaptionWord> _wordsFromJson(Object? raw) {
+    if (raw is! List) return const [];
+    return [
+      for (final item in raw)
+        if (item is Map<String, dynamic>)
+          CaptionWord.fromJson(item)
+        else if (item is Map)
+          CaptionWord.fromJson(Map<String, dynamic>.from(item)),
+    ];
   }
 
   /// Stable text layer id.
@@ -194,6 +209,14 @@ class TextLayer {
   /// the user typed by hand.
   final bool isCaption;
 
+  /// Per-word timings for karaoke highlight (absolute timeline ms).
+  ///
+  /// Empty for hand-typed text or captions from engines without word marks.
+  final List<CaptionWord> words;
+
+  /// Whether karaoke word highlight can run for this layer.
+  bool get hasKaraokeWords => isCaption && words.isNotEmpty;
+
   /// Effective trim end time (defaults to full duration if not set).
   int get effectiveTrimEndMs => trimEndMs ?? durationMs;
 
@@ -242,6 +265,8 @@ class TextLayer {
       'loopAnimation': loopAnimation,
       'loopAnimationDurationMs': loopAnimationDurationMs,
       if (isCaption) 'isCaption': true,
+      if (words.isNotEmpty)
+        'words': [for (final word in words) word.toJson()],
     };
   }
 
@@ -283,6 +308,7 @@ class TextLayer {
     String? loopAnimation,
     int? loopAnimationDurationMs,
     bool? isCaption,
+    List<CaptionWord>? words,
   }) {
     return TextLayer(
       id: id ?? this.id,
@@ -321,6 +347,7 @@ class TextLayer {
       loopAnimation: loopAnimation ?? this.loopAnimation,
       loopAnimationDurationMs: loopAnimationDurationMs ?? this.loopAnimationDurationMs,
       isCaption: isCaption ?? this.isCaption,
+      words: words ?? this.words,
     );
   }
 

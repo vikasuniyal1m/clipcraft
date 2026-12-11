@@ -5,6 +5,9 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:just_audio/just_audio.dart';
+
+import '../../../core/ai/caption_share_pack.dart';
 import '../../../core/api/api_result.dart';
 import '../../../core/services/permission_service.dart';
 import '../../../core/widgets/custom_dialog.dart';
@@ -18,6 +21,8 @@ import '../../projects/models/preview_look.dart';
 import '../../projects/models/sticker_layer.dart';
 import '../../projects/models/pip_layer.dart';
 import '../../projects/models/text_layer.dart';
+import '../../projects/models/clip_keyframe.dart';
+import '../../projects/models/clip_marker.dart';
 import '../../projects/models/video_clip.dart';
 import '../../projects/providers/projects_provider.dart';
 import '../models/caption_cue.dart';
@@ -1392,6 +1397,170 @@ class EditorActionNotifier extends AsyncNotifier<void> {
         final saveResult = await _persist(projectId, 
               data.copyWith(videoClips: recalculateTimelinePositions(clips)),
             );
+        switch (saveResult) {
+          case Success():
+            ref.invalidate(editorProjectProvider(projectId));
+            return true;
+          case Failure():
+            return false;
+        }
+    }
+  }
+
+  /// Toggles a clip between main lane (`0`) and B-roll overlay (`1`).
+  Future<bool> toggleClipBrollLane({
+    required String projectId,
+    required String clipId,
+  }) async {
+    final projectResult =
+        await ref.read(projectRepositoryProvider).getProject(projectId);
+    switch (projectResult) {
+      case Failure():
+        return false;
+      case Success(:final data):
+        final index = data.videoClips.indexWhere((c) => c.id == clipId);
+        if (index < 0) return false;
+        final current = data.videoClips[index];
+        if (!current.isBroll) {
+          final mainCount =
+              data.videoClips.where((c) => !c.isBroll).length;
+          if (mainCount <= 1) {
+            // Keep at least one main-lane clip for the primary timeline.
+            return false;
+          }
+        }
+        final clips = [...data.videoClips];
+        clips[index] = current.copyWith(
+          lane: current.isBroll ? 0 : 1,
+          // Fresh B-roll starts as a corner PIP-sized overlay.
+          overlayX: current.isBroll ? current.overlayX : 0.55,
+          overlayY: current.isBroll ? current.overlayY : 0.55,
+          overlayScale: current.isBroll ? current.overlayScale : 1.0,
+        );
+        final saveResult = await _persist(
+          projectId,
+          data.copyWith(videoClips: recalculateTimelinePositions(clips)),
+        );
+        switch (saveResult) {
+          case Success():
+            ref.invalidate(editorProjectProvider(projectId));
+            return true;
+          case Failure():
+            return false;
+        }
+    }
+  }
+
+  /// Updates static [VideoClip.opacity] (used when no keyframes / live draft).
+  Future<bool> updateClipOpacity({
+    required String projectId,
+    required String clipId,
+    required double opacity,
+  }) async {
+    final projectResult =
+        await ref.read(projectRepositoryProvider).getProject(projectId);
+    switch (projectResult) {
+      case Failure():
+        return false;
+      case Success(:final data):
+        final index = data.videoClips.indexWhere((c) => c.id == clipId);
+        if (index < 0) return false;
+        final clips = [...data.videoClips];
+        clips[index] = data.videoClips[index].copyWith(
+          opacity: opacity.clamp(0.0, 1.0),
+        );
+        final saveResult = await _persist(
+          projectId,
+          data.copyWith(videoClips: clips),
+        );
+        switch (saveResult) {
+          case Success():
+            ref.invalidate(editorProjectProvider(projectId));
+            return true;
+          case Failure():
+            return false;
+        }
+    }
+  }
+
+  /// Adds / replaces a transform keyframe at [localMs] within the clip.
+  Future<bool> addClipKeyframe({
+    required String projectId,
+    required String clipId,
+    required int localMs,
+    double? opacity,
+  }) async {
+    final projectResult =
+        await ref.read(projectRepositoryProvider).getProject(projectId);
+    switch (projectResult) {
+      case Failure():
+        return false;
+      case Success(:final data):
+        final index = data.videoClips.indexWhere((c) => c.id == clipId);
+        if (index < 0) return false;
+        final current = data.videoClips[index];
+        final t = localMs.clamp(0, current.visibleDurationMs);
+        final sample = current.transformAt(t);
+        final nextKey = ClipTransformKeyframe(
+          timeMs: t,
+          x: sample.x,
+          y: sample.y,
+          scale: sample.scale,
+          rotationDeg: sample.rotationDeg,
+          opacity: (opacity ?? sample.opacity).clamp(0.0, 1.0),
+        );
+        final keys = [
+          for (final k in current.keyframes)
+            if (k.timeMs != t) k,
+          nextKey,
+        ]..sort((a, b) => a.timeMs.compareTo(b.timeMs));
+        final clips = [...data.videoClips];
+        clips[index] = current.copyWith(keyframes: keys);
+        final saveResult = await _persist(
+          projectId,
+          data.copyWith(videoClips: clips),
+        );
+        switch (saveResult) {
+          case Success():
+            ref.invalidate(editorProjectProvider(projectId));
+            return true;
+          case Failure():
+            return false;
+        }
+    }
+  }
+
+  /// Adds a chapter marker on [clipId] at [localMs] (relative to clip start).
+  Future<bool> addClipMarker({
+    required String projectId,
+    required String clipId,
+    required int localMs,
+    String label = 'Mark',
+  }) async {
+    final projectResult =
+        await ref.read(projectRepositoryProvider).getProject(projectId);
+    switch (projectResult) {
+      case Failure():
+        return false;
+      case Success(:final data):
+        final index = data.videoClips.indexWhere((c) => c.id == clipId);
+        if (index < 0) return false;
+        final current = data.videoClips[index];
+        final t = localMs.clamp(0, current.visibleDurationMs);
+        final markers = [
+          ...current.markers.where((m) => m.timeMs != t),
+          ClipMarker(
+            id: 'm_${DateTime.now().microsecondsSinceEpoch}',
+            timeMs: t,
+            label: label,
+          ),
+        ]..sort((a, b) => a.timeMs.compareTo(b.timeMs));
+        final clips = [...data.videoClips];
+        clips[index] = current.copyWith(markers: markers);
+        final saveResult = await _persist(
+          projectId,
+          data.copyWith(videoClips: clips),
+        );
         switch (saveResult) {
           case Success():
             ref.invalidate(editorProjectProvider(projectId));
@@ -3125,9 +3294,10 @@ class EditorActionNotifier extends AsyncNotifier<void> {
                   startMs: layer.timelineStartMs,
                   endMs: layer.timelineStartMs + layer.durationMs,
                   text: layer.text,
+                  words: layer.words,
                 ),
                 style: style,
-              ).copyWith(id: layer.id),
+              ).copyWith(id: layer.id, words: layer.words),
         ];
         final saveResult =
             await _persist(projectId, data.copyWith(textLayers: layers));
@@ -3139,6 +3309,242 @@ class EditorActionNotifier extends AsyncNotifier<void> {
             ref.invalidate(editorProjectProvider(projectId));
             return true;
         }
+    }
+  }
+
+  /// Builds title / hashtags / description from Auto Caption text.
+  Future<({CaptionSharePack? pack, String? errorMessage})> generateSharePack({
+    required String projectId,
+    String? languageCode,
+  }) async {
+    final projectResult =
+        await ref.read(projectRepositoryProvider).getProject(projectId);
+    switch (projectResult) {
+      case Failure(:final message):
+        return (pack: null, errorMessage: message);
+      case Success(:final data):
+        final captions = data.textLayers.where((l) => l.isCaption).toList()
+          ..sort((a, b) => a.timelineStartMs.compareTo(b.timelineStartMs));
+        final transcript = captions.map((l) => l.text.trim()).join(' ').trim();
+        final result = await ref.read(llmRepositoryProvider).generateSharePack(
+              transcript: transcript,
+              languageCode: languageCode,
+            );
+        switch (result) {
+          case Failure(:final message):
+            return (pack: null, errorMessage: message);
+          case Success(:final data):
+            return (pack: data, errorMessage: null);
+        }
+    }
+  }
+
+  /// Rewrites Auto Caption lines into shorter hooks (keeps timing).
+  Future<({int updatedCount, String? errorMessage})> rewriteCaptionHooks({
+    required String projectId,
+  }) async {
+    final projectResult =
+        await ref.read(projectRepositoryProvider).getProject(projectId);
+    switch (projectResult) {
+      case Failure(:final message):
+        return (updatedCount: 0, errorMessage: message);
+      case Success(:final data):
+        final project = data;
+        final captions = [
+          for (final layer in project.textLayers)
+            if (layer.isCaption) layer,
+        ];
+        if (captions.isEmpty) {
+          return (
+            updatedCount: 0,
+            errorMessage: 'Add Auto Captions first.',
+          );
+        }
+        final result = await ref
+            .read(llmRepositoryProvider)
+            .rewriteHooks([for (final c in captions) c.text]);
+        switch (result) {
+          case Failure(:final message):
+            return (updatedCount: 0, errorMessage: message);
+          case Success(:final data):
+            final lines = data;
+            var i = 0;
+            final next = <TextLayer>[];
+            for (final layer in project.textLayers) {
+              if (!layer.isCaption) {
+                next.add(layer);
+                continue;
+              }
+              final text = i < lines.length ? lines[i] : layer.text;
+              i++;
+              next.add(
+                layer.copyWith(
+                  text: text.isEmpty ? layer.text : text,
+                  words: const [],
+                ),
+              );
+            }
+            final saveResult = await _persist(
+              projectId,
+              project.copyWith(textLayers: next),
+            );
+            switch (saveResult) {
+              case Failure(:final message):
+                return (updatedCount: 0, errorMessage: message);
+              case Success():
+                _textLayersMemory[projectId] = next;
+                ref.invalidate(editorProjectProvider(projectId));
+                return (updatedCount: captions.length, errorMessage: null);
+            }
+        }
+    }
+  }
+
+  /// Translates Auto Captions into [languageCode].
+  Future<({int updatedCount, String? errorMessage})> translateCaptions({
+    required String projectId,
+    required String languageCode,
+  }) async {
+    final projectResult =
+        await ref.read(projectRepositoryProvider).getProject(projectId);
+    switch (projectResult) {
+      case Failure(:final message):
+        return (updatedCount: 0, errorMessage: message);
+      case Success(:final data):
+        final project = data;
+        final captions = [
+          for (final layer in project.textLayers)
+            if (layer.isCaption) layer,
+        ];
+        if (captions.isEmpty) {
+          return (
+            updatedCount: 0,
+            errorMessage: 'Add Auto Captions first.',
+          );
+        }
+        final result = await ref.read(llmRepositoryProvider).translateLines(
+              lines: [for (final c in captions) c.text],
+              languageCode: languageCode,
+            );
+        switch (result) {
+          case Failure(:final message):
+            return (updatedCount: 0, errorMessage: message);
+          case Success(:final data):
+            final lines = data;
+            var i = 0;
+            final next = <TextLayer>[];
+            for (final layer in project.textLayers) {
+              if (!layer.isCaption) {
+                next.add(layer);
+                continue;
+              }
+              final text = i < lines.length ? lines[i] : layer.text;
+              i++;
+              next.add(
+                layer.copyWith(
+                  text: text.isEmpty ? layer.text : text,
+                  words: const [],
+                ),
+              );
+            }
+            final saveResult = await _persist(
+              projectId,
+              project.copyWith(textLayers: next),
+            );
+            switch (saveResult) {
+              case Failure(:final message):
+                return (updatedCount: 0, errorMessage: message);
+              case Success():
+                _textLayersMemory[projectId] = next;
+                ref.invalidate(editorProjectProvider(projectId));
+                return (updatedCount: captions.length, errorMessage: null);
+            }
+        }
+    }
+  }
+
+  /// Adds an ElevenLabs voiceover from captions (or [scriptOverride]).
+  Future<({bool ok, String? errorMessage})> addAiVoiceover({
+    required String projectId,
+    int timelineStartMs = 0,
+    String? scriptOverride,
+  }) async {
+    final projectResult =
+        await ref.read(projectRepositoryProvider).getProject(projectId);
+    late final EditorProject project;
+    switch (projectResult) {
+      case Failure(:final message):
+        return (ok: false, errorMessage: message);
+      case Success(:final data):
+        project = data;
+    }
+
+    var script = scriptOverride?.trim() ?? '';
+    if (script.isEmpty) {
+      final captions = project.textLayers.where((l) => l.isCaption).toList()
+        ..sort((a, b) => a.timelineStartMs.compareTo(b.timelineStartMs));
+      script = captions.map((l) => l.text.trim()).join(' ').trim();
+    }
+    if (script.isEmpty) {
+      return (
+        ok: false,
+        errorMessage: 'Add Auto Captions first, or generate Share Copy.',
+      );
+    }
+
+    final tts = await ref.read(ttsRepositoryProvider).synthesizeToFile(
+          projectId: projectId,
+          text: script,
+          fileStem: 'ai_voice',
+        );
+    late final String audioPath;
+    switch (tts) {
+      case Failure(:final message):
+        return (ok: false, errorMessage: message);
+      case Success(:final data):
+        audioPath = data;
+    }
+
+    final durationMs = await _probeAudioDurationMs(audioPath);
+    if (durationMs < 200) {
+      return (ok: false, errorMessage: 'AI Voice audio was too short.');
+    }
+
+    final track = AudioTrack(
+      id: AudioTrack.newId(),
+      sourcePath: audioPath,
+      sourceDurationMs: durationMs,
+      trimEndMs: durationMs,
+      timelineStartMs: clampAudioTimelineStartMs(timelineStartMs),
+      lane: 1,
+      originalFileName: 'AI Voice',
+    );
+    final tracks = [...project.audioTracks, track];
+    final saveResult =
+        await _persist(projectId, project.copyWith(audioTracks: tracks));
+    switch (saveResult) {
+      case Failure(:final message):
+        return (ok: false, errorMessage: message);
+      case Success():
+        ref.invalidate(editorProjectProvider(projectId));
+        ref.read(selectedAudioTrackIdProvider(projectId).notifier).state =
+            track.id;
+        ref.read(audioLanesExpandedProvider.notifier).state = true;
+        return (ok: true, errorMessage: null);
+    }
+  }
+
+  Future<int> _probeAudioDurationMs(String path) async {
+    final player = AudioPlayer();
+    try {
+      final duration = await player
+          .setFilePath(path)
+          .timeout(const Duration(seconds: 8));
+      return duration?.inMilliseconds ?? 0;
+    } catch (_) {
+      return 0;
+    } finally {
+      await player.dispose();
     }
   }
 

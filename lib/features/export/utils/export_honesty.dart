@@ -1,8 +1,22 @@
 // Pre-export checks — surfaces preview-only FX and other WYSIWYG gaps.
 
+import 'dart:io';
+
 import '../../projects/models/editor_project.dart';
 import '../../projects/models/preview_look.dart';
+import 'pve_render_mapper.dart';
 import 'visual_effect_export_mapper.dart';
+
+/// True when any clip has a real on-disk `.cube` LUT attached.
+bool projectHasCubeLut(EditorProject project) {
+  for (final clip in project.videoClips) {
+    final path = clip.filter.lutPath?.trim();
+    if (path != null && path.isNotEmpty && File(path).existsSync()) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /// Severity for export honesty messages.
 enum ExportWarningSeverity {
@@ -58,6 +72,33 @@ List<ExportWarning> analyzeExportHonesty(EditorProject project) {
         severity: ExportWarningSeverity.info,
       ),
     );
+  }
+
+  if (projectHasCubeLut(project) && isPveExportSupported()) {
+    warnings.add(
+      const ExportWarning(
+        message:
+            'A .cube LUT is attached — export will use the FFmpeg engine so '
+            'the LUT is baked into the MP4 (live preview still shows grade only).',
+        severity: ExportWarningSeverity.info,
+      ),
+    );
+  }
+
+  for (final clip in project.videoClips) {
+    final path = clip.filter.lutPath?.trim();
+    if (path == null || path.isEmpty) continue;
+    if (!File(path).existsSync()) {
+      warnings.add(
+        ExportWarning(
+          message:
+              'LUT file missing for a clip ($path). Export will skip that '
+              'grade until you re-import the .cube.',
+          severity: ExportWarningSeverity.warning,
+        ),
+      );
+      break;
+    }
   }
 
   // Lottie overlays are baked into a real animated GIF file right before

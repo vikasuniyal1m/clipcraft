@@ -1,5 +1,7 @@
 // Filter presets, manual color adjustments, and visual effect ids.
 
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import 'filter_catalog.dart';
@@ -166,7 +168,21 @@ class PreviewLook {
     final toneGain = 1.0 + (high * 0.08) - (shadow * 0.06) + (sharp * 0.12);
     final vigDark = -vig * 22.0;
 
-    final manual = <double>[
+    // True hue rotation (±180°) around luminance, not a blue-channel bias.
+    final angle = hslShift * 3.141592653589793;
+    final cosA = math.cos(angle);
+    final sinA = math.sin(angle);
+    final h00 = lumR + cosA * (1 - lumR) + sinA * (-lumR);
+    final h01 = lumG + cosA * (-lumG) + sinA * (-lumG);
+    final h02 = lumB + cosA * (-lumB) + sinA * (1 - lumB);
+    final h10 = lumR + cosA * (-lumR) + sinA * 0.143;
+    final h11 = lumG + cosA * (1 - lumG) + sinA * 0.140;
+    final h12 = lumB + cosA * (-lumB) + sinA * (-0.283);
+    final h20 = lumR + cosA * (-lumR) + sinA * (-(1 - lumR));
+    final h21 = lumG + cosA * (-lumG) + sinA * lumG;
+    final h22 = lumB + cosA * (1 - lumB) + sinA * lumB;
+
+    final satContrast = <double>[
       (sr + s) * c * curveAmt * toneGain + wR,
       sg * c * toneGain,
       sb * c * toneGain + tB,
@@ -177,7 +193,7 @@ class PreviewLook {
       sb * c * toneGain,
       0,
       (b * 40) + fadeLift * 255 + toneLift + vigDark,
-      sr * c * toneGain + hslShift * 8,
+      sr * c * toneGain,
       sg * c * toneGain,
       (sb + s) * c * curveAmt * toneGain + wB,
       0,
@@ -188,6 +204,15 @@ class PreviewLook {
       1,
       0,
     ];
+    final hueMatrix = <double>[
+      h00, h01, h02, 0, 0,
+      h10, h11, h12, 0, 0,
+      h20, h21, h22, 0, 0,
+      0, 0, 0, 1, 0,
+    ];
+    final manual = hslShift.abs() < 0.001
+        ? satContrast
+        : _multiply5(satContrast, hueMatrix);
 
     // Apply adjustments after the intensity-scaled preset.
     return _multiply5(preset, manual);

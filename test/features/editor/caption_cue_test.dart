@@ -99,6 +99,24 @@ void main() {
       expect(layer.text, 'hi there');
     });
 
+    test('copies word timings onto the text layer for karaoke', () {
+      const cue = CaptionCue(
+        startMs: 1000,
+        endMs: 3000,
+        text: 'hello world',
+        words: [
+          CaptionWord(startMs: 1000, endMs: 1600, text: 'hello'),
+          CaptionWord(startMs: 1700, endMs: 2500, text: 'world'),
+        ],
+      );
+      final layer = captionCueToTextLayer(cue);
+
+      expect(layer.hasKaraokeWords, isTrue);
+      expect(layer.words, hasLength(2));
+      expect(layer.words.first.text, 'hello');
+      expect(layer.words.last.endMs, 2500);
+    });
+
     test('every style stays tagged and keeps the cue timing', () {
       const cue = CaptionCue(startMs: 0, endMs: 1000, text: 'x');
       for (final style in CaptionStyle.values) {
@@ -118,13 +136,42 @@ void main() {
     });
 
     test('survives a JSON round trip as a caption', () {
-      const cue = CaptionCue(startMs: 200, endMs: 900, text: 'round trip');
+      const cue = CaptionCue(
+        startMs: 200,
+        endMs: 900,
+        text: 'round trip',
+        words: [
+          CaptionWord(startMs: 200, endMs: 500, text: 'round'),
+          CaptionWord(startMs: 520, endMs: 900, text: 'trip'),
+        ],
+      );
       final layer = captionCueToTextLayer(cue, style: CaptionStyle.bold);
       final restored = TextLayer.fromJson(layer.toJson());
 
       expect(restored.isCaption, isTrue);
       expect(restored.text, 'round trip');
       expect(restored.timelineStartMs, 200);
+      expect(restored.words, hasLength(2));
+      expect(restored.words.first.text, 'round');
+      expect(restored.hasKaraokeWords, isTrue);
+    });
+  });
+
+  group('karaokeActiveWordIndex', () {
+    const words = [
+      CaptionWord(startMs: 0, endMs: 400, text: 'one'),
+      CaptionWord(startMs: 500, endMs: 900, text: 'two'),
+    ];
+
+    test('returns null before the first word', () {
+      expect(karaokeActiveWordIndex(words, -10), isNull);
+    });
+
+    test('highlights the spoken word and holds until the next', () {
+      expect(karaokeActiveWordIndex(words, 100), 0);
+      expect(karaokeActiveWordIndex(words, 450), 0);
+      expect(karaokeActiveWordIndex(words, 500), 1);
+      expect(karaokeActiveWordIndex(words, 1200), 1);
     });
   });
 }
