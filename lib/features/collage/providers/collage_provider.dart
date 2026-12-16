@@ -1,5 +1,6 @@
 // Riverpod state for the single active collage editing session.
 
+import 'dart:async' show unawaited;
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -20,7 +21,8 @@ import '../ml/face_center_processor.dart';
 import '../models/collage_layout.dart';
 import '../models/collage_project.dart';
 import '../models/collage_theme_catalog.dart';
-import '../utils/collage_exporter.dart' show computeFaceCenterTransform;
+import '../utils/collage_exporter.dart'
+    show computeCollageCellAspect, computeSmartCellTransform;
 import '../utils/content_order_suggester.dart';
 import '../utils/layout_suggester.dart';
 
@@ -119,37 +121,40 @@ class CollageNotifier extends Notifier<CollageProject?> {
     final current = state;
     if (current == null) return;
     _commit(current.withImageAt(index, path));
+    unawaited(autoFrameCell(index));
   }
 
-  /// Clears a cell back to empty — the Delete action on a selected cell.
+  /// Removes the photo at [index], automatically switches to a matching layout
+  /// for the remaining photo count (recorded as a single undoable step), and
+  /// re-runs smart face-priority framing on unadjusted remaining cells.
   void removeImageAt(int index) {
     final current = state;
     if (current == null) return;
     _commit(current.withImageRemovedAt(index));
+    unawaited(autoFrameAllCells());
   }
 
   /// Adds one more photo from the editor's own Gallery tool — fills the
   /// first empty cell if there is one, otherwise grows the layout by one
-  /// cell (same cell count the entry picker caps at: up to 20) and places
-  /// it there. Returns false (and changes nothing) once already full at 20
-  /// cells with every cell occupied, so the caller can tell the user why.
+  /// cell (up to 20) and places it there, recorded as a single undoable step.
+  /// Returns false (and changes nothing) once already full at 20 cells.
   bool addImage(String path) {
     final current = state;
     if (current == null) return false;
 
     final emptyIndex = current.imagePaths.indexOf(null);
     if (emptyIndex != -1) {
-      state = current.withImageAt(emptyIndex, path);
+      _commit(current.withImageAt(emptyIndex, path));
+      unawaited(autoFrameCell(emptyIndex));
       return true;
     }
 
     final nextCount = current.layout.cellCount + 1;
     if (nextCount > 20) return false;
-    final nextLayout = kCollageLayouts.firstWhere(
-      (l) => l.cellCount == nextCount,
-    );
+    final nextLayout = defaultCollageLayoutForCount(nextCount);
     final grown = current.withLayout(nextLayout);
-    state = grown.withImageAt(current.layout.cellCount, path);
+    _commit(grown.withImageAt(current.layout.cellCount, path));
+    unawaited(autoFrameAllCells());
     return true;
   }
 
@@ -162,7 +167,9 @@ class CollageNotifier extends Notifier<CollageProject?> {
   void rotateCell(int index) {
     final current = state;
     if (current == null) return;
-    final rotated = current.transforms[index].rotatedClockwise();
+    final rotated = current.transforms[index]
+        .rotatedClockwise()
+        .copyWith(userAdjusted: true);
     state = current.withTransformAt(index, rotated);
   }
 
@@ -170,43 +177,116 @@ class CollageNotifier extends Notifier<CollageProject?> {
     final current = state;
     if (current == null) return;
     final t = current.transforms[index];
-    state = current.withTransformAt(index, t.copyWith(flipH: !t.flipH));
+    state = current.withTransformAt(
+      index,
+      t.copyWith(flipH: !t.flipH, userAdjusted: true),
+    );
   }
 
   void flipCellV(int index) {
     final current = state;
     if (current == null) return;
     final t = current.transforms[index];
-    state = current.withTransformAt(index, t.copyWith(flipV: !t.flipV));
+    state = current.withTransformAt(
+      index,
+      t.copyWith(flipV: !t.flipV, userAdjusted: true),
+    );
   }
 
-  /// Detects the largest face in cell [index]'s photo and sets that cell's
-  /// pan/zoom so the face sits centered, instead of leaving it to whatever
-  /// the default cover-fit crop happened to keep. Resets rotation to 0
-  /// first — the centering math only accounts for an unrotated cell.
-  Future<void> autoCenterFace(int index) async {
+  /// Computes smart face/subject-priority framing for cell [index].
+  ///
+  /// Skips the cell when `transform.userAdjusted` is true unless [force] is
+  /// set (e.g. explicit Auto-Fit / Reset tap). Guards against stale async
+  /// completions if the user starts manually gesturing or replaces the photo
+  /// while detection is in flight.
+  Future<void> autoFrameCell(int index, {bool force = false}) async {
+    final initial = state;
+    if (initial == null || index < 0 || index >= initial.imagePaths.length) {
+      return;
+    }
+    final path = initial.imagePaths[index];
+    if (path == null) return;
+    if (!force && initial.transforms[index].userAdjusted) return;
+
+    final subject = await FaceCenterProcessor.detectBestSubject(path);
+    if (subject == null) return;
+
+    final latest = state;
+    if (latest == null ||
+        index < 0 ||
+        index >= latest.imagePaths.length ||
+        latest.imagePaths[index] != path) {
+      return;
+    }
+    if (!force && latest.transforms[index].userAdjusted) return;
+
+    final cellAspect = computeCollageCellAspect(latest, index);
+    final transform = computeSmartCellTransform(
+      imageWidth: subject.imageWidth.toDouble(),
+      imageHeight: subject.imageHeight.toDouble(),
+      cellAspect: cellAspect,
+      faceCenterX: subject.centerX,
+      faceCenterY: subject.centerY,
+      faceWidth: subject.faceWidth,
+      faceHeight: subject.faceHeight,
+      hasFace: subject.hasFace,
+    );
+    state = latest.withTransformAt(index, transform);
+  }
+
+  /// Recomputes smart face-priority framing across all placed cells whose
+  /// framing has not been manually overridden by the user (or all cells when
+  /// [force] is true).
+  Future<void> autoFrameAllCells({bool force = false}) async {
     final current = state;
     if (current == null) return;
+    final futures = <Future<void>>[];
+    for (var i = 0; i < current.imagePaths.length; i++) {
+      if (current.imagePaths[i] == null) continue;
+      if (!force && current.transforms[i].userAdjusted) continue;
+      futures.add(autoFrameCell(i, force: force));
+    }
+    if (futures.isNotEmpty) {
+      await Future.wait(futures);
+    }
+  }
+
+  /// Resets cell [index] back to automatic face/subject-priority framing,
+  /// clearing any manual override and rotation/flip.
+  Future<void> autoCenterFace(int index) async {
+    final current = state;
+    if (current == null || index < 0 || index >= current.imagePaths.length) {
+      return;
+    }
     final path = current.imagePaths[index];
     if (path == null) return;
     if (ref.read(collageFaceCenterBusyProvider)) return;
     ref.read(collageFaceCenterBusyProvider.notifier).state = true;
     try {
-      final face = await FaceCenterProcessor.detectLargestFace(path);
-      if (state?.imagePaths[index] != path) return;
-      final cell = current.layout.cells[index];
-      final cellAspect = (cell.width / cell.height) * current.canvasRatio;
-      final transform = computeFaceCenterTransform(
-        imageWidth: face.imageWidth.toDouble(),
-        imageHeight: face.imageHeight.toDouble(),
-        faceCenterX: face.centerX,
-        faceCenterY: face.centerY,
-        cellAspect: cellAspect <= 0 ? 1.0 : cellAspect,
+      final subject = await FaceCenterProcessor.detectBestSubject(path);
+      final latest = state;
+      if (subject == null ||
+          latest == null ||
+          index >= latest.imagePaths.length ||
+          latest.imagePaths[index] != path) {
+        return;
+      }
+      final cellAspect = computeCollageCellAspect(latest, index);
+      final transform = computeSmartCellTransform(
+        imageWidth: subject.imageWidth.toDouble(),
+        imageHeight: subject.imageHeight.toDouble(),
+        cellAspect: cellAspect,
+        faceCenterX: subject.centerX,
+        faceCenterY: subject.centerY,
+        faceWidth: subject.faceWidth,
+        faceHeight: subject.faceHeight,
+        hasFace: subject.hasFace,
       );
-      state = state?.withTransformAt(index, transform);
-    } on NoFaceDetectedException {
+      state = latest.withTransformAt(index, transform);
       ref.read(collageFaceCenterMessageProvider.notifier).state =
-          'No face detected in this photo.';
+          subject.hasFace
+              ? 'Face auto-framed.'
+              : 'Auto-framed to subject (no face detected).';
     } finally {
       ref.read(collageFaceCenterBusyProvider.notifier).state = false;
     }
@@ -216,6 +296,8 @@ class CollageNotifier extends Notifier<CollageProject?> {
     final current = state;
     if (current == null) return;
     state = current.swapCells(a, b);
+    unawaited(autoFrameCell(a));
+    unawaited(autoFrameCell(b));
   }
 
   /// Scores every same-cell-count layout against the aspect ratios of the
@@ -259,9 +341,7 @@ class CollageNotifier extends Notifier<CollageProject?> {
       }
       if (state?.layout.id != current.layout.id) return false;
 
-      final candidates = kCollageLayouts
-          .where((l) => l.cellCount == current.layout.cellCount)
-          .toList(growable: false);
+      final candidates = collageLayoutsForCount(current.layout.cellCount);
       final best = suggestBestLayout(
         candidates: candidates,
         photoAspects: aspects,
@@ -270,6 +350,7 @@ class CollageNotifier extends Notifier<CollageProject?> {
       );
       if (best == null || best.id == current.layout.id) return false;
       state = state?.withLayout(best);
+      unawaited(autoFrameAllCells());
       return true;
     } finally {
       ref.read(collageLayoutSuggestBusyProvider.notifier).state = false;
@@ -305,6 +386,7 @@ class CollageNotifier extends Notifier<CollageProject?> {
       final isIdentity = order.asMap().entries.every((e) => e.key == e.value);
       if (isIdentity) return false;
       state = state?.withReordered(order);
+      unawaited(autoFrameAllCells());
       return true;
     } finally {
       ref.read(collageOrderSuggestBusyProvider.notifier).state = false;
@@ -366,49 +448,114 @@ class CollageNotifier extends Notifier<CollageProject?> {
     }
   }
 
-  /// Suggests a one-line caption per placed photo (OCR text if the photo
-  /// has any, else an image-labeling fallback like "A photo of dog") and
-  /// drops each one in as its own text layer centered over that cell.
-  /// Returns how many captions were added.
+  /// Builds a high-contrast, non-overlapping collage caption [TextLayer] with
+  /// pill backing, subtle stroke, and drop shadow so text stays crisp over
+  /// both bright white and dark photo regions.
+  static TextLayer buildCollageCaptionLayer({
+    required String text,
+    double x = 0.0,
+    double y = 0.78,
+    int fontSize = 20,
+  }) {
+    return TextLayer(
+      id: TextLayer.newId(),
+      text: text,
+      timelineStartMs: 0,
+      x: x,
+      y: y,
+      fontSize: fontSize,
+      bold: true,
+      color: '#FFFFFFFF',
+      backgroundColor: '#CC000000',
+      strokeColor: '#B3000000',
+      strokeWidth: 1,
+      shadowEnabled: true,
+      shadowColor: '#CC000000',
+      shadowOpacity: 0.75,
+      shadowBlur: 6,
+      alignment: 'center',
+      isCaption: true,
+    );
+  }
+
+  /// Generates a single clean, non-overlapping collage caption from all placed
+  /// photos (filtering out watermarks like "Meta AI" and noisy body-part tags).
+  /// Uses cloud LLM synthesis when configured and online, with an instant
+  /// curated offline fallback. Replaces any prior auto-generated caption in
+  /// one undoable step. Returns 1 when added, else 0.
   Future<int> addSmartCaptions() async {
     final current = state;
     if (current == null) return 0;
+    final paths = current.imagePaths.whereType<String>().toList();
+    if (paths.isEmpty) return 0;
     if (ref.read(collageCaptionBusyProvider)) return 0;
     ref.read(collageCaptionBusyProvider.notifier).state = true;
     try {
-      final newLayers = <TextLayer>[];
-      for (var i = 0; i < current.imagePaths.length; i++) {
-        final path = current.imagePaths[i];
-        if (path == null) continue;
-        final caption = await suggestCellCaption(path);
-        if (caption == null || caption.isEmpty) continue;
-        final cell = current.layout.cells[i];
-        final x = (cell.x + cell.width / 2) * 2 - 1;
-        final y = (cell.y + cell.height / 2) * 2 - 1;
-        newLayers.add(
-          TextLayer(
-            id: TextLayer.newId(),
-            text: caption,
-            timelineStartMs: 0,
-            x: x.clamp(-1.0, 1.0),
-            y: y.clamp(-1.0, 1.0),
-          ),
+      final hints = await collectCollageVisionHints(paths);
+      var caption = buildNaturalCollageCaption(
+        hints.labels,
+        ocrSnippets: hints.ocrSnippets,
+      );
+
+      final llm = LlmRepository();
+      if (llm.isConfigured &&
+          (hints.labels.isNotEmpty || hints.ocrSnippets.isNotEmpty)) {
+        final llmHints = [
+          ...hints.ocrSnippets.take(2),
+          ...hints.labels.take(5),
+        ];
+        final llmResult = await llm.generateStoryFromPhotos(
+          photoHints: llmHints,
         );
+        if (llmResult case Success(:final data)) {
+          final candidate = cleanCaptionText(
+            data.hook.isNotEmpty ? data.hook : data.title,
+          );
+          if (candidate.isNotEmpty && !isNoisyWatermarkOrUiText(candidate)) {
+            caption = candidate;
+          }
+        }
       }
-      if (newLayers.isEmpty) return 0;
-      if (state?.layout.id != current.layout.id) return 0;
-      var updated = state!;
-      for (final layer in newLayers) {
-        updated = updated.withAddedText(layer);
+
+      if (caption.trim().isEmpty) return 0;
+      final latest = state;
+      if (latest == null || latest.layout.id != current.layout.id) return 0;
+
+      var updated = latest;
+      for (final existing in updated.textLayers) {
+        if (existing.isCaption) {
+          updated = updated.withRemovedText(existing.id);
+        }
       }
-      state = updated;
-      return newLayers.length;
+      updated = updated.withAddedText(buildCollageCaptionLayer(text: caption));
+      _commit(updated);
+      return 1;
     } finally {
       ref.read(collageCaptionBusyProvider.notifier).state = false;
     }
   }
 
-  /// LLM story overlay from photo labels (hook + title + hashtags text).
+  /// Removes every smart-caption text layer from the collage (recorded on undo
+  /// stack) while keeping manually-added text layers intact.
+  int clearCaptions() {
+    final current = state;
+    if (current == null) return 0;
+    final captionIds = [
+      for (final layer in current.textLayers)
+        if (layer.isCaption) layer.id,
+    ];
+    if (captionIds.isEmpty) return 0;
+    var updated = current;
+    for (final id in captionIds) {
+      updated = updated.withRemovedText(id);
+    }
+    _commit(updated);
+    return captionIds.length;
+  }
+
+  /// LLM story overlay from sanitized photo labels (hook + title + hashtags),
+  /// styled with high-contrast backing and tagged `isCaption: true` so Clear
+  /// Captions and Undo/Redo manage them cleanly without overlapping duplicates.
   Future<Result<String>> addStoryFromPhotos() async {
     final current = state;
     if (current == null) {
@@ -425,47 +572,34 @@ class CollageNotifier extends Notifier<CollageProject?> {
     }
     ref.read(collageCaptionBusyProvider.notifier).state = true;
     try {
-      final hints = <String>[];
-      for (final path in current.imagePaths) {
-        if (path == null) continue;
-        final caption = await suggestCellCaption(path);
-        if (caption != null && caption.isNotEmpty) {
-          hints.add(caption);
-        } else {
-          hints.add('a photo');
-        }
-      }
+      final paths = current.imagePaths.whereType<String>().toList();
+      final collected = await collectCollageVisionHints(paths);
+      final hints = <String>[
+        ...collected.ocrSnippets.take(2),
+        ...collected.labels.take(6),
+      ];
+      if (hints.isEmpty) hints.add('captured moments');
+
       final result =
           await LlmRepository().generateStoryFromPhotos(photoHints: hints);
       switch (result) {
         case Failure(:final message, :final code):
           return Failure(message: message, code: code);
         case Success(:final data):
-          final hook = data.hook.isNotEmpty ? data.hook : data.title;
+          final hook = cleanCaptionText(
+            data.hook.isNotEmpty ? data.hook : data.title,
+          );
+          final title = cleanCaptionText(data.title);
           final layers = <TextLayer>[
             if (hook.isNotEmpty)
-              TextLayer(
-                id: TextLayer.newId(),
-                text: hook,
-                timelineStartMs: 0,
-                y: -0.72,
-                fontSize: 28,
-              ),
-            if (data.title.isNotEmpty && data.title != hook)
-              TextLayer(
-                id: TextLayer.newId(),
-                text: data.title,
-                timelineStartMs: 0,
-                y: 0.55,
-                fontSize: 22,
-              ),
+              buildCollageCaptionLayer(text: hook, y: -0.74, fontSize: 24),
+            if (title.isNotEmpty && title != hook)
+              buildCollageCaptionLayer(text: title, y: 0.56, fontSize: 18),
             if (data.hashtags.isNotEmpty)
-              TextLayer(
-                id: TextLayer.newId(),
+              buildCollageCaptionLayer(
                 text: data.hashtags.take(5).join(' '),
-                timelineStartMs: 0,
-                y: 0.78,
-                fontSize: 14,
+                y: 0.80,
+                fontSize: 13,
               ),
           ];
           if (layers.isEmpty) return Success(data.clipboardText);
@@ -476,6 +610,11 @@ class CollageNotifier extends Notifier<CollageProject?> {
             );
           }
           var updated = state!;
+          for (final existing in updated.textLayers) {
+            if (existing.isCaption) {
+              updated = updated.withRemovedText(existing.id);
+            }
+          }
           for (final layer in layers) {
             updated = updated.withAddedText(layer);
           }
@@ -491,6 +630,7 @@ class CollageNotifier extends Notifier<CollageProject?> {
     final current = state;
     if (current == null) return;
     state = current.withLayout(layout);
+    unawaited(autoFrameAllCells());
   }
 
   void setSpacing(double value) {
@@ -522,6 +662,7 @@ class CollageNotifier extends Notifier<CollageProject?> {
     final current = state;
     if (current == null) return;
     _commit(current.withCanvasRatio(ratio));
+    unawaited(autoFrameAllCells());
   }
 
   /// Applies a curated [CollageThemeSpec] look (spacing / bg / corners / filter).
@@ -537,6 +678,7 @@ class CollageNotifier extends Notifier<CollageProject?> {
           .withCanvasRatio(theme.canvasRatio)
           .withFilter(theme.filterState),
     );
+    unawaited(autoFrameAllCells());
   }
 
   // Whole-collage overlay — filter/text/sticker/doodle on top of the grid,
@@ -559,19 +701,19 @@ class CollageNotifier extends Notifier<CollageProject?> {
   void addText(TextLayer layer) {
     final current = state;
     if (current == null) return;
-    state = current.withAddedText(layer);
+    _commit(current.withAddedText(layer));
   }
 
   void updateText(TextLayer layer) {
     final current = state;
     if (current == null) return;
-    state = current.withUpdatedText(layer);
+    _commit(current.withUpdatedText(layer));
   }
 
   void removeText(String id) {
     final current = state;
     if (current == null) return;
-    state = current.withRemovedText(id);
+    _commit(current.withRemovedText(id));
   }
 
   void addOverlaySticker(StickerLayer layer) {

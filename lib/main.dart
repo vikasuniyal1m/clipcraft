@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
@@ -13,6 +15,7 @@ import 'core/constants/firebase_config.dart';
 import 'core/providers/core_providers.dart';
 import 'core/providers/fcm_providers.dart';
 import 'core/router/app_router.dart';
+import 'core/services/cache_cleanup_service.dart';
 import 'core/services/fcm_service.dart';
 import 'core/theme/app_theme.dart';
 import 'core/utils/local_storage.dart';
@@ -24,15 +27,17 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
   // .env is optional: a missing file must not block runApp (the splash would
-  // hang). Missing keys fall back to their defaults.
-  final envReady = dotenv.load(fileName: '.env').catchError((_) {});
+  // hang). `isOptional: true` still marks dotenv initialized with an empty map.
+  final envReady =
+      dotenv.load(fileName: '.env', isOptional: true).catchError((_) {});
   final storage = LocalStorage();
   await Future.wait([envReady, storage.init()]);
 
-  if (firebaseEnabled) {
-    // await Firebase.initializeApp(
-    //   options: DefaultFirebaseOptions.currentPlatform,
-    // );
+  // Prune stale export/temp/preview caches asynchronously without blocking launch.
+  unawaited(pruneAppTempCaches());
+
+  final firebaseReady = firebaseEnabled && Firebase.apps.isNotEmpty;
+  if (firebaseReady) {
     await FirebaseCrashlytics.instance
         .setCrashlyticsCollectionEnabled(!kDebugMode);
     FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
@@ -40,7 +45,12 @@ Future<void> main() async {
 
   final api = ApiService(dioClient: DioClient(localStorage: storage));
 
-  final sentryDsn = dotenv.env['SENTRY_DSN']?.trim() ?? '';
+  const defSentryDsn = String.fromEnvironment('SENTRY_DSN');
+  final envSentryDsn =
+      dotenv.isInitialized ? (dotenv.env['SENTRY_DSN']?.trim() ?? '') : '';
+  final sentryDsn = defSentryDsn.trim().isNotEmpty
+      ? defSentryDsn.trim()
+      : envSentryDsn;
 
   await SentryFlutter.init(
     (options) {
@@ -64,12 +74,12 @@ Future<void> main() async {
             stackTrace: details.stack,
           );
         }
-        if (firebaseEnabled) {
+        if (firebaseEnabled && Firebase.apps.isNotEmpty) {
           FirebaseCrashlytics.instance.recordFlutterFatalError(details);
         }
       };
       PlatformDispatcher.instance.onError = (error, stack) {
-        if (firebaseEnabled) {
+        if (firebaseEnabled && Firebase.apps.isNotEmpty) {
           FirebaseCrashlytics.instance.recordError(error, stack, fatal: false);
         }
         Sentry.captureException(error, stackTrace: stack);
@@ -125,6 +135,17 @@ class MyApp extends ConsumerWidget {
       themeMode: themeMode,
       scaffoldMessengerKey: messengerKey,
       routerConfig: router,
+      // Keep system font scaling from blowing up fixed editor chrome on
+      // small phones / accessibility max text size.
+      builder: (context, child) {
+        final mq = MediaQuery.of(context);
+        final clamped = mq.copyWith(
+          textScaler: TextScaler.linear(
+            mq.textScaler.scale(1).clamp(0.9, 1.3),
+          ),
+        );
+        return MediaQuery(data: clamped, child: child ?? const SizedBox.shrink());
+      },
     );
   }
 }

@@ -163,6 +163,36 @@ double computeAutoReframeOffsetX({
   return (desiredCenter - croppedWidth / 2) / (croppedWidth * 0.12);
 }
 
+/// Same as [computeAutoReframeOffsetX] for the vertical crop pan.
+double computeAutoReframeOffsetY({
+  required double faceCenterYPx,
+  required double originalWidth,
+  required double originalHeight,
+  required double? aspectRatio,
+  required double zoom,
+}) {
+  if (aspectRatio == null || aspectRatio <= 0) return 0;
+  if (originalWidth <= 0 || originalHeight <= 0) return 0;
+
+  final croppedHeight = originalWidth / aspectRatio < originalHeight
+      ? originalWidth / aspectRatio
+      : originalHeight;
+  final cropTopInOriginal = (originalHeight - croppedHeight) / 2;
+  final faceCenterYInCropped = faceCenterYPx - cropTopInOriginal;
+
+  final z = zoom <= 0 ? 1.0 : zoom;
+  final finalHeight = croppedHeight / z;
+  final minCenter = finalHeight / 2;
+  final maxCenter = croppedHeight - finalHeight / 2;
+  final desiredCenter = faceCenterYInCropped.clamp(
+    minCenter < maxCenter ? minCenter : maxCenter,
+    minCenter < maxCenter ? maxCenter : minCenter,
+  );
+
+  if (croppedHeight <= 0) return 0;
+  return (desiredCenter - croppedHeight / 2) / (croppedHeight * 0.12);
+}
+
 /// PVE clockwise quarter turns (0…3).
 int pveRotateTurnsFromDegrees(int degrees) =>
     (((degrees % 360) + 360) % 360) ~/ 90;

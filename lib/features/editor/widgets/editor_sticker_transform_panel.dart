@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/theme/editor_home_theme.dart';
+import '../../projects/models/motion_track_point.dart';
 import '../../projects/models/sticker_layer.dart';
 import 'editor_tool_panel_shell.dart';
 
@@ -19,6 +20,10 @@ class EditorStickerTransformPanel extends StatelessWidget {
     required this.onRotation,
     required this.onOpacity,
     this.onBlendMode,
+    this.trackClipOptions = const [],
+    this.onTrackClip,
+    this.onPoseTrackTarget,
+    this.poseTrackBusy = false,
   });
 
   final StickerLayer layer;
@@ -30,6 +35,12 @@ class EditorStickerTransformPanel extends StatelessWidget {
   final ValueChanged<int> onRotation;
   final ValueChanged<double> onOpacity;
   final ValueChanged<StickerBlendMode>? onBlendMode;
+  final List<({String id, String label})> trackClipOptions;
+  final ValueChanged<String?>? onTrackClip;
+
+  /// `hand` / `body` / `face` bake, or null to clear pose track.
+  final ValueChanged<String?>? onPoseTrackTarget;
+  final bool poseTrackBusy;
 
   @override
   Widget build(BuildContext context) {
@@ -47,6 +58,81 @@ class EditorStickerTransformPanel extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              if (onPoseTrackTarget != null) ...[
+                _header('MOTION TRACK'),
+                if (poseTrackBusy)
+                  const Padding(
+                    padding: EdgeInsets.only(bottom: 8),
+                    child: LinearProgressIndicator(minHeight: 2),
+                  ),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    for (final entry in <(String?, String)>[
+                      (null, 'Off'),
+                      (MotionTrackTargets.hand, 'Hand'),
+                      (MotionTrackTargets.body, 'Body'),
+                      (MotionTrackTargets.face, 'Face'),
+                    ])
+                      ChoiceChip(
+                        label: Text(
+                          entry.$2,
+                          style: const TextStyle(fontSize: 11),
+                        ),
+                        selected: entry.$1 == null
+                            ? layer.motionTrackPoints.isEmpty &&
+                                layer.motionTrackTarget == null
+                            : layer.motionTrackTarget == entry.$1 &&
+                                layer.motionTrackPoints.isNotEmpty,
+                        onSelected: poseTrackBusy
+                            ? null
+                            : (_) => onPoseTrackTarget!(entry.$1),
+                        visualDensity: VisualDensity.compact,
+                        materialTapTargetSize:
+                            MaterialTapTargetSize.shrinkWrap,
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+              ],
+              if (trackClipOptions.isNotEmpty && onTrackClip != null) ...[
+                _header('FOLLOW CLIP'),
+                DropdownButtonHideUnderline(
+                  child: DropdownButton<String?>(
+                    isExpanded: true,
+                    value: layer.trackClipId != null &&
+                            trackClipOptions
+                                .any((o) => o.id == layer.trackClipId)
+                        ? layer.trackClipId
+                        : null,
+                    hint: Text(
+                      'Off',
+                      style: TextStyle(color: home.actionLabelColor),
+                    ),
+                    items: [
+                      DropdownMenuItem<String?>(
+                        value: null,
+                        child: Text(
+                          'Off',
+                          style: TextStyle(color: home.brandTextColor),
+                        ),
+                      ),
+                      for (final opt in trackClipOptions)
+                        DropdownMenuItem<String?>(
+                          value: opt.id,
+                          child: Text(
+                            opt.label,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(color: home.brandTextColor),
+                          ),
+                        ),
+                    ],
+                    onChanged: poseTrackBusy ? null : onTrackClip,
+                  ),
+                ),
+                const SizedBox(height: 8),
+              ],
               _header('POSITION'),
               _sliderRow(
                 home: home,

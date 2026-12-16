@@ -9,10 +9,10 @@ import 'package:ffmpeg_kit_flutter_new/ffmpeg_session.dart';
 import 'package:ffmpeg_kit_flutter_new/return_code.dart';
 import 'package:ffmpeg_kit_flutter_new/statistics.dart';
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 import 'package:sentry_flutter/sentry_flutter.dart';
 
 import '../../../core/api/api_result.dart';
+import '../../../core/services/cache_cleanup_service.dart';
 import '../../projects/models/audio_track.dart';
 import '../../projects/models/clip_transition.dart';
 import '../../projects/models/editor_project.dart';
@@ -22,20 +22,26 @@ import '../../projects/models/text_layer.dart';
 import '../../projects/models/video_clip.dart';
 import '../../editor/utils/reverse_clip_bake.dart';
 import '../../editor/utils/speed_curve.dart';
+import '../../editor/utils/stabilize_clip_bake.dart';
 import '../models/export_settings.dart';
 import '../utils/audio_fx.dart';
+import '../utils/beauty_export.dart';
 import '../utils/chroma_key_export.dart';
 import '../utils/clip_crop_export_mapper.dart';
+import '../utils/clip_mask_export.dart';
 import '../utils/clip_speed_export.dart';
 import '../utils/curves_export.dart';
 import '../utils/export_cleanup.dart';
 import '../utils/ffmpeg_color_matrix_export.dart';
+import '../utils/hsl_bands_export.dart';
+import '../utils/motion_track_export.dart';
 import '../utils/move_animation_export.dart';
 import '../utils/pip_export_mapper.dart';
 import '../utils/pve_color_filter_mapper.dart';
 import '../utils/sticker_overlay_export.dart';
 import '../utils/timeline_audio_mix.dart';
 import '../utils/visual_effect_export_mapper.dart';
+import '../utils/watermark_export.dart';
 import '../../projects/models/preview_look.dart';
 import '../../editor/models/filter_catalog.dart';
 import 'i_export_repository.dart';
@@ -103,6 +109,7 @@ class FfmpegExportRepository implements IExportRepository {
         final segmentResult = await _renderClipSegment(
           clip: clip,
           outputPath: segmentPath,
+          workDir: workDir,
           outputWidth: outW,
           outputHeight: outH,
           look: clip.filter.toPreviewLook(
@@ -166,6 +173,9 @@ class FfmpegExportRepository implements IExportRepository {
         tracks: project.audioTracks,
         originalVolume: project.originalPlaybackVolume,
         originalDenoise: project.originalAudioDenoise,
+        originalVoiceEnhance: project.originalAudioVoiceEnhance,
+        originalPitchSemitones: project.originalAudioPitchSemitones,
+        originalVoiceEffect: project.originalAudioVoiceEffect,
         videoEndMs: videoTimelineEndMs(project.videoClips),
         autoDuck: project.autoDuckMusic,
       );
@@ -201,34 +211,49 @@ class FfmpegExportRepository implements IExportRepository {
             }
           }
 
-          if (project.pipLayers.isEmpty) {
+          if (project.pipLayers.isNotEmpty) {
             onProgress?.call(
-              const ExportProgress(progress: 1, stage: 'Export complete'),
+              const ExportProgress(progress: 0.97, stage: 'Adding PIP…'),
             );
-            return Success(currentPath);
+            final pipOut = p.join(workDir.path, 'export_pip.mp4');
+            final pipResult = await _overlayPipLayers(
+              videoPath: currentPath,
+              outputPath: pipOut,
+              layers: project.pipLayers,
+              outputWidth: outW,
+              outputHeight: outH,
+              fps: settings.fps,
+            );
+            switch (pipResult) {
+              case Failure(:final message, :final code):
+                return Failure(message: message, code: code);
+              case Success(:final data):
+                currentPath = data;
+            }
+          }
+
+          if (settings.watermarkEnabled) {
+            onProgress?.call(
+              const ExportProgress(progress: 0.985, stage: 'Watermark…'),
+            );
+            final wmOut = p.join(workDir.path, 'export_watermark.mp4');
+            final wmResult = await _burnWatermark(
+              videoPath: currentPath,
+              outputPath: wmOut,
+              text: settings.watermarkText,
+            );
+            switch (wmResult) {
+              case Failure(:final message, :final code):
+                return Failure(message: message, code: code);
+              case Success(:final data):
+                currentPath = data;
+            }
           }
 
           onProgress?.call(
-            const ExportProgress(progress: 0.97, stage: 'Adding PIP…'),
+            const ExportProgress(progress: 1, stage: 'Export complete'),
           );
-          final pipOut = p.join(workDir.path, 'export_pip.mp4');
-          final pipResult = await _overlayPipLayers(
-            videoPath: currentPath,
-            outputPath: pipOut,
-            layers: project.pipLayers,
-            outputWidth: outW,
-            outputHeight: outH,
-            fps: settings.fps,
-          );
-          switch (pipResult) {
-            case Failure(:final message, :final code):
-              return Failure(message: message, code: code);
-            case Success(:final data):
-              onProgress?.call(
-                const ExportProgress(progress: 1, stage: 'Export complete'),
-              );
-              return Success(data);
-          }
+          return Success(currentPath);
       }
     } catch (error, stack) {
       unawaited(Sentry.captureException(error, stackTrace: stack));
@@ -245,6 +270,7 @@ class FfmpegExportRepository implements IExportRepository {
   Future<Result<String>> _renderClipSegment({
     required VideoClip clip,
     required String outputPath,
+    required Directory workDir,
     required int outputWidth,
     required int outputHeight,
     required PreviewLook look,
@@ -254,12 +280,8 @@ class FfmpegExportRepository implements IExportRepository {
     required List<String> overlayStack,
     void Function(double localProgress)? onProgress,
   }) async {
-    // Privacy Blur bakes a blurred region into its own cached file ahead of
-    // time (see VideoPrivacyBlurProcessor) rather than a live export-time
-    // filter, so export just reads from that file instead of the original.
-    final input = (clip.privacyBlur && clip.privacyBlurCachePath != null)
-        ? clip.privacyBlurCachePath!
-        : clip.sourcePath;
+    // Privacy Blur / Person cutout / Stabilize prefer baked caches.
+    final input = clip.exportSourcePath;
     if (!File(input).existsSync()) {
       return const Failure(
         message: 'A source video file is missing.',
@@ -267,9 +289,14 @@ class FfmpegExportRepository implements IExportRepository {
       );
     }
 
-    final startSec = _seconds(clip.trimStartMs);
+    // Person cutout / magic erase bakes are already the trim window as 0…span.
+    final startSec = _seconds(
+      (clip.playsPersonCutoutBake || clip.playsMagicEraseBake)
+          ? 0
+          : clip.trimStartMs,
+    );
     final sourceDurationSec = _seconds(clip.trimmedSourceDurationMs);
-    // Curves bake as constant average speed (FFmpeg setpts is not time-varying).
+    // Speed curves use piecewise setpts; audio still uses average atempo.
     final speed = videoClipAverageSpeed(clip);
 
     var textFilter = buildFfmpegScalePadBlurFilter(
@@ -285,12 +312,25 @@ class FfmpegExportRepository implements IExportRepository {
       textFilter,
       clipCropExportSpec(clip),
     );
+    // Live deshake only when stabilize is on but the bake is missing.
+    if (clip.stabilize && !clip.hasActiveStabilize) {
+      textFilter = appendVideoStabilizeFilter(
+        textFilter,
+        stabilize: true,
+        level: StabilizeLevelX.fromName(clip.stabilizeLevel),
+      );
+    }
+    textFilter = appendClipMaskFilter(textFilter, clip);
     // Reverse before speed so export matches InShot (reverse content, then rate).
     textFilter = appendVideoReverseFilter(
       textFilter,
       reversed: clip.reversed,
     );
-    textFilter = appendVideoSpeedFilter(textFilter, speed);
+    textFilter = appendVideoClipSpeedFilter(
+      textFilter,
+      clip,
+      smoothSlowMo: clip.hasActiveSmoothSlowMo,
+    );
     final overlayFilters = <String>[];
     final textById = {for (final layer in textLayers) layer.id: layer};
     final stickerById = {for (final layer in stickerLayers) layer.id: layer};
@@ -318,10 +358,21 @@ class FfmpegExportRepository implements IExportRepository {
     );
     // .cube LUT (preview cannot ColorFilter a 3D LUT — applied on export).
     textFilter = appendFfmpegLut3dFilter(textFilter, clip.filter.lutPath);
+    // Per-color HSL bands → generated .cube (preview only approximates).
+    final hslCube = await writeHslBandsCubeFile(
+      bands: clip.filter.hslBands,
+      workDir: workDir,
+      clipId: clip.id,
+    );
+    textFilter = appendHslBandsLut3dFilter(textFilter, hslCube);
     // Exact tone curve (preview only approximates this via the matrix above).
     final curveFx = ffmpegCurvesFilter(clip.filter.curvePoints);
     if (curveFx != null) {
       textFilter = '$textFilter,$curveFx';
+    }
+    final beautyFx = ffmpegBeautyFilter(clip.filter.beauty);
+    if (beautyFx != null) {
+      textFilter = '$textFilter,$beautyFx';
     }
 
     final speedAf = buildClipSpeedAudioFilter(speed);
@@ -332,7 +383,7 @@ class FfmpegExportRepository implements IExportRepository {
     ].join(',');
     final audioFilterOrNull = audioFilter.isEmpty ? null : audioFilter;
 
-    final commandParts = <String>[
+    final commandPrefix = <String>[
       '-y',
       '-ss',
       startSec,
@@ -345,12 +396,8 @@ class FfmpegExportRepository implements IExportRepository {
       if (audioFilterOrNull != null) ...['-af', audioFilterOrNull],
       '-r',
       '$fps',
-      '-c:v',
-      'libx264',
-      '-preset',
-      'medium',
-      '-crf',
-      '20',
+    ];
+    final commandSuffix = <String>[
       '-c:a',
       'aac',
       '-b:a',
@@ -359,11 +406,12 @@ class FfmpegExportRepository implements IExportRepository {
       '+faststart',
       _quote(outputPath),
     ];
-    final command = commandParts.join(' ');
 
-    switch (await _runFfmpeg(
-      command: command,
-      expectedDurationMs: clip.visibleDurationMs,
+    switch (await _runVideoEncodeWithFallback(
+      prefixArgs: commandPrefix,
+      suffixArgs: commandSuffix,
+      crf: 20,
+      expectedDurationMs: math.max(1, clip.visibleDurationMs),
       onProgress: onProgress,
     )) {
       case Failure(:final message, :final code):
@@ -380,35 +428,166 @@ class FfmpegExportRepository implements IExportRepository {
     return Success(outputPath);
   }
 
+  /// Burns a corner watermark onto [videoPath].
+  Future<Result<String>> _burnWatermark({
+    required String videoPath,
+    required String outputPath,
+    required String text,
+  }) async {
+    final font = resolveSystemFontPath(emoji: false);
+    final vf = ffmpegWatermarkFilter(
+      enabled: true,
+      text: text,
+      fontFile: font,
+    );
+    if (vf == null) return Success(videoPath);
+    final command = [
+      '-y',
+      '-i',
+      _quote(videoPath),
+      '-vf',
+      vf,
+      '-c:v',
+      'libx264',
+      '-preset',
+      'veryfast',
+      '-crf',
+      '20',
+      '-c:a',
+      'copy',
+      '-movflags',
+      '+faststart',
+      _quote(outputPath),
+    ].join(' ');
+    final run = await _runFfmpeg(command: command);
+    switch (run) {
+      case Failure(:final message, :final code):
+        return Failure(message: message, code: code);
+      case Success():
+        break;
+    }
+    if (!File(outputPath).existsSync()) {
+      return const Failure(
+        message: 'Could not apply watermark.',
+        code: 'WATERMARK_FAILED',
+      );
+    }
+    return Success(outputPath);
+  }
+
+  /// Resolves a platform-safe font file path for FFmpeg `drawtext`, or `null`
+  /// when no candidate exists on disk (allowing FFmpeg to fall back to default).
+  static String? resolveSystemFontPath({required bool emoji}) {
+    final candidates = Platform.isAndroid
+        ? (emoji
+            ? const [
+                '/system/fonts/NotoColorEmoji.ttf',
+                '/system/fonts/Roboto-Regular.ttf',
+              ]
+            : const [
+                '/system/fonts/Roboto-Regular.ttf',
+                '/system/fonts/NotoSans-Regular.ttf',
+                '/system/fonts/DroidSans.ttf',
+              ])
+        : Platform.isWindows
+            ? (emoji
+                ? const ['C:/Windows/Fonts/seguiemj.ttf', 'C:/Windows/Fonts/arial.ttf']
+                : const ['C:/Windows/Fonts/arial.ttf'])
+            : Platform.isLinux
+                ? const ['/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf']
+                : (emoji
+                    ? const [
+                        '/System/Library/Fonts/Apple Color Emoji.ttc',
+                        '/System/Library/Fonts/Helvetica.ttc',
+                      ]
+                    : const [
+                        '/System/Library/Fonts/Helvetica.ttc',
+                        '/System/Library/Fonts/SFNS.ttf',
+                      ]);
+    for (final path in candidates) {
+      if (File(path).existsSync()) return path;
+    }
+    return null;
+  }
+
+  /// Builds a `drawtext` `:alpha='...'` expression scoped strictly to the text
+  /// layer (never fading the underlying video stream).
+  static String buildDrawtextAlphaExpr({
+    required double baseOpacity,
+    required String inAnimation,
+    required int inAnimationDurationMs,
+    required String outAnimation,
+    required int outAnimationDurationMs,
+    required double startSec,
+    required double endSec,
+  }) {
+    final op = baseOpacity.clamp(0.0, 1.0);
+    final opStr = op.toStringAsFixed(3);
+    final span = math.max(0.05, endSec - startSec);
+    final factors = <String>[];
+
+    if (inAnimation == 'fade' && inAnimationDurationMs > 0) {
+      final inDur = (inAnimationDurationMs / 1000.0).clamp(0.05, span);
+      final inEnd = startSec + inDur;
+      factors.add(
+        "if(lt(t,${inEnd.toStringAsFixed(3)}),max(0,(t-${startSec.toStringAsFixed(3)})/${inDur.toStringAsFixed(3)}),1)",
+      );
+    }
+    if (outAnimation == 'fade' && outAnimationDurationMs > 0) {
+      final outDur = (outAnimationDurationMs / 1000.0).clamp(0.05, span);
+      final outStart = math.max(startSec, endSec - outDur);
+      factors.add(
+        "if(gt(t,${outStart.toStringAsFixed(3)}),max(0,(${endSec.toStringAsFixed(3)}-t)/${outDur.toStringAsFixed(3)}),1)",
+      );
+    }
+
+    if (factors.isEmpty) {
+      return op < 0.999 ? ":alpha='$opStr'" : '';
+    }
+    final expr = op < 0.999
+        ? '$opStr*${factors.join('*')}'
+        : factors.join('*');
+    return ":alpha='$expr'";
+  }
+
   String? _buildTextFilter(TextLayer layer, VideoClip clip) {
-    // Calculate if text layer is visible during this clip's timeline
+    // Timeline start is already post-trim; use visibleDurationMs to avoid
+    // double-shifting trimmed text layers.
     final clipTimelineStart = clip.timelineStartMs;
     final clipTimelineEnd = clip.timelineStartMs + clip.visibleDurationMs;
-    final layerStart = layer.timelineStartMs + layer.trimStartMs;
-    final layerEnd = layer.timelineStartMs + layer.effectiveTrimEndMs;
-    
+    final layerStart = layer.timelineStartMs;
+    final layerEnd = layer.timelineStartMs + layer.visibleDurationMs;
+
     // Check if text layer overlaps with this clip
-    if (layerEnd < clipTimelineStart || layerStart > clipTimelineEnd) {
+    if (layerEnd <= clipTimelineStart || layerStart >= clipTimelineEnd) {
       return null;
     }
-    
+
     // Calculate position (convert normalized -1 to 1 to percentage)
     final xPercent = (layer.x + 1) / 2 * 100;
     final yPercent = (layer.y + 1) / 2 * 100;
 
-    // Build drawtext filter
-    final fontColor = layer.color.replaceAll('#', '');
-    final fontSize = layer.fontSize;
-    final text = layer.text.replaceAll("'", "'\\''").replaceAll(":", "\\:");
+    // Build drawtext filter (matching preview fill, background pill, stroke,
+    // shadow, and layer scale).
+    final fontColor = formatFfmpegColor(layer.color) ?? '0xFFFFFF';
+    final fontSize = (layer.fontSize * layer.scale).round().clamp(8, 256);
+    final text = layer.text.replaceAll("'", "'\\''").replaceAll(':', '\\:');
 
-    // Calculate enable expression for timing
-    final startTime = (layerStart - clipTimelineStart) / 1000;
-    final endTime = (layerEnd - clipTimelineStart) / 1000;
-    final enable = "between(t,$startTime,$endTime)";
+    // Calculate enable expression for timing (clamped within the clip span).
+    final clampedStartMs = math.max(layerStart, clipTimelineStart);
+    final clampedEndMs = math.min(layerEnd, clipTimelineEnd);
+    final startTime = (clampedStartMs - clipTimelineStart) / 1000.0;
+    final endTime = math.max(startTime + 0.05, (clampedEndMs - clipTimelineStart) / 1000.0);
+    final enable = "between(t,${startTime.toStringAsFixed(3)},${endTime.toStringAsFixed(3)})";
 
-    // Slide/zoom/pop now animate for real (position + font size expressions,
-    // evaluated per frame — same mechanism `enable` already relies on).
-    // 'fade' stays a literal fade filter, applied below.
+    final trackedXy = layer.motionTrackPoints.isEmpty
+        ? null
+        : buildMotionTrackedDrawtextXy(
+            points: layer.motionTrackPoints,
+            baseX: layer.x,
+            baseY: layer.y,
+            clipTimelineStartMs: clipTimelineStart,
+          );
     final animatedPos = buildAnimatedDrawtextPosition(
       baseXPercent: xPercent,
       baseYPercent: yPercent,
@@ -420,42 +599,71 @@ class FfmpegExportRepository implements IExportRepository {
       clipLocalStartSec: startTime,
       clipLocalEndSec: endTime,
     );
-    final x = animatedPos.x;
-    final y = animatedPos.y;
+    final x = trackedXy?.x ?? animatedPos.x;
+    final y = trackedXy?.y ?? animatedPos.y;
     final fontSizeExpr = animatedPos.fontSizeExpr;
 
-    String animationFilter = '';
-    if (layer.inAnimation == 'fade') {
-      final inDurationSec = layer.inAnimationDurationMs / 1000;
-      animationFilter += ',fade=t=in:st=$startTime:d=$inDurationSec:alpha=1';
-    }
-    if (layer.outAnimation == 'fade') {
-      final outDurationSec = layer.outAnimationDurationMs / 1000;
-      final outStartTime = endTime - outDurationSec;
-      animationFilter += ',fade=t=out:st=$outStartTime:d=$outDurationSec:alpha=1';
-    }
+    final fontPath = resolveSystemFontPath(emoji: false);
+    final fontParam = fontPath == null ? '' : ":fontfile='$fontPath'";
+    final alphaParam = buildDrawtextAlphaExpr(
+      baseOpacity: layer.opacity,
+      inAnimation: layer.inAnimation,
+      inAnimationDurationMs: layer.inAnimationDurationMs,
+      outAnimation: layer.outAnimation,
+      outAnimationDurationMs: layer.outAnimationDurationMs,
+      startSec: startTime,
+      endSec: endTime,
+    );
 
-    // Basic font settings - using default fonts
-    // Note: This is a simplified implementation. In production, implement proper font management.
-    // Font path handling may need platform-specific adjustment.
-    String fontPath;
-    if (Platform.isWindows) {
-      fontPath = 'C:/Windows/Fonts/arial.ttf';
-    } else if (Platform.isLinux) {
-      fontPath = '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf';
-    } else {
-      fontPath = '/System/Library/Fonts/Helvetica.ttc';
-    }
-    
-    // Apply opacity if needed
-    String alphaFilter = '';
-    if (layer.opacity < 1.0) {
-      final alpha = (layer.opacity * 255).round();
-      alphaFilter = ":alpha=$alpha";
-    }
-    
+    final bgColor = formatFfmpegColor(layer.backgroundColor);
+    final boxParam = bgColor == null
+        ? ''
+        : ':box=1:boxcolor=$bgColor:boxborderw=10';
+
+    final strokeColor = layer.strokeWidth > 0
+        ? formatFfmpegColor(layer.strokeColor)
+        : null;
+    final strokeParam = strokeColor == null
+        ? ''
+        : ':borderw=${layer.strokeWidth}:bordercolor=$strokeColor';
+
+    final shadowColor = layer.shadowEnabled
+        ? formatFfmpegColor(
+            layer.shadowColor,
+            opacityMultiplier: layer.shadowOpacity,
+          )
+        : null;
+    final shadowParam = shadowColor == null
+        ? ''
+        : ':shadowcolor=$shadowColor:shadowx=0:shadowy=2';
+
     final fontSizeParam = fontSizeExpr ?? '$fontSize';
-    return "drawtext=text='$text':fontfile='$fontPath':fontsize=$fontSizeParam:fontcolor=$fontColor:x=$x:y=$y:enable='$enable'$alphaFilter$animationFilter";
+    return "drawtext=text='$text'$fontParam:fontsize=$fontSizeParam:fontcolor=$fontColor$boxParam$strokeParam$shadowParam:x=$x:y=$y:enable='$enable'$alphaParam";
+  }
+
+  /// Converts `#RRGGBB` or `#AARRGGBB` into FFmpeg's `0xRRGGBB@alpha` format.
+  /// Returns `null` when fully transparent (alpha == 0).
+  static String? formatFfmpegColor(
+    String hex, {
+    double opacityMultiplier = 1.0,
+  }) {
+    final raw = hex.trim().replaceFirst('#', '');
+    if (raw.length == 8) {
+      final a = int.tryParse(raw.substring(0, 2), radix: 16);
+      final rgb = raw.substring(2);
+      if (a == null) return null;
+      final alpha = (a / 255.0) * opacityMultiplier.clamp(0.0, 1.0);
+      if (alpha <= 0.001) return null;
+      if (alpha >= 0.999) return '0x$rgb';
+      return '0x$rgb@${alpha.toStringAsFixed(2)}';
+    }
+    if (raw.length == 6) {
+      final alpha = opacityMultiplier.clamp(0.0, 1.0);
+      if (alpha <= 0.001) return null;
+      if (alpha >= 0.999) return '0x$raw';
+      return '0x$raw@${alpha.toStringAsFixed(2)}';
+    }
+    return null;
   }
 
   String? _buildStickerFilter(StickerLayer layer, VideoClip clip) {
@@ -465,33 +673,39 @@ class FfmpegExportRepository implements IExportRepository {
     final clipTimelineEnd = clip.timelineStartMs + clip.visibleDurationMs;
     final layerStart = layer.timelineStartMs;
     final layerEnd = layer.timelineStartMs + layer.visibleDurationMs;
-    if (layerEnd < clipTimelineStart || layerStart > clipTimelineEnd) {
+    if (layerEnd <= clipTimelineStart || layerStart >= clipTimelineEnd) {
       return null;
     }
     final xPercent = (layer.x + 1) / 2 * 100;
     final yPercent = (layer.y + 1) / 2 * 100;
-    final startTime = (layerStart - clipTimelineStart) / 1000;
-    final endTime = (layerEnd - clipTimelineStart) / 1000;
-    final enable = "between(t,$startTime,$endTime)";
+    final startTime = math.max(0.0, (layerStart - clipTimelineStart) / 1000.0);
+    final endTime = math.max(startTime + 0.05, (layerEnd - clipTimelineStart) / 1000.0);
+    final enable = "between(t,${startTime.toStringAsFixed(3)},${endTime.toStringAsFixed(3)})";
 
-    String fontPath;
-    if (Platform.isWindows) {
-      fontPath = 'C:/Windows/Fonts/seguiemj.ttf';
-    } else if (Platform.isLinux) {
-      fontPath = '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf';
-    } else {
-      fontPath = '/System/Library/Fonts/Apple Color Emoji.ttc';
-    }
-    String alphaFilter = '';
-    if (layer.opacity < 1.0) {
-      final alpha = (layer.opacity * 255).round();
-      alphaFilter = ":alpha=$alpha";
-    }
+    final fontPath = resolveSystemFontPath(emoji: true);
+    final fontParam = fontPath == null ? '' : ":fontfile='$fontPath'";
+    final alphaParam = buildDrawtextAlphaExpr(
+      baseOpacity: layer.opacity,
+      inAnimation: layer.inAnimation,
+      inAnimationDurationMs: layer.inAnimationDurationMs,
+      outAnimation: layer.outAnimation,
+      outAnimationDurationMs: layer.outAnimationDurationMs,
+      startSec: startTime,
+      endSec: endTime,
+    );
     final glyph = (layer.glyph == null || layer.glyph!.isEmpty)
         ? '*'
         : layer.glyph!.replaceAll("'", "'\\''").replaceAll(':', '\\:');
     final fontSize = (48 * layer.scale).round().clamp(16, 200);
 
+    final trackedXy = layer.motionTrackPoints.isEmpty
+        ? null
+        : buildMotionTrackedDrawtextXy(
+            points: layer.motionTrackPoints,
+            baseX: layer.x,
+            baseY: layer.y,
+            clipTimelineStartMs: clipTimelineStart,
+          );
     final animatedPos = buildAnimatedDrawtextPosition(
       baseXPercent: xPercent,
       baseYPercent: yPercent,
@@ -503,8 +717,10 @@ class FfmpegExportRepository implements IExportRepository {
       clipLocalStartSec: startTime,
       clipLocalEndSec: endTime,
     );
+    final x = trackedXy?.x ?? animatedPos.x;
+    final y = trackedXy?.y ?? animatedPos.y;
     final fontSizeParam = animatedPos.fontSizeExpr ?? '$fontSize';
-    return "drawtext=text='$glyph':fontfile='$fontPath':fontsize=$fontSizeParam:fontcolor=FFFFFF:x=${animatedPos.x}:y=${animatedPos.y}:enable='$enable'$alphaFilter";
+    return "drawtext=text='$glyph'$fontParam:fontsize=$fontSizeParam:fontcolor=FFFFFF:x=$x:y=$y:enable='$enable'$alphaParam";
   }
 
   Future<Result<void>> _mergeSegments({
@@ -582,7 +798,7 @@ class FfmpegExportRepository implements IExportRepository {
         durationSec: durationSec,
         offsetSec: offsetSec,
       );
-      final command = [
+      final prefixArgs = [
         '-y',
         '-i',
         _quote(currentPath),
@@ -594,12 +810,8 @@ class FfmpegExportRepository implements IExportRepository {
         '[v]',
         '-map',
         '[a]',
-        '-c:v',
-        'libx264',
-        '-preset',
-        'veryfast',
-        '-crf',
-        '23',
+      ];
+      final suffixArgs = [
         '-c:a',
         'aac',
         '-b:a',
@@ -607,12 +819,16 @@ class FfmpegExportRepository implements IExportRepository {
         '-movflags',
         '+faststart',
         _quote(stepPath),
-      ].join(' ');
+      ];
 
-      switch (await _runFfmpeg(
-        command: command,
-        expectedDurationMs:
-            currentDurationMs + incoming.visibleDurationMs - durationMs,
+      switch (await _runVideoEncodeWithFallback(
+        prefixArgs: prefixArgs,
+        suffixArgs: suffixArgs,
+        crf: 23,
+        expectedDurationMs: math.max(
+          1,
+          currentDurationMs + incoming.visibleDurationMs - durationMs,
+        ),
       )) {
         case Failure(:final message, :final code):
           return Failure(message: message, code: code);
@@ -674,6 +890,9 @@ class FfmpegExportRepository implements IExportRepository {
     required List<AudioTrack> tracks,
     double originalVolume = 1.0,
     bool originalDenoise = false,
+    bool originalVoiceEnhance = false,
+    double originalPitchSemitones = 0,
+    String originalVoiceEffect = 'none',
     int videoEndMs = 0,
     bool autoDuck = true,
   }) async {
@@ -681,7 +900,11 @@ class FfmpegExportRepository implements IExportRepository {
         .where((t) => !t.muted && File(t.sourcePath).existsSync())
         .toList();
     final originalSilent = originalVolume <= 0.001;
+    final hasVoiceFx = originalVoiceEffect != 'none' ||
+        originalPitchSemitones.abs() > 0.05;
     final originalUntouched = !originalDenoise &&
+        !originalVoiceEnhance &&
+        !hasVoiceFx &&
         !originalSilent &&
         (originalVolume - 1.0).abs() < 0.001;
     if (existing.isEmpty && originalUntouched) {
@@ -694,6 +917,9 @@ class FfmpegExportRepository implements IExportRepository {
         includeOriginalVideoAudio: includeOriginalVideoAudio,
         originalVolume: originalVolume,
         originalDenoise: originalDenoise,
+        originalVoiceEnhance: originalVoiceEnhance,
+        originalPitchSemitones: originalPitchSemitones,
+        originalVoiceEffect: originalVoiceEffect,
         videoEndMs: videoEndMs,
         autoDuck: autoDuck,
       );
@@ -818,21 +1044,21 @@ class FfmpegExportRepository implements IExportRepository {
       '0:a?',
       '-r',
       '$fps',
-      '-c:v',
-      'libx264',
-      '-preset',
-      'medium',
-      '-crf',
-      '20',
+    ]);
+    final suffix = [
       '-c:a',
       'copy',
       '-shortest',
       '-movflags',
       '+faststart',
       _quote(outputPath),
-    ]);
+    ];
 
-    switch (await _runFfmpeg(command: parts.join(' '))) {
+    switch (await _runVideoEncodeWithFallback(
+      prefixArgs: parts,
+      suffixArgs: suffix,
+      crf: 20,
+    )) {
       case Failure(:final message, :final code):
         return Failure(message: message, code: code);
       case Success():
@@ -938,21 +1164,32 @@ class FfmpegExportRepository implements IExportRepository {
         chain.write(
           ',format=rgba,colorchannelmixer=aa=${opacity.toStringAsFixed(3)}',
         );
-      } else if (layer.mask == PipMask.circle && !keyed) {
+      } else if ((layer.mask == PipMask.circle ||
+              layer.mask == PipMask.soft) &&
+          !keyed) {
         chain.write(',format=rgba');
       }
       chain.write(',setsar=1[$pipLabel]');
       filterParts.add(chain.toString());
 
       var overlaySrc = pipLabel;
-      if (layer.mask == PipMask.circle) {
+      if (layer.mask == PipMask.circle || layer.mask == PipMask.soft) {
         // Outside the circle is always cut; inside keeps whatever alpha the
         // chroma key left, so the two masks combine instead of fighting.
+        final soft = layer.mask == PipMask.soft
+            ? (layer.maskSoftness < 0.08 ? 0.45 : layer.maskSoftness)
+            : layer.maskSoftness;
+        final featherPx = (soft * 28).clamp(0.0, 36.0);
         final inside = keyed ? 'alpha(X,Y)' : '255';
+        final alphaExpr = featherPx < 1
+            ? "if(lte(hypot(X-W/2,Y-H/2),min(W,H)/2),$inside,0)"
+            : "if(gt(hypot(X-W/2,Y-H/2),min(W,H)/2),0,"
+                "if(lt(hypot(X-W/2,Y-H/2),min(W,H)/2-$featherPx),$inside,"
+                "$inside*(1-(hypot(X-W/2,Y-H/2)-(min(W,H)/2-$featherPx))/$featherPx)))";
         filterParts.add(
           '[$pipLabel]geq='
           "lum='p(X,Y)':"
-          "a='if(lte(hypot(X-W/2,Y-H/2),min(W,H)/2),$inside,0)'"
+          "a='$alphaExpr'"
           '[$shaped]',
         );
         overlaySrc = shaped;
@@ -972,23 +1209,23 @@ class FfmpegExportRepository implements IExportRepository {
       '[vout]',
       '-map',
       '0:a?',
-      '-c:v',
-      'libx264',
-      '-preset',
-      'medium',
-      '-crf',
-      '20',
-      '-c:a',
-      'copy',
       '-r',
       '$fps',
+    ]);
+    final suffix = [
+      '-c:a',
+      'copy',
       '-movflags',
       '+faststart',
       '-shortest',
       _quote(outputPath),
-    ]);
+    ];
 
-    switch (await _runFfmpeg(command: parts.join(' '))) {
+    switch (await _runVideoEncodeWithFallback(
+      prefixArgs: parts,
+      suffixArgs: suffix,
+      crf: 20,
+    )) {
       case Failure(:final message, :final code):
         return Failure(message: message, code: code);
       case Success():
@@ -1053,12 +1290,65 @@ class FfmpegExportRepository implements IExportRepository {
     return completer.future;
   }
 
+  /// Tries a platform hardware H.264 encoder when available and falls back
+  /// seamlessly to `libx264 -preset veryfast` if hardware encoding fails.
+  Future<Result<void>> _runVideoEncodeWithFallback({
+    required List<String> prefixArgs,
+    required List<String> suffixArgs,
+    int crf = 20,
+    int? expectedDurationMs,
+    void Function(double ratio)? onProgress,
+  }) async {
+    final hwCodec = (Platform.isIOS || Platform.isMacOS)
+        ? 'h264_videotoolbox'
+        : Platform.isAndroid
+            ? 'h264_mediacodec'
+            : null;
+    if (hwCodec != null) {
+      final hwCmd = [
+        ...prefixArgs,
+        '-c:v',
+        hwCodec,
+        '-b:v',
+        '8M',
+        '-pix_fmt',
+        'yuv420p',
+        ...suffixArgs,
+      ].join(' ');
+      final hwRes = await _runFfmpeg(
+        command: hwCmd,
+        expectedDurationMs: expectedDurationMs,
+        onProgress: onProgress,
+      );
+      if (hwRes is Success<void> || _cancelRequested) {
+        return hwRes;
+      }
+    }
+
+    final swCmd = [
+      ...prefixArgs,
+      '-c:v',
+      'libx264',
+      '-preset',
+      'veryfast',
+      '-crf',
+      '$crf',
+      '-pix_fmt',
+      'yuv420p',
+      ...suffixArgs,
+    ].join(' ');
+    return _runFfmpeg(
+      command: swCmd,
+      expectedDurationMs: expectedDurationMs,
+      onProgress: onProgress,
+    );
+  }
+
   Future<Directory> _createWorkDir(String projectId) async {
-    final docs = await getApplicationDocumentsDirectory();
+    final exportsRoot = await editorExportsRootDirectory();
     final dir = Directory(
       p.join(
-        docs.path,
-        'editor_exports',
+        exportsRoot.path,
         projectId,
         '${DateTime.now().millisecondsSinceEpoch}',
       ),
@@ -1066,7 +1356,7 @@ class FfmpegExportRepository implements IExportRepository {
     if (!dir.existsSync()) {
       await dir.create(recursive: true);
     }
-    unawaited(pruneOldExports(Directory(p.join(docs.path, 'editor_exports'))));
+    unawaited(pruneOldExports(exportsRoot));
     return dir;
   }
 

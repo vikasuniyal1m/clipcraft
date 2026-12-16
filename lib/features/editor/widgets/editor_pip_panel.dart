@@ -273,12 +273,21 @@ class _EditorPipPanelState extends State<EditorPipPanel> {
                                         PipMask.none => 'None',
                                         PipMask.rounded => 'Rounded',
                                         PipMask.circle => 'Circle',
+                                        PipMask.soft => 'Soft',
+                                        PipMask.brush => 'Brush',
                                       },
                                       style: const TextStyle(fontSize: 11),
                                     ),
                                     selected: layer.mask == mask,
                                     onSelected: (_) => _patch(
-                                      (b) => b.copyWith(mask: mask),
+                                      (b) => b.copyWith(
+                                        mask: mask,
+                                        maskSoftness: mask == PipMask.soft
+                                            ? (b.maskSoftness < 0.15
+                                                ? 0.45
+                                                : b.maskSoftness)
+                                            : b.maskSoftness,
+                                      ),
                                       commit: true,
                                     ),
                                     visualDensity: VisualDensity.compact,
@@ -287,6 +296,29 @@ class _EditorPipPanelState extends State<EditorPipPanel> {
                                   ),
                               ],
                             ),
+                            if (layer.mask != PipMask.none) ...[
+                              const SizedBox(height: 6),
+                              Text(
+                                'Edge soft ${(layer.maskSoftness * 100).round()}%',
+                                style: TextStyle(
+                                  color: home.brandTextColor,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              Slider(
+                                value: layer.maskSoftness.clamp(0.0, 1.0),
+                                min: 0,
+                                max: 1,
+                                onChanged: (v) => _patch(
+                                  (b) => b.copyWith(maskSoftness: v),
+                                ),
+                                onChangeEnd: (v) => _patch(
+                                  (b) => b.copyWith(maskSoftness: v),
+                                  commit: true,
+                                ),
+                              ),
+                            ],
                             const SizedBox(height: 10),
                             Row(
                               children: [

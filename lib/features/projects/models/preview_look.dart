@@ -25,6 +25,7 @@ class PreviewLook {
     this.sharpen = 0,
     this.vignette = 0,
     this.visualEffect,
+    this.visualEffectIntensity = 1.0,
   });
 
   factory PreviewLook.fromJson(Map<String, dynamic>? json) {
@@ -46,6 +47,8 @@ class PreviewLook {
       sharpen: (json['sharpen'] as num?)?.toDouble() ?? 0,
       vignette: (json['vignette'] as num?)?.toDouble() ?? 0,
       visualEffect: json['visualEffect'] as String?,
+      visualEffectIntensity:
+          (json['visualEffectIntensity'] as num?)?.toDouble() ?? 1.0,
     );
   }
 
@@ -66,6 +69,9 @@ class PreviewLook {
   final double vignette;
   final String? visualEffect;
 
+  /// Effect strength (0…1). Scales export/preview motion and filter amplitudes.
+  final double visualEffectIntensity;
+
   Map<String, dynamic> toJson() => {
         'filterPreset': filterPreset,
         'filterIntensity': filterIntensity,
@@ -83,6 +89,7 @@ class PreviewLook {
         'sharpen': sharpen,
         'vignette': vignette,
         if (visualEffect != null) 'visualEffect': visualEffect,
+        'visualEffectIntensity': visualEffectIntensity,
       };
 
   PreviewLook copyWith({
@@ -102,6 +109,7 @@ class PreviewLook {
     double? sharpen,
     double? vignette,
     String? visualEffect,
+    double? visualEffectIntensity,
     bool clearEffect = false,
   }) {
     return PreviewLook(
@@ -121,6 +129,8 @@ class PreviewLook {
       sharpen: sharpen ?? this.sharpen,
       vignette: vignette ?? this.vignette,
       visualEffect: clearEffect ? null : (visualEffect ?? this.visualEffect),
+      visualEffectIntensity:
+          visualEffectIntensity ?? this.visualEffectIntensity,
     );
   }
 
@@ -412,6 +422,34 @@ const visualEffectCatalog = <VisualEffectSpec>[
     label: 'SLOW ZOOM',
     color: Color(0xFF2563EB),
     accent: Color(0xFF7DD3FC),
+  ),
+  VisualEffectSpec(
+    id: 'ken_burns',
+    category: 'Basic',
+    label: 'KEN BURNS',
+    color: Color(0xFF1E40AF),
+    accent: Color(0xFF93C5FD),
+  ),
+  VisualEffectSpec(
+    id: 'pan_left',
+    category: 'Basic',
+    label: 'PAN LEFT',
+    color: Color(0xFF1D4ED8),
+    accent: Color(0xFF93C5FD),
+  ),
+  VisualEffectSpec(
+    id: 'pan_right',
+    category: 'Basic',
+    label: 'PAN RIGHT',
+    color: Color(0xFF2563EB),
+    accent: Color(0xFF93C5FD),
+  ),
+  VisualEffectSpec(
+    id: 'pan_up',
+    category: 'Basic',
+    label: 'PAN UP',
+    color: Color(0xFF3B82F6),
+    accent: Color(0xFF93C5FD),
   ),
   VisualEffectSpec(
     id: 'jump_zoom',

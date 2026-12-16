@@ -104,6 +104,10 @@ class ExportSettings {
     this.previewCanvasSize,
     this.platform = ExportPlatformPreset.custom,
     this.exportSrt = false,
+    this.watermarkEnabled = false,
+    this.watermarkText = 'ClipCraft',
+    this.c2paEnabled = false,
+    this.preferCloudRender = false,
   });
 
   /// On-screen canvas size text/stickers were positioned in; lets export
@@ -122,6 +126,18 @@ class ExportSettings {
   /// When true, also write a sidecar `.srt` from Auto Caption layers.
   final bool exportSrt;
 
+  /// When true, burn a corner watermark into the export.
+  final bool watermarkEnabled;
+
+  /// Watermark label (default brand).
+  final String watermarkText;
+
+  /// When true, write a C2PA-adjacent provenance sidecar next to the MP4.
+  final bool c2paEnabled;
+
+  /// When true, attempt cloud render queue (falls back to device).
+  final bool preferCloudRender;
+
   /// Copy with overrides.
   ExportSettings copyWith({
     ExportResolution? resolution,
@@ -129,6 +145,10 @@ class ExportSettings {
     Size? previewCanvasSize,
     ExportPlatformPreset? platform,
     bool? exportSrt,
+    bool? watermarkEnabled,
+    String? watermarkText,
+    bool? c2paEnabled,
+    bool? preferCloudRender,
   }) {
     return ExportSettings(
       resolution: resolution ?? this.resolution,
@@ -136,6 +156,10 @@ class ExportSettings {
       previewCanvasSize: previewCanvasSize ?? this.previewCanvasSize,
       platform: platform ?? this.platform,
       exportSrt: exportSrt ?? this.exportSrt,
+      watermarkEnabled: watermarkEnabled ?? this.watermarkEnabled,
+      watermarkText: watermarkText ?? this.watermarkText,
+      c2paEnabled: c2paEnabled ?? this.c2paEnabled,
+      preferCloudRender: preferCloudRender ?? this.preferCloudRender,
     );
   }
 }

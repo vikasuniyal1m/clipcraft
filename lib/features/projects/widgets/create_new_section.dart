@@ -20,10 +20,10 @@ class CreateNewSection extends StatelessWidget {
   /// Opens the video project flow.
   final VoidCallback onVideoTap;
 
-  /// Photo flow (placeholder).
+  /// Opens the photo editor flow.
   final VoidCallback onPhotoTap;
 
-  /// Collage flow (placeholder).
+  /// Opens the collage mode picker / editor flow.
   final VoidCallback onCollageTap;
 
   /// Disables taps while a project action runs.
@@ -77,18 +77,21 @@ class CreateNewSection extends StatelessWidget {
                   mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                   children: [
                     _CreateActionButton(
+                      key: const Key('create_video'),
                       label: 'Video',
                       icon: Icons.movie_creation_outlined,
                       circleColor: home.actionVideoColor,
                       onTap: isBusy ? null : onVideoTap,
                     ),
                     _CreateActionButton(
+                      key: const Key('create_photo'),
                       label: 'Photo',
                       icon: Icons.image_outlined,
                       circleColor: home.actionPhotoColor,
                       onTap: isBusy ? null : onPhotoTap,
                     ),
                     _CreateActionButton(
+                      key: const Key('create_collage'),
                       label: 'Collage',
                       icon: Icons.dashboard_customize_outlined,
                       circleColor: home.actionCollageColor,
@@ -107,6 +110,7 @@ class CreateNewSection extends StatelessWidget {
 
 class _CreateActionButton extends StatelessWidget {
   const _CreateActionButton({
+    super.key,
     required this.label,
     required this.icon,
     required this.circleColor,
@@ -126,6 +130,7 @@ class _CreateActionButton extends StatelessWidget {
     final circle = AdaptiveLayout.s(context, home.actionCircleSize);
     final iconSize = AdaptiveLayout.s(context, 32);
     return Material(
+      key: key,
       color: Colors.transparent,
       child: InkWell(
         onTap: onTap,

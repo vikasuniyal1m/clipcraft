@@ -7,6 +7,7 @@ import 'chroma_key_state.dart';
 import 'clip_filter_state.dart';
 import 'clip_keyframe.dart';
 import 'clip_marker.dart';
+import 'clip_mask.dart';
 import 'clip_transition.dart';
 
 /// One imported video segment on the timeline.
@@ -25,10 +26,15 @@ class VideoClip {
     this.speed = 1.0,
     this.speedCurve = 'none',
     this.speedCurveMid = 0.45,
+    this.smoothSlowMo = false,
+    this.smoothSlowMoCachePath,
     this.reversed = false,
     this.reversedCachePath,
     this.privacyBlur = false,
     this.privacyBlurCachePath,
+    this.stabilize = false,
+    this.stabilizeLevel = 'standard',
+    this.stabilizeCachePath,
     this.rotation = 0,
     this.flipHorizontal = false,
     this.thumbnailPath,
@@ -43,11 +49,17 @@ class VideoClip {
     this.chromaKey = const ChromaKeyState(),
     this.lane = 0,
     this.opacity = 1.0,
+    this.maskShape = 'none',
     this.overlayX = 0.55,
     this.overlayY = 0.55,
     this.overlayScale = 1.0,
     this.keyframes = const [],
     this.markers = const [],
+    this.nestedProjectId,
+    this.personCutout = false,
+    this.personCutoutCachePath,
+    this.magicErase = false,
+    this.magicEraseCachePath,
   });
 
   /// Parses clip JSON from a saved project file.
@@ -70,10 +82,15 @@ class VideoClip {
       speedCurve: json['speedCurve'] as String? ?? 'none',
       speedCurveMid:
           ((json['speedCurveMid'] as num?)?.toDouble() ?? 0.45).clamp(0.25, 1.6),
+      smoothSlowMo: json['smoothSlowMo'] as bool? ?? false,
+      smoothSlowMoCachePath: json['smoothSlowMoCachePath'] as String?,
       reversed: json['reversed'] as bool? ?? false,
       reversedCachePath: json['reversedCachePath'] as String?,
       privacyBlur: json['privacyBlur'] as bool? ?? false,
       privacyBlurCachePath: json['privacyBlurCachePath'] as String?,
+      stabilize: json['stabilize'] as bool? ?? false,
+      stabilizeLevel: json['stabilizeLevel'] as String? ?? 'standard',
+      stabilizeCachePath: json['stabilizeCachePath'] as String?,
       rotation: json['rotation'] as int? ?? 0,
       flipHorizontal: json['flipHorizontal'] as bool? ?? false,
       thumbnailPath: json['thumbnailPath'] as String?,
@@ -92,12 +109,18 @@ class VideoClip {
       ),
       lane: json['lane'] as int? ?? 0,
       opacity: ((json['opacity'] as num?)?.toDouble() ?? 1.0).clamp(0.0, 1.0),
+      maskShape: json['maskShape'] as String? ?? 'none',
       overlayX: (json['overlayX'] as num?)?.toDouble() ?? 0.55,
       overlayY: (json['overlayY'] as num?)?.toDouble() ?? 0.55,
       overlayScale:
           ((json['overlayScale'] as num?)?.toDouble() ?? 1.0).clamp(0.2, 3.0),
       keyframes: _keyframesFromJson(json['keyframes']),
       markers: _markersFromJson(json['markers']),
+      nestedProjectId: json['nestedProjectId'] as String?,
+      personCutout: json['personCutout'] as bool? ?? false,
+      personCutoutCachePath: json['personCutoutCachePath'] as String?,
+      magicErase: json['magicErase'] as bool? ?? false,
+      magicEraseCachePath: json['magicEraseCachePath'] as String?,
     );
   }
 
@@ -150,6 +173,13 @@ class VideoClip {
   /// Mid-peak factor for [speedCurve] == `custom` (0.25…1.6).
   final double speedCurveMid;
 
+  /// When true and [speed] < 1.0, enables optical-flow frame interpolation
+  /// (`minterpolate`) for smooth slow-motion preview & export.
+  final bool smoothSlowMo;
+
+  /// Local 60fps interpolated MP4 of the trimmed segment for smooth preview.
+  final String? smoothSlowMoCachePath;
+
   /// When true, the clip plays backwards (export + baked preview cache).
   final bool reversed;
 
@@ -164,6 +194,15 @@ class VideoClip {
   /// Baked blurred-region video file; null until [privacyBlur] has been
   /// turned on and successfully baked at least once.
   final String? privacyBlurCachePath;
+
+  /// When true, preview/export prefer [stabilizeCachePath] (shake reduction).
+  final bool stabilize;
+
+  /// `low` / `standard` / `mostStable` — ignored when [stabilize] is false.
+  final String stabilizeLevel;
+
+  /// Baked stabilized MP4; null until [stabilize] has been baked successfully.
+  final String? stabilizeCachePath;
 
   /// Clockwise rotation in degrees (0, 90, 180, 270).
   final int rotation;
@@ -209,6 +248,12 @@ class VideoClip {
   /// Static opacity when [keyframes] is empty (0…1).
   final double opacity;
 
+  /// Shape mask id — see [ClipMaskShape] / [parseClipMaskShape].
+  final String maskShape;
+
+  /// Parsed [maskShape] for preview / export.
+  ClipMaskShape get mask => parseClipMaskShape(maskShape);
+
   /// B-roll window X (−1…1), used when [lane] >= 1.
   final double overlayX;
 
@@ -224,8 +269,28 @@ class VideoClip {
   /// Chapter / cue markers (ms relative to clip timeline start).
   final List<ClipMarker> markers;
 
+  /// When set, this clip is a compound / nested sequence pointing at another
+  /// project id (expanded at export / preview bake time).
+  final String? nestedProjectId;
+
+  /// ML person background removal requested (bake → [personCutoutCachePath]).
+  final bool personCutout;
+
+  /// Baked alpha / cutout media path when [personCutout] is on.
+  final String? personCutoutCachePath;
+
+  /// Magic erase / heal brush requested for this clip.
+  final bool magicErase;
+
+  /// Baked heal media path when [magicErase] is on.
+  final String? magicEraseCachePath;
+
   /// True when this clip lives on an overlay / B-roll lane.
   bool get isBroll => lane > 0;
+
+  /// True when this clip embeds another project as a nested sequence.
+  bool get isNestedSequence =>
+      nestedProjectId != null && nestedProjectId!.trim().isNotEmpty;
 
   /// Transform at [localMs] within the visible clip span.
   ClipTransformSample transformAt(int localMs) {
@@ -242,23 +307,154 @@ class VideoClip {
     );
   }
 
-  /// Preview / decode path: reversed bake when available, else original.
+  /// Bounded cache of validated local cache files so playback ticks never run
+  /// synchronous `File.existsSync()` / `File.lengthSync()` on the UI thread.
+  static final Map<String, bool> _validCacheFiles = <String, bool>{};
+  static const int _maxCacheEntries = 256;
+
+  /// Invalidates cached existence state for [path] (e.g. after deleting or
+  /// regenerating a reverse/privacy-blur bake).
+  static void invalidateCachePath(String? path) {
+    if (path == null) return;
+    _validCacheFiles.remove(path.trim());
+  }
+
+  /// Records [path] as a valid cache file after background baking completes.
+  static void registerValidCachePath(String path) {
+    final trimmed = path.trim();
+    if (trimmed.isEmpty) return;
+    if (_validCacheFiles.length >= _maxCacheEntries) {
+      _validCacheFiles.clear();
+    }
+    _validCacheFiles[trimmed] = true;
+  }
+
+  static bool _isValidCacheFile(String path, {required int minBytes}) {
+    final cached = _validCacheFiles[path];
+    if (cached != null) return cached;
+    var valid = false;
+    try {
+      final file = File(path);
+      valid = file.existsSync() &&
+          (minBytes <= 0 || file.lengthSync() > minBytes);
+    } catch (_) {
+      valid = false;
+    }
+    if (_validCacheFiles.length >= _maxCacheEntries) {
+      _validCacheFiles.clear();
+    }
+    _validCacheFiles[path] = valid;
+    return valid;
+  }
+
+  /// Preview / decode path: reverse / slow-mo / person cutout / stabilize bake.
   String get playbackSourcePath {
     if (playsReversedBake) {
       return reversedCachePath!.trim();
     }
+    if (playsSmoothSlowMoBake) {
+      return smoothSlowMoCachePath!.trim();
+    }
+    if (playsPersonCutoutBake) {
+      return personCutoutCachePath!.trim();
+    }
+    if (playsMagicEraseBake) {
+      return magicEraseCachePath!.trim();
+    }
+    if (playsStabilizeBake) {
+      return stabilizeCachePath!.trim();
+    }
     return sourcePath;
   }
 
-  /// File export should read: the baked privacy-blur video when it exists,
-  /// else the original source. The bake covers the same timeline as the
-  /// source, so trims/speed apply to it unchanged.
+  /// True when magic-erase bake is on and cache exists.
+  bool get hasActiveMagicErase {
+    if (!magicErase) return false;
+    final cache = magicEraseCachePath?.trim();
+    if (cache == null || cache.isEmpty) return false;
+    return _isValidCacheFile(cache, minBytes: 1024);
+  }
+
+  /// Magic erase bake covers the trim window as 0…span (tracked heal).
+  bool get playsMagicEraseBake {
+    if (!hasActiveMagicErase ||
+        reversed ||
+        hasActiveSmoothSlowMo ||
+        playsPersonCutoutBake) {
+      return false;
+    }
+    return true;
+  }
+
+  /// True when ML person cutout bake is on and the cache file is valid.
+  bool get hasActivePersonCutout {
+    if (!personCutout) return false;
+    final cache = personCutoutCachePath?.trim();
+    if (cache == null || cache.isEmpty) return false;
+    return _isValidCacheFile(cache, minBytes: 1024);
+  }
+
+  /// Person cutout bake covers the trim window as 0…span (like reverse).
+  bool get playsPersonCutoutBake {
+    if (!hasActivePersonCutout || reversed || hasActiveSmoothSlowMo) {
+      return false;
+    }
+    return true;
+  }
+
+  /// True when stabilize is on and a valid bake file exists.
+  bool get hasActiveStabilize {
+    if (!stabilize) return false;
+    final cache = stabilizeCachePath?.trim();
+    if (cache == null || cache.isEmpty) return false;
+    return _isValidCacheFile(cache, minBytes: 1024);
+  }
+
+  /// True when preview should read the stabilize bake (not reverse/slow-mo).
+  bool get playsStabilizeBake {
+    if (!hasActiveStabilize || reversed || hasActiveSmoothSlowMo) return false;
+    return true;
+  }
+
+  /// True when playback speed is slow enough (< 1.0×) for Smooth Slow-Mo.
+  bool get isSmoothSlowMoEligible => speed < 0.99;
+
+  /// True when Smooth Slow-Mo interpolation is enabled AND speed < 1.0×.
+  bool get hasActiveSmoothSlowMo => smoothSlowMo && isSmoothSlowMoEligible;
+
+  /// True when preview should read the 60fps interpolated slow-mo cache file
+  /// (covering 0…[trimmedSourceDurationMs], same origin contract as reverse).
+  bool get playsSmoothSlowMoBake {
+    if (!hasActiveSmoothSlowMo || reversed) return false;
+    final cache = smoothSlowMoCachePath?.trim();
+    if (cache == null || cache.isEmpty) return false;
+    return _isValidCacheFile(cache, minBytes: 1024);
+  }
+
+  /// True when preview plays a 0…span trimmed bake.
+  bool get playsTrimmedBake =>
+      playsReversedBake ||
+      playsSmoothSlowMoBake ||
+      playsPersonCutoutBake ||
+      playsMagicEraseBake;
+
+  /// File export should read: privacy / erase / person cutout / stabilize / source.
   String get exportSourcePath {
-    final cache = privacyBlurCachePath?.trim();
-    if (privacyBlur && cache != null && cache.isNotEmpty) {
-      try {
-        if (File(cache).existsSync()) return cache;
-      } catch (_) {}
+    final blur = privacyBlurCachePath?.trim();
+    if (privacyBlur && blur != null && blur.isNotEmpty) {
+      if (_isValidCacheFile(blur, minBytes: 0)) return blur;
+    }
+    final erase = magicEraseCachePath?.trim();
+    if (magicErase && erase != null && erase.isNotEmpty) {
+      if (_isValidCacheFile(erase, minBytes: 0)) return erase;
+    }
+    final cut = personCutoutCachePath?.trim();
+    if (personCutout && cut != null && cut.isNotEmpty) {
+      if (_isValidCacheFile(cut, minBytes: 0)) return cut;
+    }
+    final stable = stabilizeCachePath?.trim();
+    if (stabilize && stable != null && stable.isNotEmpty) {
+      if (_isValidCacheFile(stable, minBytes: 0)) return stable;
     }
     return sourcePath;
   }
@@ -268,12 +464,7 @@ class VideoClip {
     if (!reversed) return false;
     final cache = reversedCachePath?.trim();
     if (cache == null || cache.isEmpty) return false;
-    try {
-      final file = File(cache);
-      return file.existsSync() && file.lengthSync() > 1024;
-    } catch (_) {
-      return false;
-    }
+    return _isValidCacheFile(cache, minBytes: 1024);
   }
 
   /// Back-compat: tint lives on [filter].
@@ -344,10 +535,16 @@ class VideoClip {
       'speed': speed,
       'speedCurve': speedCurve,
       'speedCurveMid': speedCurveMid,
+      'smoothSlowMo': smoothSlowMo,
+      if (smoothSlowMoCachePath != null)
+        'smoothSlowMoCachePath': smoothSlowMoCachePath,
       'reversed': reversed,
       if (reversedCachePath != null) 'reversedCachePath': reversedCachePath,
       'privacyBlur': privacyBlur,
       if (privacyBlurCachePath != null) 'privacyBlurCachePath': privacyBlurCachePath,
+      'stabilize': stabilize,
+      'stabilizeLevel': stabilizeLevel,
+      if (stabilizeCachePath != null) 'stabilizeCachePath': stabilizeCachePath,
       'rotation': rotation,
       'flipHorizontal': flipHorizontal,
       'cropZoom': cropZoom,
@@ -362,6 +559,7 @@ class VideoClip {
       if (originalFileName != null) 'originalFileName': originalFileName,
       if (lane != 0) 'lane': lane,
       if (opacity != 1.0) 'opacity': opacity,
+      if (maskShape != 'none') 'maskShape': maskShape,
       if (isBroll) 'overlayX': overlayX,
       if (isBroll) 'overlayY': overlayY,
       if (isBroll) 'overlayScale': overlayScale,
@@ -369,6 +567,13 @@ class VideoClip {
         'keyframes': [for (final k in keyframes) k.toJson()],
       if (markers.isNotEmpty)
         'markers': [for (final m in markers) m.toJson()],
+      if (nestedProjectId != null) 'nestedProjectId': nestedProjectId,
+      if (personCutout) 'personCutout': personCutout,
+      if (personCutoutCachePath != null)
+        'personCutoutCachePath': personCutoutCachePath,
+      if (magicErase) 'magicErase': magicErase,
+      if (magicEraseCachePath != null)
+        'magicEraseCachePath': magicEraseCachePath,
     };
   }
 
@@ -383,12 +588,19 @@ class VideoClip {
     double? speed,
     String? speedCurve,
     double? speedCurveMid,
+    bool? smoothSlowMo,
+    String? smoothSlowMoCachePath,
+    bool clearSmoothSlowMoCachePath = false,
     bool? reversed,
     String? reversedCachePath,
     bool clearReversedCachePath = false,
     bool? privacyBlur,
     String? privacyBlurCachePath,
     bool clearPrivacyBlurCachePath = false,
+    bool? stabilize,
+    String? stabilizeLevel,
+    String? stabilizeCachePath,
+    bool clearStabilizeCachePath = false,
     int? rotation,
     bool? flipHorizontal,
     String? thumbnailPath,
@@ -406,11 +618,20 @@ class VideoClip {
     double? tint,
     int? lane,
     double? opacity,
+    String? maskShape,
     double? overlayX,
     double? overlayY,
     double? overlayScale,
     List<ClipTransformKeyframe>? keyframes,
     List<ClipMarker>? markers,
+    String? nestedProjectId,
+    bool clearNestedProjectId = false,
+    bool? personCutout,
+    String? personCutoutCachePath,
+    bool clearPersonCutoutCachePath = false,
+    bool? magicErase,
+    String? magicEraseCachePath,
+    bool clearMagicEraseCachePath = false,
   }) {
     var nextFilter = filter ?? this.filter;
     if (tint != null) {
@@ -426,6 +647,10 @@ class VideoClip {
       speed: speed ?? this.speed,
       speedCurve: speedCurve ?? this.speedCurve,
       speedCurveMid: speedCurveMid ?? this.speedCurveMid,
+      smoothSlowMo: smoothSlowMo ?? this.smoothSlowMo,
+      smoothSlowMoCachePath: clearSmoothSlowMoCachePath
+          ? null
+          : (smoothSlowMoCachePath ?? this.smoothSlowMoCachePath),
       reversed: reversed ?? this.reversed,
       reversedCachePath: clearReversedCachePath
           ? null
@@ -434,6 +659,11 @@ class VideoClip {
       privacyBlurCachePath: clearPrivacyBlurCachePath
           ? null
           : (privacyBlurCachePath ?? this.privacyBlurCachePath),
+      stabilize: stabilize ?? this.stabilize,
+      stabilizeLevel: stabilizeLevel ?? this.stabilizeLevel,
+      stabilizeCachePath: clearStabilizeCachePath
+          ? null
+          : (stabilizeCachePath ?? this.stabilizeCachePath),
       rotation: rotation ?? this.rotation,
       flipHorizontal: flipHorizontal ?? this.flipHorizontal,
       thumbnailPath: thumbnailPath ?? this.thumbnailPath,
@@ -453,11 +683,23 @@ class VideoClip {
       chromaKey: chromaKey ?? this.chromaKey,
       lane: lane ?? this.lane,
       opacity: opacity ?? this.opacity,
+      maskShape: maskShape ?? this.maskShape,
       overlayX: overlayX ?? this.overlayX,
       overlayY: overlayY ?? this.overlayY,
       overlayScale: overlayScale ?? this.overlayScale,
       keyframes: keyframes ?? this.keyframes,
       markers: markers ?? this.markers,
+      nestedProjectId: clearNestedProjectId
+          ? null
+          : (nestedProjectId ?? this.nestedProjectId),
+      personCutout: personCutout ?? this.personCutout,
+      personCutoutCachePath: clearPersonCutoutCachePath
+          ? null
+          : (personCutoutCachePath ?? this.personCutoutCachePath),
+      magicErase: magicErase ?? this.magicErase,
+      magicEraseCachePath: clearMagicEraseCachePath
+          ? null
+          : (magicEraseCachePath ?? this.magicEraseCachePath),
     );
   }
 

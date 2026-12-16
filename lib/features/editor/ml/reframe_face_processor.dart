@@ -21,11 +21,13 @@ class NoFaceDetectedException implements Exception {
 class ReframeFaceResult {
   const ReframeFaceResult({
     required this.faceCenterX,
+    required this.faceCenterY,
     required this.frameWidth,
     required this.frameHeight,
   });
 
   final double faceCenterX;
+  final double faceCenterY;
   final int frameWidth;
   final int frameHeight;
 }
@@ -80,6 +82,7 @@ class ReframeFaceProcessor {
 
       return ReframeFaceResult(
         faceCenterX: largest.boundingBox.center.dx,
+        faceCenterY: largest.boundingBox.center.dy,
         frameWidth: width,
         frameHeight: height,
       );

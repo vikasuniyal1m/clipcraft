@@ -17,6 +17,7 @@ class EditorAudioClipVolumePanel extends StatefulWidget {
     required this.onVolumeCommit,
     required this.onToggleMute,
     required this.onDenoise,
+    required this.onVoiceEnhance,
     required this.onLoop,
   });
 
@@ -27,6 +28,7 @@ class EditorAudioClipVolumePanel extends StatefulWidget {
   final ValueChanged<double> onVolumeCommit;
   final VoidCallback onToggleMute;
   final ValueChanged<bool> onDenoise;
+  final ValueChanged<bool> onVoiceEnhance;
   final ValueChanged<bool> onLoop;
 
   @override
@@ -81,7 +83,7 @@ class _EditorAudioClipVolumePanelState extends State<EditorAudioClipVolumePanel>
       title: isVoice ? 'Voice volume' : 'Volume',
       onBack: widget.onBack,
       onConfirm: widget.onConfirm,
-      height: 268,
+      height: 320,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
         child: SingleChildScrollView(
@@ -133,12 +135,22 @@ class _EditorAudioClipVolumePanelState extends State<EditorAudioClipVolumePanel>
                 ),
               ),
               _ToggleRow(
+                title: 'Voice Enhance',
+                subtitle: 'Clearer speech — EQ, denoise, loudness',
+                value: widget.track.voiceEnhance,
+                onChanged: widget.onVoiceEnhance,
+              ),
+              const SizedBox(height: 6),
+              _ToggleRow(
                 title: 'Denoise',
-                subtitle: isVoice
-                    ? 'Clear hums on this voice clip'
-                    : 'Clear hums on this clip',
+                subtitle: widget.track.voiceEnhance
+                    ? 'Off while Voice Enhance is on'
+                    : isVoice
+                        ? 'Clear hums on this voice clip'
+                        : 'Clear hums on this clip',
                 value: widget.track.denoise,
-                onChanged: widget.onDenoise,
+                onChanged:
+                    widget.track.voiceEnhance ? null : widget.onDenoise,
               ),
               const SizedBox(height: 6),
               _ToggleRow(
@@ -166,7 +178,7 @@ class _ToggleRow extends StatelessWidget {
   final String title;
   final String subtitle;
   final bool value;
-  final ValueChanged<bool> onChanged;
+  final ValueChanged<bool>? onChanged;
 
   @override
   Widget build(BuildContext context) {

@@ -159,6 +159,24 @@ void main() {
       );
       expect(
         ffmpegVisualEffectFilterSuffix(
+          const PreviewLook(visualEffect: 'ken_burns'),
+          width: 1080,
+          height: 1920,
+          durationSec: 4.0,
+        ),
+        allOf(contains('eval=frame'), contains('crop=1080:1920')),
+      );
+      expect(
+        ffmpegVisualEffectFilterSuffix(
+          const PreviewLook(visualEffect: 'pan_left'),
+          width: 1080,
+          height: 1920,
+          durationSec: 3.0,
+        ),
+        contains('crop=1080:1920'),
+      );
+      expect(
+        ffmpegVisualEffectFilterSuffix(
           const PreviewLook(visualEffect: 'motion_blur'),
         ),
         contains('tmix='),

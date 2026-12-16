@@ -67,12 +67,14 @@ class EditorToolActionTile extends StatelessWidget {
                 final gap = AdaptiveLayout.s(context, 6);
                 final labelHeight = _labelHeight(context, constraints.maxWidth);
                 var box = resolvedIcon;
+                final minBox = AdaptiveLayout.s(context, 20);
                 if (constraints.maxHeight.isFinite) {
-                  final room = constraints.maxHeight - labelHeight - gap;
+                  final room = (constraints.maxHeight - labelHeight - gap)
+                      .clamp(0.0, double.infinity);
                   if (room < box) box = room;
-                }
-                if (box < AdaptiveLayout.s(context, 20)) {
-                  box = AdaptiveLayout.s(context, 20);
+                  if (box < minBox && room >= minBox) box = minBox;
+                } else if (box < minBox) {
+                  box = minBox;
                 }
 
                 return Column(

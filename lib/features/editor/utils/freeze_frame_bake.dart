@@ -39,15 +39,24 @@ bool _isValidBake(File file) {
 }
 
 Future<bool> _runFfmpeg(String command) async {
+  final completer = Completer<bool>();
+  int? sessionId;
   try {
-    final session = await FFmpegKit.execute(command).timeout(
-      const Duration(seconds: 60),
-    );
-    final code = await session.getReturnCode();
-    return ReturnCode.isSuccess(code);
+    final session = await FFmpegKit.executeAsync(command, (completed) async {
+      final code = await completed.getReturnCode();
+      if (!completer.isCompleted) {
+        completer.complete(ReturnCode.isSuccess(code));
+      }
+    });
+    sessionId = session.getSessionId();
+    return await completer.future.timeout(const Duration(seconds: 60));
   } on TimeoutException {
     try {
-      await FFmpegKit.cancel();
+      if (sessionId != null) {
+        await FFmpegKit.cancel(sessionId);
+      } else {
+        await FFmpegKit.cancel();
+      }
     } catch (_) {}
     return false;
   } catch (_) {

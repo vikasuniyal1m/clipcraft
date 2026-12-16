@@ -1,4 +1,4 @@
-/// Canvas alignment snap for freestyle collage items (normalized 0..1).
+// Canvas alignment snap for freestyle collage items (normalized 0..1).
 
 class SnapResult {
   const SnapResult({

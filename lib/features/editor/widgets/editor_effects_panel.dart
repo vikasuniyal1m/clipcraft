@@ -1,5 +1,7 @@
 // InShot-style effects browser: category pills + square thumbnail gallery.
 
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../../../core/theme/editor_home_theme.dart';
@@ -15,12 +17,16 @@ class EditorEffectsPanel extends StatefulWidget {
     required this.onConfirm,
     required this.onCancel,
     this.committedId,
+    this.committedIntensity = 1.0,
+    this.onIntensityPreview,
   });
 
   final ValueChanged<String?> onPreview;
-  final ValueChanged<String> onConfirm;
+  final void Function(String id, double intensity) onConfirm;
   final VoidCallback onCancel;
   final String? committedId;
+  final double committedIntensity;
+  final ValueChanged<double>? onIntensityPreview;
 
   @override
   State<EditorEffectsPanel> createState() => _EditorEffectsPanelState();
@@ -29,11 +35,13 @@ class EditorEffectsPanel extends StatefulWidget {
 class _EditorEffectsPanelState extends State<EditorEffectsPanel> {
   String _category = visualEffectCategories.first;
   String? _picked;
+  late double _intensity;
 
   @override
   void initState() {
     super.initState();
     _picked = widget.committedId;
+    _intensity = widget.committedIntensity.clamp(0.0, 1.0);
     // Open the category that contains the committed effect.
     final id = widget.committedId;
     if (id != null && id.isNotEmpty && id != 'none') {
@@ -76,7 +84,7 @@ class _EditorEffectsPanelState extends State<EditorEffectsPanel> {
         widget.onCancel();
       },
       onConfirm: () {
-        widget.onConfirm(_picked ?? 'none');
+        widget.onConfirm(_picked ?? 'none', _intensity);
       },
       height: null,
       child: Column(
@@ -124,11 +132,48 @@ class _EditorEffectsPanelState extends State<EditorEffectsPanel> {
             ),
           ),
           const SizedBox(height: 8),
+          if ((_picked ?? 'none') != 'none') ...[
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Row(
+                children: [
+                  Text(
+                    'Intensity',
+                    style: TextStyle(
+                      color: home.brandTextColor,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const Spacer(),
+                  Text(
+                    '${(_intensity * 100).round()}%',
+                    style: TextStyle(
+                      color: home.actionLabelColor,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Slider(
+              value: _intensity,
+              min: 0,
+              max: 1,
+              onChanged: (v) {
+                setState(() => _intensity = v);
+                widget.onIntensityPreview?.call(v);
+              },
+            ),
+          ],
           // Square thumbs — side = available height (compact dock).
           Expanded(
             child: LayoutBuilder(
               builder: (context, constraints) {
-                final side = constraints.maxHeight.clamp(72.0, 104.0);
+                final side = constraints.maxHeight <= 0
+                    ? 0.0
+                    : math.min(constraints.maxHeight, 104.0);
                 return Align(
                   alignment: Alignment.topLeft,
                   child: SizedBox(

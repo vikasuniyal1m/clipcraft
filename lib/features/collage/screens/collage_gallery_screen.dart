@@ -126,7 +126,13 @@ class _CollageGalleryScreenState extends ConsumerState<CollageGalleryScreen> {
         final file = await asset.file;
         if (file == null) continue;
         notifier.setImageAt(i, file.path);
-        notifier.setTransformAt(i, _transformFor(asset));
+        final manualTransform = _transforms[asset.id];
+        if (manualTransform != null) {
+          notifier.setTransformAt(
+            i,
+            manualTransform.copyWith(userAdjusted: true),
+          );
+        }
       }
       if (!mounted) return;
       context.pushReplacement(AppRoutes.collageEditor);

@@ -2,6 +2,7 @@
 
 import '../api/api_result.dart';
 import 'ai_env.dart';
+import 'ask_ai_router.dart';
 import 'caption_share_pack.dart';
 import 'genkit_client.dart';
 import 'genkit_flows.dart';
@@ -65,18 +66,38 @@ class LlmRepository {
     return flows.rewriteHooks(lines);
   }
 
-  /// Maps a short chat request to an editor action id.
+  /// Maps a short chat request to an editor action id, falling back cleanly to
+  /// offline keyword routing when cloud AI is unconfigured or unreachable.
   Future<Result<({String action, String detail})>> suggestEditorAction(
     String userMessage,
   ) async {
+    final cleaned = GenkitClient.sanitizePromptInput(userMessage, maxLength: 500);
+    if (cleaned.isEmpty) {
+      return const Failure(
+        message: 'Type what you want to do first.',
+        code: 'LLM_EMPTY_PROMPT',
+      );
+    }
     final flows = _aiFlows;
     if (flows == null) {
+      final local = routeAskAiByKeywords(cleaned);
+      if (local != null) {
+        return Success((action: local.action, detail: local.detail));
+      }
       return const Failure(
-        message: _notConfiguredMessage,
+        message:
+            'Cloud AI is not configured. Try keywords like “add captions”, “remove silence”, or “split on beats”.',
         code: 'LLM_NOT_CONFIGURED',
       );
     }
-    return flows.suggestEditorAction(userMessage);
+    final result = await flows.suggestEditorAction(cleaned);
+    if (result is Failure) {
+      final local = routeAskAiByKeywords(cleaned);
+      if (local != null) {
+        return Success((action: local.action, detail: local.detail));
+      }
+    }
+    return result;
   }
 
   /// Story pack from photo labels / cell captions (collage / multi-photo).

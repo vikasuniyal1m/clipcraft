@@ -209,6 +209,9 @@ Future<String> exportCollageProject(
     );
   }
 
+  // Reference preview width (~360 logical px) so exported text size, pill
+  // padding, stroke, and drop shadow match the live collage canvas 1:1.
+  final textPreviewScale = width / 360.0;
   for (final text in project.textLayers) {
     final overlay = await rasterizeTextLayer(
       layer: text,
@@ -216,6 +219,8 @@ Future<String> exportCollageProject(
       outputHeight: height.round(),
       canvasWidth: width.round(),
       canvasHeight: height.round(),
+      pixelRatio: 1.0,
+      previewScale: textPreviewScale,
     );
     if (overlay == null) continue;
     await _drawCollageOverlay(
@@ -226,6 +231,8 @@ Future<String> exportCollageProject(
       rotationDegrees: text.rotation,
       canvasWidth: width.round(),
       canvasHeight: height.round(),
+      alignment: text.alignment,
+      useAlignBounds: true,
     );
   }
 
@@ -300,9 +307,44 @@ void _paintCollageDoodle(
   canvas.restore();
 }
 
+/// Computes the canvas center point for a rasterized text/sticker overlay.
+///
+/// When [useAlignBounds] is true (text overlays), matches Flutter's
+/// `Align(alignment: Alignment(x, y))` + `FractionalTranslation` used by
+/// `TransformableTextLayer` so exported captions sit in the exact same
+/// safe-zone position without clipping off canvas edges.
+ui.Offset computeOverlayExportCenter({
+  required double x,
+  required double y,
+  required double overlayWidth,
+  required double overlayHeight,
+  required double canvasWidth,
+  required double canvasHeight,
+  String alignment = 'center',
+  bool useAlignBounds = false,
+}) {
+  if (!useAlignBounds) {
+    return ui.Offset(
+      (x + 1) / 2 * canvasWidth,
+      (y + 1) / 2 * canvasHeight,
+    );
+  }
+  final alignOffsetX = switch (alignment) {
+    'left' => overlayWidth * 0.5,
+    'right' => -overlayWidth * 0.5,
+    _ => 0.0,
+  };
+  final centerX =
+      (x + 1) / 2 * (canvasWidth - overlayWidth) +
+      overlayWidth / 2 +
+      alignOffsetX;
+  final centerY =
+      (y + 1) / 2 * (canvasHeight - overlayHeight) + overlayHeight / 2;
+  return ui.Offset(centerX, centerY);
+}
+
 /// Draws a rasterized text/sticker overlay centered at normalized ([x],[y])
-/// in -1..1 space (matches [TextLayer]/[StickerLayer] position convention),
-/// same as `photo_exporter.dart`'s own `_drawOverlay`.
+/// in -1..1 space (matches [TextLayer]/[StickerLayer] position convention).
 Future<void> _drawCollageOverlay({
   required ui.Canvas canvas,
   required RasterizedOverlay overlay,
@@ -311,16 +353,26 @@ Future<void> _drawCollageOverlay({
   required int rotationDegrees,
   required int canvasWidth,
   required int canvasHeight,
+  String alignment = 'center',
+  bool useAlignBounds = false,
 }) async {
   final codec = await ui.instantiateImageCodec(overlay.pngBytes);
   final frame = await codec.getNextFrame();
   final image = frame.image;
 
-  final centerX = (x + 1) / 2 * canvasWidth;
-  final centerY = (y + 1) / 2 * canvasHeight;
+  final center = computeOverlayExportCenter(
+    x: x,
+    y: y,
+    overlayWidth: image.width.toDouble(),
+    overlayHeight: image.height.toDouble(),
+    canvasWidth: canvasWidth.toDouble(),
+    canvasHeight: canvasHeight.toDouble(),
+    alignment: alignment,
+    useAlignBounds: useAlignBounds,
+  );
 
   canvas.save();
-  canvas.translate(centerX, centerY);
+  canvas.translate(center.dx, center.dy);
   if (rotationDegrees != 0) {
     canvas.rotate(rotationDegrees * math.pi / 180);
   }
@@ -328,6 +380,108 @@ Future<void> _drawCollageOverlay({
   canvas.drawImage(image, ui.Offset.zero, ui.Paint());
   canvas.restore();
   image.dispose();
+}
+
+/// Computes the effective width/height aspect ratio of cell [index] in
+/// [project], matching [exportCollageProject] and the live collage canvas.
+double computeCollageCellAspect(CollageProject project, int index) {
+  if (index < 0 || index >= project.layout.cells.length) {
+    return project.canvasRatio;
+  }
+  final cell = project.layout.cells[index];
+  final ratio = project.canvasRatio <= 0 ? 1.0 : project.canvasRatio;
+  // Reference preview canvas size (~360px wide) so inner/outer spacing
+  // proportions match the on-screen collage grid closely.
+  const refW = 360.0;
+  final refH = refW / ratio;
+  final outer = project.outerSpacing.clamp(
+    0.0,
+    math.min(refW, refH) / 2 - 1,
+  );
+  final gridW = refW - outer * 2;
+  final gridH = refH - outer * 2;
+  final half = project.spacing / 2;
+  final cellW = math.max(1.0, cell.width * gridW - half * 2);
+  final cellH = math.max(1.0, cell.height * gridH - half * 2);
+  return cellW / cellH;
+}
+
+/// Computes a smart face/subject-priority [CollageCellTransform] for a cell of
+/// aspect ratio [cellAspect] displaying a source photo of size
+/// ([imageWidth] x [imageHeight]).
+///
+/// - Scales the photo to fill the cell cleanly (`coverScale / containScale`,
+///   clamped to `1.0..6.0`) so narrow vertical strips and wide horizontal slots
+///   have no awkward letterbox bars.
+/// - Centers the detected face bounding box (or upper-center subject heuristic
+///   when [faceCenterX]/[faceCenterY] are null or [hasFace] is false) inside
+///   the visible frame with safe headroom, while clamping pan shifts so photo
+///   edges never pull inside the cell leaving blank gaps.
+/// - Exact inverse of both `_CollageCellTile` (live preview) and
+///   [exportCollageProject] (file export), guaranteeing WYSIWYG parity.
+CollageCellTransform computeSmartCellTransform({
+  required double imageWidth,
+  required double imageHeight,
+  required double cellAspect,
+  double? faceCenterX,
+  double? faceCenterY,
+  double faceWidth = 0.0,
+  double faceHeight = 0.0,
+  bool hasFace = true,
+  double minScale = 1.0,
+}) {
+  if (imageWidth <= 0 || imageHeight <= 0 || cellAspect <= 0) {
+    return CollageCellTransform.identity;
+  }
+
+  final drawWidth = cellAspect;
+  const drawHeight = 1.0;
+  final containScale = math.min(
+    drawWidth / imageWidth,
+    drawHeight / imageHeight,
+  );
+  final coverScale = math.max(
+    drawWidth / imageWidth,
+    drawHeight / imageHeight,
+  );
+  final fillScale = (coverScale / containScale).clamp(1.0, 6.0);
+  final targetScale = math.max(fillScale, minScale).clamp(1.0, 6.0);
+
+  final dispScale = containScale * targetScale;
+  final dispWidth = imageWidth * dispScale;
+  final dispHeight = imageHeight * dispScale;
+
+  final subjectX = faceCenterX ?? (imageWidth * 0.5);
+  final subjectY = faceCenterY ?? (imageHeight * 0.36);
+
+  // Subtle upward headroom bias when a face is present so forehead/hair stay
+  // comfortably inside the top edge rather than sitting tight against it.
+  final headroomBiasY = hasFace ? -0.04 * drawHeight : 0.0;
+  final desiredShiftX = -(subjectX - imageWidth / 2) * dispScale;
+  final desiredShiftY =
+      -(subjectY - imageHeight / 2) * dispScale + headroomBiasY;
+
+  // Never pan past the image's own edges (keeps zero blank margin gaps).
+  final maxShiftX = math.max(0.0, (dispWidth - drawWidth) / 2);
+  final maxShiftY = math.max(0.0, (dispHeight - drawHeight) / 2);
+  final shiftX = desiredShiftX.clamp(-maxShiftX, maxShiftX);
+  final shiftY = desiredShiftY.clamp(-maxShiftY, maxShiftY);
+
+  if (targetScale <= 1.0001) {
+    return const CollageCellTransform(scale: 1.0, userAdjusted: false);
+  }
+
+  final panDenomX = (targetScale - 1) / 2 * drawWidth;
+  final panDenomY = (targetScale - 1) / 2 * drawHeight;
+  final panX = panDenomX == 0 ? 0.0 : shiftX / panDenomX;
+  final panY = panDenomY == 0 ? 0.0 : shiftY / panDenomY;
+
+  return CollageCellTransform(
+    scale: targetScale,
+    panX: panX,
+    panY: panY,
+    userAdjusted: false,
+  );
 }
 
 /// Inverse of this file's own cell-drawing math (`containScale`/`shiftX`/

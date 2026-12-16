@@ -23,7 +23,7 @@ bool clipsAreContinuous({
 }) {
   if (next == null) return false;
   if (current.id == next.id) return false;
-  if (current.playsReversedBake || next.playsReversedBake) return false;
+  if (current.playsTrimmedBake || next.playsTrimmedBake) return false;
   if (current.reversed || next.reversed) return false;
   if (current.playbackSourcePath != next.playbackSourcePath) return false;
   if (current.hasExportTransition) return false;

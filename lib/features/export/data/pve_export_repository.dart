@@ -4,11 +4,11 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 import 'package:pro_video_editor/pro_video_editor.dart' as pve;
 import 'package:sentry_flutter/sentry_flutter.dart';
 
 import '../../../core/api/api_result.dart';
+import '../../../core/services/cache_cleanup_service.dart';
 import '../../projects/models/editor_project.dart';
 import '../models/export_settings.dart';
 import '../utils/export_cleanup.dart';
@@ -180,11 +180,10 @@ class PveExportRepository implements IExportRepository {
   }
 
   Future<Directory> _createWorkDir(String projectId) async {
-    final docs = await getApplicationDocumentsDirectory();
+    final exportsRoot = await editorExportsRootDirectory();
     final dir = Directory(
       p.join(
-        docs.path,
-        'editor_exports',
+        exportsRoot.path,
         projectId,
         'pve_${DateTime.now().millisecondsSinceEpoch}',
       ),
@@ -192,7 +191,7 @@ class PveExportRepository implements IExportRepository {
     if (!dir.existsSync()) {
       await dir.create(recursive: true);
     }
-    unawaited(pruneOldExports(Directory(p.join(docs.path, 'editor_exports'))));
+    unawaited(pruneOldExports(exportsRoot));
     return dir;
   }
 }

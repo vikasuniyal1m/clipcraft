@@ -89,9 +89,12 @@ class _RecentProjectCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final home = context.editorHomeTheme;
     final textTheme = Theme.of(context).textTheme;
-    final thumb = project.videoClips.isNotEmpty
-        ? project.videoClips.first.thumbnailPath
-        : null;
+    final cover = project.coverThumbnailPath?.trim();
+    final thumb = (cover != null && cover.isNotEmpty)
+        ? cover
+        : (project.videoClips.isNotEmpty
+            ? project.videoClips.first.thumbnailPath
+            : null);
     final thumbFile =
         thumb != null && thumb.isNotEmpty ? File(thumb) : null;
     final hasThumb = thumbFile != null && _exists(thumbFile.path);

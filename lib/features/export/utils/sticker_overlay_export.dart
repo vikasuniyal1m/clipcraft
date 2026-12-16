@@ -7,6 +7,7 @@ import 'package:dio/dio.dart';
 import 'package:path/path.dart' as p;
 
 import '../../projects/models/sticker_layer.dart';
+import 'motion_track_export.dart';
 import 'pve_render_mapper.dart';
 
 /// True when [layer] needs a file/network overlay (not emoji drawtext).
@@ -95,8 +96,19 @@ class StickerOverlayInput {
     );
     final w = layout.size.width.round().clamp(8, outputWidth);
     final h = layout.size.height.round().clamp(8, outputHeight);
-    final x = layout.offset.dx.round();
-    final y = layout.offset.dy.round();
+    final trackedXy = layer.motionTrackPoints.isEmpty
+        ? null
+        : buildMotionTrackedOverlayXy(
+            points: layer.motionTrackPoints,
+            baseX: layer.x,
+            baseY: layer.y,
+            outputWidth: outputWidth,
+            outputHeight: outputHeight,
+            overlayWidth: w.toDouble(),
+            overlayHeight: h.toDouble(),
+          );
+    final x = trackedXy?.x ?? '${layout.offset.dx.round()}';
+    final y = trackedXy?.y ?? '${layout.offset.dy.round()}';
     final startSec = layer.timelineStartMs / 1000.0;
     final endSec = layer.timelineEndMs / 1000.0;
     final opacity = layer.opacity.clamp(0.0, 1.0);

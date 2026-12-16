@@ -19,6 +19,9 @@ String formatSrtTimestamp(int totalMs) {
 }
 
 /// Builds SRT body from caption [TextLayer]s (ignores hand-typed text).
+///
+/// When a layer has karaoke [TextLayer.words], emits one cue per word for
+/// tighter timing; otherwise one cue for the whole line.
 String buildSrtFromCaptionLayers(List<TextLayer> layers) {
   final captions = [
     for (final layer in layers)
@@ -26,14 +29,34 @@ String buildSrtFromCaptionLayers(List<TextLayer> layers) {
   ]..sort((a, b) => a.timelineStartMs.compareTo(b.timelineStartMs));
 
   final buffer = StringBuffer();
-  for (var i = 0; i < captions.length; i++) {
-    final layer = captions[i];
-    final start = layer.timelineStartMs + layer.trimStartMs;
-    final end = layer.timelineStartMs + layer.effectiveTrimEndMs;
+  var index = 0;
+  for (final layer in captions) {
+    final base = layer.timelineStartMs;
+    if (layer.words.isNotEmpty) {
+      for (final word in layer.words) {
+        final text = word.text.trim();
+        if (text.isEmpty) continue;
+        final start = base + word.startMs;
+        final end = base + word.endMs;
+        if (end <= start) continue;
+        index += 1;
+        if (buffer.isNotEmpty) buffer.writeln();
+        buffer
+          ..writeln('$index')
+          ..writeln(
+            '${formatSrtTimestamp(start)} --> ${formatSrtTimestamp(end)}',
+          )
+          ..writeln(text);
+      }
+      continue;
+    }
+    final start = base + layer.trimStartMs;
+    final end = base + layer.effectiveTrimEndMs;
     if (end <= start) continue;
+    index += 1;
     if (buffer.isNotEmpty) buffer.writeln();
     buffer
-      ..writeln('${i + 1}')
+      ..writeln('$index')
       ..writeln(
         '${formatSrtTimestamp(start)} --> ${formatSrtTimestamp(end)}',
       )

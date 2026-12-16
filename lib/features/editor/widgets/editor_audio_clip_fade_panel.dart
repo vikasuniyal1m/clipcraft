@@ -38,9 +38,11 @@ class EditorAudioClipFadePanel extends StatelessWidget {
       onBack: onBack,
       onConfirm: onConfirm,
       height: 188,
-      child: Padding(
+      child: SingleChildScrollView(
+        physics: const ClampingScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(14, 0, 14, 4),
         child: Column(
+          mainAxisSize: MainAxisSize.min,
           children: [
             _FadeRow(
               title: 'Fade in',

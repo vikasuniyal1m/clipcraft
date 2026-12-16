@@ -11,8 +11,11 @@ enum EditorVideoClipAction {
   reverse,
   rotate,
   cutout,
+  personCutout,
+  magicErase,
   reframe,
   privacyBlur,
+  stabilize,
   split,
   freeze,
   duplicate,
@@ -37,10 +40,16 @@ class EditorVideoClipPanel extends StatelessWidget {
     this.rotateSelected = false,
     this.cutoutSelected = false,
     this.cutoutActive = false,
+    this.personCutout = false,
+    this.personCutoutBusy = false,
+    this.magicErase = false,
+    this.magicEraseBusy = false,
     this.freezeBusy = false,
     this.reframeBusy = false,
     this.privacyBlur = false,
     this.privacyBlurBusy = false,
+    this.stabilize = false,
+    this.stabilizeBusy = false,
     this.isBroll = false,
     this.keyframeCount = 0,
   });
@@ -66,6 +75,18 @@ class EditorVideoClipPanel extends StatelessWidget {
   /// Whether the clip already has background removal turned on.
   final bool cutoutActive;
 
+  /// ML person BG remove toggle.
+  final bool personCutout;
+
+  /// True while ML person cutout bake is running.
+  final bool personCutoutBusy;
+
+  /// Magic erase heal toggle.
+  final bool magicErase;
+
+  /// True while magic-erase frame grab / bake is running.
+  final bool magicEraseBusy;
+
   /// True while a freeze-frame bake is running.
   final bool freezeBusy;
 
@@ -77,6 +98,12 @@ class EditorVideoClipPanel extends StatelessWidget {
 
   /// True while a privacy-blur bake is running.
   final bool privacyBlurBusy;
+
+  /// Whether Stabilize is currently enabled on the selected clip.
+  final bool stabilize;
+
+  /// True while a stabilize bake is running.
+  final bool stabilizeBusy;
 
   /// Whether the clip is on the B-roll / overlay lane.
   final bool isBroll;
@@ -120,6 +147,26 @@ class EditorVideoClipPanel extends StatelessWidget {
         selected: cutoutSelected || cutoutActive,
       ),
       (
+        id: EditorVideoClipAction.personCutout,
+        label: personCutoutBusy
+            ? '…'
+            : (personCutout ? 'Person On' : 'Person BG'),
+        icon: Icons.person_outline_rounded,
+        color: const Color(0xFF06B6D4),
+        enabled: !personCutoutBusy,
+        selected: personCutout,
+      ),
+      (
+        id: EditorVideoClipAction.magicErase,
+        label: magicEraseBusy
+            ? '…'
+            : (magicErase ? 'Erase On' : 'Magic Erase'),
+        icon: Icons.auto_fix_off_rounded,
+        color: const Color(0xFFF43F5E),
+        enabled: !magicEraseBusy,
+        selected: magicErase,
+      ),
+      (
         id: EditorVideoClipAction.reframe,
         label: reframeBusy ? '…' : 'Reframe',
         icon: Icons.center_focus_strong_rounded,
@@ -134,6 +181,16 @@ class EditorVideoClipPanel extends StatelessWidget {
         color: const Color(0xFF64748B),
         enabled: !privacyBlurBusy,
         selected: privacyBlur,
+      ),
+      (
+        id: EditorVideoClipAction.stabilize,
+        label: stabilizeBusy
+            ? '…'
+            : (stabilize ? 'Stable' : 'Stabilize'),
+        icon: Icons.motion_photos_on_rounded,
+        color: const Color(0xFF14B8A6),
+        enabled: !stabilizeBusy,
+        selected: stabilize,
       ),
       (
         id: EditorVideoClipAction.split,

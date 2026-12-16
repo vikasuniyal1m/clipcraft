@@ -77,20 +77,25 @@ class _EditorTransitionPanelState extends State<EditorTransitionPanel> {
         );
       },
       height: 200,
-      child: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 0, 12, 2),
-            child: Text(
-              widget.pairLabel,
-              style: TextStyle(fontSize: 11, color: home.actionLabelColor),
+      child: SingleChildScrollView(
+        physics: const ClampingScrollPhysics(),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 2),
+              child: Text(
+                widget.pairLabel,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 11, color: home.actionLabelColor),
+              ),
             ),
-          ),
-          SizedBox(
-            height: 84,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.fromLTRB(10, 8, 10, 4),
+            SizedBox(
+              height: 84,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.fromLTRB(10, 4, 10, 4),
               itemCount: clipTransitionCatalog.length,
               separatorBuilder: (_, _) => const SizedBox(width: 8),
               itemBuilder: (context, index) {
@@ -194,6 +199,7 @@ class _EditorTransitionPanelState extends State<EditorTransitionPanel> {
             ),
           ),
         ],
+        ),
       ),
     );
   }

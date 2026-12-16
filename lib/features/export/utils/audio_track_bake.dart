@@ -22,9 +22,11 @@ bool audioTrackNeedsPveBake(
   final speed = track.speed <= 0 ? 1.0 : track.speed;
   if ((speed - 1.0).abs() > 0.01) return true;
   if (track.fadeInMs > 0 || track.fadeOutMs > 0) return true;
-  if (track.denoise) return true;
+  if (track.denoise || track.voiceEnhance) return true;
   if (track.pitchSemitones.abs() > 0.05) return true;
   if (track.bassBoost > 0.02) return true;
+  if (track.midBoost > 0.02 || track.trebleBoost > 0.02) return true;
+  if (track.loudnessNormalize) return true;
   if (track.voiceEffect != 'none') return true;
   if (trackShouldDuck(track, duckWindows, videoEndMs: videoEndMs)) return true;
   return false;
@@ -135,10 +137,12 @@ Future<bool> bakeAudioTrackForPve({
   return File(outputPath).existsSync();
 }
 
-/// Extracts + denoises original audio from a video clip for PVE.
+/// Extracts + cleans original audio from a video clip for PVE.
 Future<bool> bakeOriginalClipAudio({
   required VideoClip clip,
   required String outputPath,
+  bool denoise = true,
+  bool voiceEnhance = false,
 }) async {
   final input = clip.sourcePath.trim();
   if (input.isEmpty || !File(input).existsSync()) return false;
@@ -147,11 +151,18 @@ Future<bool> bakeOriginalClipAudio({
   if (clip.trimmedSourceDurationMs <= 0) return false;
 
   final speed = videoClipAverageSpeed(clip);
+  final fx = originalAudioFxFilter(
+    denoise: denoise,
+    voiceEnhance: voiceEnhance,
+  );
   final parts = <String>[
-    kDenoiseAudioFilter,
+    if (fx != null) fx,
     if (clip.reversed) 'areverse',
     if ((speed - 1.0).abs() > 0.01) buildAtempoChain(speed),
   ];
+  if (parts.isEmpty) {
+    parts.add('anull');
+  }
 
   final command = [
     '-y',
@@ -177,12 +188,16 @@ Future<bool> bakeOriginalClipAudio({
   return File(outputPath).existsSync();
 }
 
-/// Preview-only bake: denoise / pitch / bass (speed + fade stay live).
+/// Preview-only bake: denoise / enhance / pitch / bass (speed + fade stay live).
 bool audioTrackNeedsPreviewFx(AudioTrack track) {
   if (track.muted || track.visibleDurationMs <= 0) return false;
   return track.denoise ||
+      track.voiceEnhance ||
       track.pitchSemitones.abs() > 0.05 ||
-      track.bassBoost > 0.02;
+      track.bassBoost > 0.02 ||
+      track.midBoost > 0.02 ||
+      track.trebleBoost > 0.02 ||
+      track.loudnessNormalize;
 }
 
 /// Writes a denoised/pitched/bass-boosted copy for editor preview.
@@ -195,9 +210,13 @@ Future<String?> bakePreviewAudioFx({
   if (input.isEmpty || !File(input).existsSync()) return null;
 
   final key =
-      '${track.id}_${track.denoise}_${track.pitchSemitones.toStringAsFixed(2)}_'
-      '${track.bassBoost.toStringAsFixed(2)}_${track.trimStartMs}_'
-      '${track.effectiveTrimEndMs}';
+      '${track.id}_${track.denoise}_${track.voiceEnhance}_'
+      '${track.pitchSemitones.toStringAsFixed(2)}_'
+      '${track.bassBoost.toStringAsFixed(2)}_'
+      '${track.midBoost.toStringAsFixed(2)}_'
+      '${track.trebleBoost.toStringAsFixed(2)}_'
+      '${track.loudnessNormalize}_'
+      '${track.trimStartMs}_${track.effectiveTrimEndMs}';
   final safe = key.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
   final outputPath = p.join(workDir.path, 'preview_fx_$safe.m4a');
   final existing = File(outputPath);

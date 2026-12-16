@@ -1,5 +1,7 @@
 // Canvas preview frame — aspect box + scale/pan of media inside.
 
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 
 import '../../../core/constants/app_constants.dart';
@@ -73,8 +75,7 @@ class EditorCanvasFrame extends StatelessWidget {
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    // Letterbox / empty: solid black, matching real editor apps.
-                    const ColoredBox(color: Colors.black),
+                    _CanvasLetterboxBackground(canvas: canvas, child: child),
                     Transform.translate(
                       offset: Offset(panX, panY),
                       filterQuality: FilterQuality.high,
@@ -128,4 +129,55 @@ BoxDecoration editorCanvasDecoration(BuildContext context) {
       color: home.cardShadowColor.withValues(alpha: 0.4),
     ),
   );
+}
+
+class _CanvasLetterboxBackground extends StatelessWidget {
+  const _CanvasLetterboxBackground({
+    required this.canvas,
+    required this.child,
+  });
+
+  final ProjectCanvas canvas;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final fill = canvas.backgroundFill;
+    if (fill == 'blur') {
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          Transform.scale(
+            scale: 1.35,
+            child: ImageFiltered(
+              imageFilter: ui.ImageFilter.blur(sigmaX: 22, sigmaY: 22),
+              child: child,
+            ),
+          ),
+          ColoredBox(color: Colors.black.withValues(alpha: 0.28)),
+        ],
+      );
+    }
+    if (fill == 'gradient') {
+      return DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              _hexColor(canvas.backgroundColor),
+              _hexColor(canvas.backgroundColorB),
+            ],
+          ),
+        ),
+      );
+    }
+    return ColoredBox(color: _hexColor(canvas.backgroundColor));
+  }
+}
+
+Color _hexColor(String hex) {
+  var cleaned = hex.replaceFirst('#', '');
+  if (cleaned.length == 6) cleaned = 'FF$cleaned';
+  return Color(int.tryParse(cleaned, radix: 16) ?? 0xFF000000);
 }

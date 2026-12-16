@@ -116,4 +116,50 @@ class LutCube {
     final c1 = lerp3(c01, c11, fg);
     return lerp3(c0, c1, fb);
   }
+
+  /// Approximate 5×4 ColorFilter matrix for live preview (export still uses lut3d).
+  ///
+  /// Fits a linear map through black / primaries / white samples of this LUT.
+  List<double> approximateColorMatrix() {
+    final black = map(0, 0, 0);
+    final red = map(1, 0, 0);
+    final green = map(0, 1, 0);
+    final blue = map(0, 0, 1);
+    // Column-major-ish Flutter ColorFilter.matrix layout:
+    // [ R.r R.g R.b R.a R.off
+    //   G.r G.g G.b G.a G.off
+    //   B.r B.g B.b B.a B.off
+    //   A.r A.g A.b A.a A.off ]
+    return <double>[
+      red.$1 - black.$1, green.$1 - black.$1, blue.$1 - black.$1, 0, black.$1,
+      red.$2 - black.$2, green.$2 - black.$2, blue.$2 - black.$2, 0, black.$2,
+      red.$3 - black.$3, green.$3 - black.$3, blue.$3 - black.$3, 0, black.$3,
+      0, 0, 0, 1, 0,
+    ];
+  }
+}
+
+/// Caches approx matrices so preview does not re-parse .cube every frame.
+abstract final class LutPreviewCache {
+  static final Map<String, List<double>> _matrixByPath = {};
+
+  static Future<List<double>?> matrixForPath(String? path) async {
+    final p = path?.trim();
+    if (p == null || p.isEmpty) return null;
+    final hit = _matrixByPath[p];
+    if (hit != null) return hit;
+    try {
+      final cube = await LutCube.loadFile(p);
+      final matrix = cube.approximateColorMatrix();
+      _matrixByPath[p] = matrix;
+      return matrix;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static void invalidate(String? path) {
+    final p = path?.trim();
+    if (p != null) _matrixByPath.remove(p);
+  }
 }

@@ -17,6 +17,8 @@ class ProjectCanvas {
     required this.width,
     required this.height,
     this.backgroundColor = '#000000',
+    this.backgroundColorB = '#1A1A2E',
+    this.backgroundFill = 'color',
     this.contentScale = 0,
     this.contentOffsetX = 0,
     this.contentOffsetY = 0,
@@ -46,6 +48,8 @@ class ProjectCanvas {
       width: json['width'] as int? ?? preset.width,
       height: json['height'] as int? ?? preset.height,
       backgroundColor: json['backgroundColor'] as String? ?? '#000000',
+      backgroundColorB: json['backgroundColorB'] as String? ?? '#1A1A2E',
+      backgroundFill: json['backgroundFill'] as String? ?? 'color',
       contentScale: scale.clamp(-50, 50),
       contentOffsetX: (json['contentOffsetX'] as num?)?.toDouble() ?? 0,
       contentOffsetY: (json['contentOffsetY'] as num?)?.toDouble() ?? 0,
@@ -64,6 +68,12 @@ class ProjectCanvas {
 
   /// Hex background behind letterboxed video (e.g. `#000000`).
   final String backgroundColor;
+
+  /// Second gradient stop when [backgroundFill] is `gradient`.
+  final String backgroundColorB;
+
+  /// Letterbox fill: `color` · `blur` · `gradient`.
+  final String backgroundFill;
 
   /// InShot-style size slider (−50 … +50). `0` = default fit.
   final int contentScale;
@@ -90,6 +100,8 @@ class ProjectCanvas {
       'width': width,
       'height': height,
       'backgroundColor': backgroundColor,
+      'backgroundColorB': backgroundColorB,
+      'backgroundFill': backgroundFill,
       'contentScale': contentScale,
       'contentOffsetX': contentOffsetX,
       'contentOffsetY': contentOffsetY,
@@ -103,6 +115,8 @@ class ProjectCanvas {
     int? width,
     int? height,
     String? backgroundColor,
+    String? backgroundColorB,
+    String? backgroundFill,
     int? contentScale,
     double? contentOffsetX,
     double? contentOffsetY,
@@ -110,11 +124,17 @@ class ProjectCanvas {
   }) {
     final nextPreset = preset ?? this.preset;
     final fit = contentFit ?? this.contentFit;
+    final fill = backgroundFill ?? this.backgroundFill;
     return ProjectCanvas(
       preset: nextPreset,
       width: width ?? (preset != null ? nextPreset.width : this.width),
       height: height ?? (preset != null ? nextPreset.height : this.height),
       backgroundColor: backgroundColor ?? this.backgroundColor,
+      backgroundColorB: backgroundColorB ?? this.backgroundColorB,
+      backgroundFill: switch (fill) {
+        'blur' || 'gradient' || 'color' => fill,
+        _ => 'color',
+      },
       contentScale: (contentScale ?? this.contentScale).clamp(-50, 50),
       contentOffsetX:
           (contentOffsetX ?? this.contentOffsetX).clamp(-1.0, 1.0),
@@ -144,8 +164,12 @@ class EditorProject {
     this.originalAudioVolume = 1.0,
     this.originalAudioMuted = false,
     this.originalAudioDenoise = false,
+    this.originalAudioVoiceEnhance = false,
+    this.originalAudioVoiceEffect = 'none',
+    this.originalAudioPitchSemitones = 0,
     this.autoDuckMusic = true,
     this.look = const PreviewLook(),
+    this.coverThumbnailPath,
   });
 
   /// Builds a new empty project with generated [id] and timestamps.
@@ -244,12 +268,20 @@ class EditorProject {
           (json['originalAudioVolume'] as num?)?.toDouble() ?? 1.0,
       originalAudioMuted: json['originalAudioMuted'] as bool? ?? false,
       originalAudioDenoise: json['originalAudioDenoise'] as bool? ?? false,
+      originalAudioVoiceEnhance:
+          json['originalAudioVoiceEnhance'] as bool? ?? false,
+      originalAudioVoiceEffect:
+          json['originalAudioVoiceEffect'] as String? ?? 'none',
+      originalAudioPitchSemitones:
+          ((json['originalAudioPitchSemitones'] as num?)?.toDouble() ?? 0)
+              .clamp(-12.0, 12.0),
       autoDuckMusic: json['autoDuckMusic'] as bool? ?? true,
       look: PreviewLook.fromJson(
         json['look'] is Map
             ? Map<String, dynamic>.from(json['look'] as Map)
             : null,
       ),
+      coverThumbnailPath: json['coverThumbnailPath'] as String?,
     );
   }
 
@@ -298,11 +330,24 @@ class EditorProject {
   /// Hum / room-noise cleanup on the original video soundtrack.
   final bool originalAudioDenoise;
 
+  /// Pro Voice Enhance on the original video soundtrack (takes priority over
+  /// [originalAudioDenoise]).
+  final bool originalAudioVoiceEnhance;
+
+  /// Voice Effect preset id (`none`, `boy`, `robot`, `echo`, …).
+  final String originalAudioVoiceEffect;
+
+  /// Pitch shift for original soundtrack (semitones).
+  final double originalAudioPitchSemitones;
+
   /// When true, music (lane 0) dips under voiceover (lane 1).
   final bool autoDuckMusic;
 
   /// Live color grade / visual effect look.
   final PreviewLook look;
+
+  /// Optional gallery / share cover frame (JPEG under editor_covers).
+  final String? coverThumbnailPath;
 
   /// Effective original-track gain after mute.
   double get originalPlaybackVolume =>
@@ -374,8 +419,12 @@ class EditorProject {
       'originalAudioVolume': originalAudioVolume,
       'originalAudioMuted': originalAudioMuted,
       'originalAudioDenoise': originalAudioDenoise,
+      'originalAudioVoiceEnhance': originalAudioVoiceEnhance,
+      'originalAudioVoiceEffect': originalAudioVoiceEffect,
+      'originalAudioPitchSemitones': originalAudioPitchSemitones,
       'autoDuckMusic': autoDuckMusic,
       'look': look.toJson(),
+      if (coverThumbnailPath != null) 'coverThumbnailPath': coverThumbnailPath,
       'createdAt': createdAt.toIso8601String(),
       'updatedAt': updatedAt.toIso8601String(),
       'version': version,
@@ -396,8 +445,13 @@ class EditorProject {
     double? originalAudioVolume,
     bool? originalAudioMuted,
     bool? originalAudioDenoise,
+    bool? originalAudioVoiceEnhance,
+    String? originalAudioVoiceEffect,
+    double? originalAudioPitchSemitones,
     bool? autoDuckMusic,
     PreviewLook? look,
+    String? coverThumbnailPath,
+    bool clearCoverThumbnailPath = false,
   }) {
     return EditorProject(
       id: id,
@@ -415,8 +469,18 @@ class EditorProject {
       originalAudioVolume: originalAudioVolume ?? this.originalAudioVolume,
       originalAudioMuted: originalAudioMuted ?? this.originalAudioMuted,
       originalAudioDenoise: originalAudioDenoise ?? this.originalAudioDenoise,
+      originalAudioVoiceEnhance:
+          originalAudioVoiceEnhance ?? this.originalAudioVoiceEnhance,
+      originalAudioVoiceEffect:
+          originalAudioVoiceEffect ?? this.originalAudioVoiceEffect,
+      originalAudioPitchSemitones: (originalAudioPitchSemitones ??
+              this.originalAudioPitchSemitones)
+          .clamp(-12.0, 12.0),
       autoDuckMusic: autoDuckMusic ?? this.autoDuckMusic,
       look: look ?? this.look,
+      coverThumbnailPath: clearCoverThumbnailPath
+          ? null
+          : (coverThumbnailPath ?? this.coverThumbnailPath),
     );
   }
 

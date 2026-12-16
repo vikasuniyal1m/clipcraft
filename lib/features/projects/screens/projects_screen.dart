@@ -37,6 +37,7 @@ import '../widgets/editor_home_header.dart';
 import '../widgets/rename_draft_dialog.dart';
 import '../widgets/video_entry_sheet.dart';
 import '../widgets/recent_projects_section.dart';
+import '../providers/pending_sticker_provider.dart';
 import '../widgets/whats_new_section.dart';
 
 /// Editor landing screen (first tab after login).
@@ -609,7 +610,14 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen> {
                                 SizedBox(
                                   height: AdaptiveLayout.sectionGap(context),
                                 ),
-                                const WhatsNewSection(),
+                                WhatsNewSection(
+                                  onAddSticker: (stickerId) async {
+                                    ref
+                                        .read(pendingStickerIdProvider.notifier)
+                                        .state = stickerId;
+                                    await _openVideoEntry();
+                                  },
+                                ),
                                 if (projects.isNotEmpty) ...[
                                   SizedBox(
                                     height: AdaptiveLayout.s(

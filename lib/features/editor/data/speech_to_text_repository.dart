@@ -4,9 +4,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
-import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:path/path.dart' as p;
 
+import '../../../core/ai/ai_env.dart';
 import '../../../core/api/api_result.dart';
 import '../models/caption_cue.dart';
 import 'i_speech_to_text_repository.dart';
@@ -44,20 +44,22 @@ class SpeechToTextRepository implements ISpeechToTextRepository {
             Dio(
               BaseOptions(
                 connectTimeout: const Duration(seconds: 15),
+                sendTimeout: const Duration(seconds: 20),
+                receiveTimeout: const Duration(seconds: 20),
               ),
             );
 
   final Dio _dio;
 
-  String get _apiKey => dotenv.env['STT_API_KEY']?.trim() ?? '';
+  String get _apiKey => AiEnv.sttApiKey;
 
   String get _url {
-    final value = dotenv.env['STT_API_URL']?.trim() ?? '';
+    final value = AiEnv.sttApiUrl;
     return value.isEmpty ? _kDefaultSttUrl : value;
   }
 
   String get _model {
-    final value = dotenv.env['STT_MODEL']?.trim() ?? '';
+    final value = AiEnv.sttModel;
     return value.isEmpty ? _kDefaultSttModel : value;
   }
 

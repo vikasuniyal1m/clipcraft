@@ -4,7 +4,9 @@
 // PNGs, and the same cover-fit crop math as the collage exporter.
 
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:image/image.dart' as img;
@@ -16,23 +18,41 @@ import '../models/photo_export_options.dart';
 import '../models/photo_project.dart';
 import 'photo_compositor.dart';
 
+/// Maximum exported photo edge in pixels to prevent 48MP OOM crashes.
+const int kMaxPhotoExportDimension = 4096;
+
 /// Renders [project] and returns a temp file path (PNG or JPG).
 Future<String> exportPhotoProject(
   PhotoProject project, {
   PhotoExportOptions options = const PhotoExportOptions(),
 }) async {
   final sourceBytes = await File(project.renderImagePath).readAsBytes();
-  final sourceCodec = await ui.instantiateImageCodec(sourceBytes);
-  final sourceFrame = await sourceCodec.getNextFrame();
-  final sourceImage = sourceFrame.image;
+  final probeCodec = await ui.instantiateImageCodec(sourceBytes);
+  final probeFrame = await probeCodec.getNextFrame();
+  var sourceImage = probeFrame.image;
+  probeCodec.dispose();
+
+  if (sourceImage.width > kMaxPhotoExportDimension ||
+      sourceImage.height > kMaxPhotoExportDimension) {
+    final isWide = sourceImage.width >= sourceImage.height;
+    sourceImage.dispose();
+    final resizedCodec = await ui.instantiateImageCodec(
+      sourceBytes,
+      targetWidth: isWide ? kMaxPhotoExportDimension : null,
+      targetHeight: isWide ? null : kMaxPhotoExportDimension,
+    );
+    final resizedFrame = await resizedCodec.getNextFrame();
+    sourceImage = resizedFrame.image;
+    resizedCodec.dispose();
+  }
 
   final layout = computePhotoLayout(
     project,
     sourceImage.width.toDouble(),
     sourceImage.height.toDouble(),
   );
-  var width = layout.canvasWidth.round();
-  var height = layout.canvasHeight.round();
+  var width = layout.canvasWidth.round().clamp(1, kMaxPhotoExportDimension);
+  var height = layout.canvasHeight.round().clamp(1, kMaxPhotoExportDimension);
   final canvasRect = ui.Rect.fromLTWH(
     0,
     0,
@@ -153,15 +173,19 @@ Future<String> exportPhotoProject(
   if (options.format == PhotoExportFormat.png) {
     await File(outPath).writeAsBytes(pngBytes);
   } else {
-    final decoded = img.decodePng(pngBytes);
-    if (decoded == null) {
-      throw StateError('Failed to convert export.');
-    }
     final quality = options.jpgQuality.clamp(40, 100);
-    final bytes = options.format == PhotoExportFormat.webp
-        ? img.encodeWebP(decoded, quality: quality)
-        : img.encodeJpg(decoded.convert(numChannels: 3), quality: quality);
-    await File(outPath).writeAsBytes(bytes);
+    final isWebp = options.format == PhotoExportFormat.webp;
+    final encoded = await Isolate.run<Uint8List>(() {
+      final decoded = img.decodePng(pngBytes);
+      if (decoded == null) {
+        throw StateError('Failed to convert export.');
+      }
+      final bytes = isWebp
+          ? img.encodeWebP(decoded, quality: quality)
+          : img.encodeJpg(decoded.convert(numChannels: 3), quality: quality);
+      return Uint8List.fromList(bytes);
+    });
+    await File(outPath).writeAsBytes(encoded);
   }
   return outPath;
 }

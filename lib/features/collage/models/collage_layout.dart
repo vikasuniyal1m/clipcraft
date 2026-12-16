@@ -473,6 +473,37 @@ final kCollageLayouts = <CollageLayout>[
   for (var n = 10; n <= 20; n++) _evenGridLayout(n),
 ];
 
+/// Single-photo full-canvas layout used when a collage is reduced to 1 photo.
+const kSingleCellCollageLayout = CollageLayout(
+  id: '1full',
+  label: '1 full',
+  cells: [CollageCell(0, 0, 1, 1)],
+);
+
+/// Returns all layouts matching [count] photos (`1` -> `[kSingleCellCollageLayout]`,
+/// `2..20` -> matching presets from [kCollageLayouts], `>20` -> dynamic even grid).
+List<CollageLayout> collageLayoutsForCount(int count) {
+  if (count <= 1) return const [kSingleCellCollageLayout];
+  final matches = kCollageLayouts
+      .where((l) => l.cellCount == count)
+      .toList(growable: false);
+  if (matches.isNotEmpty) return matches;
+  return [_evenGridLayout(count)];
+}
+
+/// Preferred default layout for [count] photos (simplest/most natural first match).
+CollageLayout defaultCollageLayoutForCount(int count) =>
+    collageLayoutsForCount(count).first;
+
+/// Looks up a layout by [id], including [kSingleCellCollageLayout].
+CollageLayout findCollageLayoutById(String? id) {
+  if (id == kSingleCellCollageLayout.id) return kSingleCellCollageLayout;
+  return kCollageLayouts.firstWhere(
+    (l) => l.id == id,
+    orElse: () => kCollageLayouts.first,
+  );
+}
+
 /// Builds an even, near-square grid for [n] cells — `cols = ceil(sqrt(n))`,
 /// `rows = ceil(n / cols)`, uniform row height; a row with fewer than
 /// `cols` cells (only ever the last one) stretches its cells to fill the

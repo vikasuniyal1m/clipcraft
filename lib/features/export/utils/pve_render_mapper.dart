@@ -7,6 +7,7 @@ import 'dart:ui';
 
 import 'package:pro_video_editor/pro_video_editor.dart' as pve;
 
+import '../../projects/models/canvas_preset.dart';
 import '../../projects/models/clip_transition.dart';
 import '../../projects/models/editor_project.dart';
 import '../../projects/models/sticker_layer.dart';
@@ -16,11 +17,89 @@ import '../../editor/models/caption_word.dart';
 import '../../editor/utils/speed_curve.dart';
 import '../models/export_settings.dart';
 import 'clip_crop_export_mapper.dart';
+import 'curves_export.dart';
+import 'export_honesty.dart';
 import 'pip_export_mapper.dart';
 import 'pve_audio_mix_mapper.dart';
 import 'pve_color_filter_mapper.dart';
 import 'text_layer_rasterizer.dart';
 import 'visual_effect_export_mapper.dart';
+
+/// Visual effects that PVE natively approximates via blur.
+const Set<String> _kPveSupportedVisualEffects = {'blur', 'glass', 'soft_blur'};
+
+/// Returns true when [project] uses any feature that PVE cannot render
+/// faithfully (LUTs, HSL bands, non-blur visual effects, chroma key, tone
+/// curves, clip keyframes/opacity, canvas zoom/pan, PiP combined with
+/// composition-unsafe clip transforms, or multi-clip rotation/flip) and must
+/// route to FFmpeg.
+bool projectNeedsFfmpegExport(EditorProject project) {
+  if (projectHasCubeLut(project)) return true;
+
+  final vfx = project.look.visualEffect?.trim();
+  if (vfx != null &&
+      vfx.isNotEmpty &&
+      vfx != 'none' &&
+      !_kPveSupportedVisualEffects.contains(vfx)) {
+    return true;
+  }
+
+  final canvas = project.canvas;
+  if (canvas.contentScale != 0 ||
+      canvas.contentOffsetX.abs() > 0.001 ||
+      canvas.contentOffsetY.abs() > 0.001) {
+    return true;
+  }
+
+  final mainClips = <VideoClip>[];
+  for (final clip in project.videoClips) {
+    if (clip.chromaKey.isActive) return true;
+    if (clip.hasActiveSmoothSlowMo) return true;
+    if (clip.stabilize) return true;
+    if (ClipTransitionType.needsFfmpeg(clip.transitionType)) return true;
+    if (clip.speedCurve.isNotEmpty &&
+        clip.speedCurve != 'none' &&
+        clip.speedCurve != SpeedCurveId.none) {
+      return true;
+    }
+    if (ffmpegCurvesFilter(clip.filter.curvePoints) != null) return true;
+    if (!clip.filter.hslBands.isIdentity) return true;
+    if (clip.keyframes.isNotEmpty ||
+        clip.opacity < 0.999 ||
+        clip.mask.isActive) {
+      return true;
+    }
+    if (!clip.isBroll) mainClips.add(clip);
+  }
+
+  // PVE's ExportTransform only applies rotation/flip to a single clip.
+  if (mainClips.length > 1 &&
+      mainClips.any((c) => c.rotation % 360 != 0 || c.flipHorizontal)) {
+    return true;
+  }
+
+  // PVE's layered composition path drops transitions, speed, reverse,
+  // rotation, and flip on main clips.
+  if (projectUsesPipComposition(project) &&
+      !_projectIsCompositionSafe(mainClips)) {
+    return true;
+  }
+
+  // Pose / body motion paths need FFmpeg drawtext/overlay exprs — PVE is static.
+  for (final layer in project.textLayers) {
+    if (layer.motionTrackPoints.isNotEmpty) return true;
+  }
+  for (final layer in project.stickerLayers) {
+    if (layer.motionTrackPoints.isNotEmpty) return true;
+  }
+
+  // ML person cutout / magic erase bakes are FFmpeg-side.
+  for (final clip in project.videoClips) {
+    if (clip.personCutout || clip.magicErase) return true;
+  }
+
+  return false;
+}
 
 /// Whether native PVE render is supported on this OS.
 bool isPveExportSupported() {
@@ -73,9 +152,8 @@ Future<pve.VideoRenderData> buildPveRenderData({
               settings.resolution == ExportResolution.p1080
           ? await _sourceFrameSize(clips.first, requested)
           : requested;
-  final replaceOriginal = workDir != null &&
-      project.originalAudioDenoise &&
-      project.originalPlaybackVolume > 0.001;
+  final replaceOriginal =
+      workDir != null && projectNeedsOriginalAudioBake(project);
   final originalVolume = pveOriginalSegmentVolume(
     project,
     replaceOriginal: replaceOriginal,
@@ -183,10 +261,18 @@ Future<pve.VideoRenderData> buildPveRenderData({
   );
 }
 
-/// Whether the project has no layout edits (no crop, overlays or transitions),
-/// so the export should match the source frame.
+/// Whether the project has no layout edits (fit preset, no canvas zoom/pan,
+/// no crop, overlays or transitions), so the export may match the source frame.
+/// Explicit canvas presets (9:16, 1:1, 4:5, 16:9, …) always honor their chosen
+/// aspect ratio.
 bool _isUneditedLayout(EditorProject project) {
   if (project.videoClips.isEmpty) return false;
+  if (project.canvas.preset != CanvasPreset.fit ||
+      project.canvas.contentScale != 0 ||
+      project.canvas.contentOffsetX.abs() > 0.001 ||
+      project.canvas.contentOffsetY.abs() > 0.001) {
+    return false;
+  }
   if (project.stickerLayers.isNotEmpty ||
       project.textLayers.isNotEmpty ||
       project.pipLayers.isNotEmpty) {

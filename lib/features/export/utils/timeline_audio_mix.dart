@@ -22,6 +22,9 @@ class TimelineAudioMixInput {
   required bool includeOriginalVideoAudio,
   double originalVolume = 1.0,
   bool originalDenoise = false,
+  bool originalVoiceEnhance = false,
+  double originalPitchSemitones = 0,
+  String originalVoiceEffect = 'none',
   int videoEndMs = 0,
   bool autoDuck = true,
 }) {
@@ -47,9 +50,15 @@ class TimelineAudioMixInput {
   final parts = <String>[];
   final mixLabels = <String>[];
   if (keepOriginal) {
+    final fx = originalAudioFxFilter(
+      denoise: originalDenoise,
+      voiceEnhance: originalVoiceEnhance,
+      pitchSemitones: originalPitchSemitones,
+      voiceEffect: originalVoiceEffect,
+    );
     final originalChain = <String>[
       'aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo',
-      if (originalDenoise) kDenoiseAudioFilter,
+      if (fx != null) fx,
       'volume=${originalVol.toStringAsFixed(3)}',
     ];
     parts.add('[0:a]${originalChain.join(',')}[va]');

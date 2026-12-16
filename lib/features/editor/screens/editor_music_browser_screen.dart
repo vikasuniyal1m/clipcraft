@@ -18,6 +18,7 @@ import '../models/featured_music_catalog.dart';
 import '../providers/editor_action_provider.dart';
 import '../providers/editor_provider.dart';
 import '../utils/featured_music_audio_factory.dart';
+import '../utils/music_mood_match.dart';
 import '../utils/timeline_layout.dart';
 
 /// Result when the user closes the browser after adding music.
@@ -390,6 +391,17 @@ class _EditorMusicBrowserScreenState
                         addedNames: addedNames,
                         onCategory: (value) =>
                             setState(() => _category = value),
+                        onMoodMatch: () {
+                          final project = ref
+                              .read(editorProjectProvider(widget.projectId))
+                              .valueOrNull;
+                          if (project == null) return;
+                          final mood = suggestMusicMoodCategory(project);
+                          setState(() => _category = mood);
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('Mood match · $mood')),
+                          );
+                        },
                         onSelect: (id) => setState(() => _selectedId = id),
                         onPreview: _togglePreviewFeatured,
                         onAdd: _addFeatured,
@@ -488,6 +500,7 @@ class _FeaturedTab extends StatelessWidget {
     required this.addingId,
     required this.addedNames,
     required this.onCategory,
+    required this.onMoodMatch,
     required this.onSelect,
     required this.onPreview,
     required this.onAdd,
@@ -502,6 +515,7 @@ class _FeaturedTab extends StatelessWidget {
   final String? addingId;
   final Set<String> addedNames;
   final ValueChanged<String> onCategory;
+  final VoidCallback onMoodMatch;
   final ValueChanged<String> onSelect;
   final ValueChanged<FeaturedMusicSong> onPreview;
   final ValueChanged<FeaturedMusicSong> onAdd;
@@ -566,10 +580,24 @@ class _FeaturedTab extends StatelessWidget {
           height: 36,
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
-            itemCount: FeaturedMusicCatalog.categories.length,
+            itemCount: FeaturedMusicCatalog.categories.length + 1,
             separatorBuilder: (_, _) => const SizedBox(width: 8),
             itemBuilder: (context, index) {
-              final label = FeaturedMusicCatalog.categories[index];
+              if (index == 0) {
+                return ActionChip(
+                  avatar: Icon(
+                    Icons.auto_awesome_rounded,
+                    size: 16,
+                    color: home.linkTextColor,
+                  ),
+                  label: const Text('Match mood'),
+                  onPressed: onMoodMatch,
+                  backgroundColor: home.createCardColor,
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                );
+              }
+              final label = FeaturedMusicCatalog.categories[index - 1];
               final selected = category == label;
               return ChoiceChip(
                 label: Text(label),

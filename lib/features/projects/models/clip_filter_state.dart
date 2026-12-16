@@ -1,6 +1,7 @@
 // Per-clip filter preset + color adjustments (persisted on [VideoClip]).
 
 import 'curve_point.dart';
+import 'hsl_bands.dart';
 import 'preview_look.dart';
 
 /// Filter id + intensity + all Adjust sliders for one timeline clip.
@@ -20,8 +21,10 @@ class ClipFilterState {
     this.sharpen = 0,
     this.fade = 0,
     this.vignette = 0,
+    this.beauty = 0,
     this.lutPath,
     this.curvePoints = kIdentityCurve,
+    this.hslBands = HslBandsState.identity,
   });
 
   /// Parses from clip JSON `filter` object (or empty defaults).
@@ -42,8 +45,10 @@ class ClipFilterState {
       sharpen: (json['sharpen'] as num?)?.toDouble() ?? 0,
       fade: (json['fade'] as num?)?.toDouble() ?? 0,
       vignette: (json['vignette'] as num?)?.toDouble() ?? 0,
+      beauty: (json['beauty'] as num?)?.toDouble() ?? 0,
       lutPath: json['lutPath'] as String?,
       curvePoints: curvePointsFromJson(json['curvePoints']),
+      hslBands: HslBandsState.fromJson(json['hslBands']),
     );
   }
 
@@ -89,6 +94,9 @@ class ClipFilterState {
   final double fade;
   final double vignette;
 
+  /// Soft beauty / skin smooth proxy (0…1) — mild blur + soft lift on export.
+  final double beauty;
+
   /// Optional local `.cube` LUT path (baked in exporters / photo pipeline).
   final String? lutPath;
 
@@ -97,6 +105,10 @@ class ClipFilterState {
   /// shadows/highlights/contrast approximation (see [toPreviewLook]), since
   /// Flutter's [ColorFilter.matrix] can't express a true non-linear curve.
   final List<CurvePoint> curvePoints;
+
+  /// Per-color HSL bands (Red…Magenta). Export bakes via a generated `.cube`
+  /// LUT; preview approximates via [HslBandsState.previewApproximation].
+  final HslBandsState hslBands;
 
   bool get isIdentity => this == identity;
 
@@ -117,8 +129,10 @@ class ClipFilterState {
         'sharpen': sharpen,
         'fade': fade,
         'vignette': vignette,
+        'beauty': beauty,
         if (lutPath != null) 'lutPath': lutPath,
         'curvePoints': curvePointsToJson(curvePoints),
+        if (!hslBands.isIdentity) 'hslBands': hslBands.toJson(),
       };
 
   /// Maps onto [PreviewLook] so existing [PreviewLook.colorMatrix] works.
@@ -149,20 +163,23 @@ class ClipFilterState {
           (contrast + (highlightLift - shadowLift) * 2).clamp(-1.0, 1.0);
     }
 
+    final hslApprox = hslBands.previewApproximation();
+
+    final beautyAmt = beauty.clamp(0.0, 1.0);
     return PreviewLook(
       filterPreset: filterPresetName,
       filterIntensity: intensity.clamp(0.0, 1.0),
       autoEnhance: exposure,
-      brightness: brightness,
-      contrast: previewContrast,
-      saturation: saturation,
-      warmth: temperature,
+      brightness: (brightness + 0.06 * beautyAmt).clamp(-1.0, 1.0),
+      contrast: (previewContrast - 0.04 * beautyAmt).clamp(-1.0, 1.0),
+      saturation: (saturation + hslApprox.$2 - 0.05 * beautyAmt).clamp(-1.0, 1.0),
+      warmth: (temperature + 0.04 * beautyAmt).clamp(-1.0, 1.0),
       tint: tint,
-      hsl: hue,
+      hsl: (hue + hslApprox.$1).clamp(-1.0, 1.0),
       fade: fade,
       highlights: previewHighlights,
       shadows: previewShadows,
-      sharpen: sharpen,
+      sharpen: (sharpen - 0.15 * beautyAmt).clamp(-1.0, 1.0),
       vignette: vignette,
       visualEffect: visualEffect,
     );
@@ -183,9 +200,11 @@ class ClipFilterState {
     double? sharpen,
     double? fade,
     double? vignette,
+    double? beauty,
     String? lutPath,
     bool clearLutPath = false,
     List<CurvePoint>? curvePoints,
+    HslBandsState? hslBands,
   }) {
     return ClipFilterState(
       filterId: filterId ?? this.filterId,
@@ -202,8 +221,10 @@ class ClipFilterState {
       sharpen: sharpen ?? this.sharpen,
       fade: fade ?? this.fade,
       vignette: vignette ?? this.vignette,
+      beauty: beauty ?? this.beauty,
       lutPath: clearLutPath ? null : (lutPath ?? this.lutPath),
       curvePoints: curvePoints ?? this.curvePoints,
+      hslBands: hslBands ?? this.hslBands,
     );
   }
 
@@ -225,8 +246,10 @@ class ClipFilterState {
         other.sharpen == sharpen &&
         other.fade == fade &&
         other.vignette == vignette &&
+        other.beauty == beauty &&
         other.lutPath == lutPath &&
-        _listEquals(other.curvePoints, curvePoints);
+        _listEquals(other.curvePoints, curvePoints) &&
+        other.hslBands == hslBands;
   }
 
   @override
@@ -245,8 +268,10 @@ class ClipFilterState {
         sharpen,
         fade,
         vignette,
+        beauty,
         lutPath,
         Object.hashAll(curvePoints),
+        hslBands,
       );
 }
 

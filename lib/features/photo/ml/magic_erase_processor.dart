@@ -2,6 +2,7 @@
 // Bakes a new PNG; photo editor swaps [PhotoProject.imagePath] to the result.
 
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -10,10 +11,14 @@ import 'package:path_provider/path_provider.dart';
 
 import '../models/doodle_stroke.dart';
 
+/// Cap working bitmap dimension to avoid 48MP OOMs and excessive heal passes.
+const int _kMaxMagicEraseDimension = 2048;
+
 /// Content-aware heal for brushed regions on a still photo.
 abstract final class MagicEraseProcessor {
   /// Paints [strokes] as a mask (normalized 0..1 coords) and fills those
-  /// pixels from surrounding unmasked neighbors. Returns a new PNG path.
+  /// pixels from surrounding unmasked neighbors off the UI isolate.
+  /// Returns a new PNG path.
   static Future<String> process({
     required String sourcePath,
     required List<DoodleStroke> strokes,
@@ -23,47 +28,70 @@ abstract final class MagicEraseProcessor {
     }
 
     final bytes = await File(sourcePath).readAsBytes();
-    final decoded = img.decodeImage(bytes);
-    if (decoded == null) {
-      throw StateError('Could not decode image for Magic Erase.');
-    }
-    final src = decoded.convert(numChannels: 4);
-    final w = src.width;
-    final h = src.height;
-    final mask = Uint8List(w * h);
+    final strokePayloads = [
+      for (final s in strokes)
+        (
+          strokeWidth: s.strokeWidth,
+          points: [for (final p in s.points) (x: p.x, y: p.y)],
+        ),
+    ];
 
-    for (final stroke in strokes) {
-      _stampStroke(mask, w, h, stroke);
-    }
+    final encodedPng = await Isolate.run<Uint8List>(() {
+      final decoded = img.decodeImage(bytes);
+      if (decoded == null) {
+        throw StateError('Could not decode image for Magic Erase.');
+      }
+      var working = decoded;
+      final longest = math.max(working.width, working.height);
+      if (longest > _kMaxMagicEraseDimension) {
+        final scale = _kMaxMagicEraseDimension / longest;
+        working = img.copyResize(
+          working,
+          width: math.max(1, (working.width * scale).round()),
+          height: math.max(1, (working.height * scale).round()),
+          interpolation: img.Interpolation.linear,
+        );
+      }
+      final src = working.convert(numChannels: 4);
+      final w = src.width;
+      final h = src.height;
+      final mask = Uint8List(w * h);
 
-    final out = img.Image.from(src);
-    _heal(out, mask, w, h);
+      for (final stroke in strokePayloads) {
+        _stampStrokeCoords(mask, w, h, stroke.strokeWidth, stroke.points);
+      }
+
+      final out = img.Image.from(src);
+      _heal(out, mask, w, h);
+      return Uint8List.fromList(img.encodePng(out));
+    });
 
     final dir = await getTemporaryDirectory();
     final outPath =
         '${dir.path}/clipkit_erase_${DateTime.now().millisecondsSinceEpoch}.png';
-    await File(outPath).writeAsBytes(img.encodePng(out));
+    await File(outPath).writeAsBytes(encodedPng);
     return outPath;
   }
 
-  static void _stampStroke(
+  static void _stampStrokeCoords(
     Uint8List mask,
     int w,
     int h,
-    DoodleStroke stroke,
+    double strokeWidth,
+    List<({double x, double y})> points,
   ) {
-    if (stroke.points.isEmpty) return;
+    if (points.isEmpty) return;
     final radius = math.max(
       2,
-      (stroke.strokeWidth / 200.0 * math.min(w, h)).round(),
+      (strokeWidth / 200.0 * math.min(w, h)).round(),
     );
-    for (var i = 0; i < stroke.points.length; i++) {
-      final p = stroke.points[i];
+    for (var i = 0; i < points.length; i++) {
+      final p = points[i];
       final cx = (p.x.clamp(0.0, 1.0) * (w - 1)).round();
       final cy = (p.y.clamp(0.0, 1.0) * (h - 1)).round();
       _fillCircle(mask, w, h, cx, cy, radius);
       if (i > 0) {
-        final prev = stroke.points[i - 1];
+        final prev = points[i - 1];
         final px = (prev.x.clamp(0.0, 1.0) * (w - 1)).round();
         final py = (prev.y.clamp(0.0, 1.0) * (h - 1)).round();
         _fillLine(mask, w, h, px, py, cx, cy, radius);

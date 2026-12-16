@@ -15,15 +15,21 @@ import '../utils/local_storage.dart';
 ///
 /// Attach auth headers automatically when a token exists in [LocalStorage].
 class DioClient {
+  static String _resolveBaseUrl() {
+    const defined = String.fromEnvironment('BASE_URL');
+    if (defined.trim().isNotEmpty) return defined.trim();
+    if (!dotenv.isInitialized) return '';
+    return dotenv.env['BASE_URL']?.trim() ?? '';
+  }
+
   /// Creates a [DioClient] that reads the auth token from [localStorage].
   ///
   /// [localStorage] — Initialized [LocalStorage] used to look up the auth token.
-  /// [dotenv] must already be loaded (e.g. via `dotenv.load()`) so `BASE_URL`
-  /// is available.
+  /// Reads `BASE_URL` from `--dart-define` or `.env` when initialized.
   DioClient({required this.localStorage})
       : _dio = Dio(
           BaseOptions(
-            baseUrl: dotenv.env['BASE_URL'] ?? '',
+            baseUrl: _resolveBaseUrl(),
         connectTimeout: AppConstants.apiTimeout,
         receiveTimeout: AppConstants.apiTimeout,
             headers: const {

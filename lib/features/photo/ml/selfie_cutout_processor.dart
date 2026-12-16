@@ -20,10 +20,17 @@ const int kNeonOutlineColor = 0xFF00E5FF;
 /// Fill color used for the [SelfieCutoutMode.greenScreen] background.
 const int kGreenScreenColor = 0xFF00B140;
 
+/// Maximum working dimension for selfie cutout to prevent 48MP OOMs.
+const int _kMaxCutoutDimension = 2048;
+
 class SelfieCutoutProcessor {
   SelfieCutoutProcessor._();
 
-  static final _segmenter = SelfieSegmenter(mode: SegmenterMode.single);
+  static SelfieSegmenter? _segmenter;
+
+  static SelfieSegmenter _ensureSegmenter() {
+    return _segmenter ??= SelfieSegmenter(mode: SegmenterMode.single);
+  }
 
   /// Runs selfie segmentation on [sourcePath] and bakes [mode] into a new
   /// PNG saved under the app's temp directory. Returns its file path.
@@ -34,39 +41,62 @@ class SelfieCutoutProcessor {
     assert(mode != SelfieCutoutMode.none);
 
     final inputImage = InputImage.fromFilePath(sourcePath);
-    final mask = await _segmenter.processImage(inputImage);
+    final mask = await _ensureSegmenter().processImage(inputImage);
     if (mask == null) {
       throw StateError('Selfie segmentation returned no mask for $sourcePath');
     }
 
     final sourceBytes = await File(sourcePath).readAsBytes();
-    final codec = await ui.instantiateImageCodec(sourceBytes);
-    final frame = await codec.getNextFrame();
-    final sourceImage = frame.image;
+    final probeCodec = await ui.instantiateImageCodec(sourceBytes);
+    final probeFrame = await probeCodec.getNextFrame();
+    var sourceImage = probeFrame.image;
+    probeCodec.dispose();
+
+    // Downscale oversized (e.g. 48MP) sources to avoid GPU/RAM OOM.
+    if (sourceImage.width > _kMaxCutoutDimension ||
+        sourceImage.height > _kMaxCutoutDimension) {
+      final isWide = sourceImage.width >= sourceImage.height;
+      sourceImage.dispose();
+      final resizedCodec = await ui.instantiateImageCodec(
+        sourceBytes,
+        targetWidth: isWide ? _kMaxCutoutDimension : null,
+        targetHeight: isWide ? null : _kMaxCutoutDimension,
+      );
+      final resizedFrame = await resizedCodec.getNextFrame();
+      sourceImage = resizedFrame.image;
+      resizedCodec.dispose();
+    }
 
     final maskImage = await _maskToImage(mask);
 
     final width = sourceImage.width;
     final height = sourceImage.height;
     final rect = ui.Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble());
+    final maskRect = ui.Rect.fromLTWH(
+      0,
+      0,
+      maskImage.width.toDouble(),
+      maskImage.height.toDouble(),
+    );
     final recorder = ui.PictureRecorder();
     final canvas = ui.Canvas(recorder, rect);
 
     switch (mode) {
       case SelfieCutoutMode.removeBackground:
-        _drawForegroundOnly(canvas, rect, sourceImage, maskImage);
+        _drawForegroundOnly(canvas, rect, maskRect, sourceImage, maskImage);
       case SelfieCutoutMode.greenScreen:
         canvas.drawRect(
           rect,
           ui.Paint()..color = const ui.Color(kGreenScreenColor),
         );
-        _drawForegroundOnly(canvas, rect, sourceImage, maskImage);
+        _drawForegroundOnly(canvas, rect, maskRect, sourceImage, maskImage);
       case SelfieCutoutMode.neonOutline:
         // Glow: the foreground silhouette, tinted and blurred, sitting
         // behind the normal photo — reads as a neon rim around the subject
         // without needing true edge-detection on the mask.
         canvas.saveLayer(rect, ui.Paint());
         final glowPaint = ui.Paint()
+          ..filterQuality = ui.FilterQuality.high
           ..colorFilter = const ui.ColorFilter.mode(
             ui.Color(kNeonOutlineColor),
             ui.BlendMode.srcIn,
@@ -75,7 +105,7 @@ class SelfieCutoutProcessor {
             sigmaX: width * 0.012,
             sigmaY: width * 0.012,
           );
-        canvas.drawImage(maskImage, ui.Offset.zero, glowPaint);
+        canvas.drawImageRect(maskImage, maskRect, rect, glowPaint);
         canvas.restore();
         canvas.drawImage(sourceImage, ui.Offset.zero, ui.Paint());
       case SelfieCutoutMode.none:
@@ -104,22 +134,24 @@ class SelfieCutoutProcessor {
     return outPath;
   }
 
-  /// Draws [source] clipped to [mask]'s per-pixel confidence (alpha), i.e.
-  /// only the detected person remains visible — everything already painted
-  /// on [canvas] underneath (transparent, or a green fill) shows through
-  /// the rest.
+  /// Draws [source] clipped to [mask]'s per-pixel confidence (alpha), scaling
+  /// ML Kit's lower-res mask smoothly across the full photo [rect].
   static void _drawForegroundOnly(
     ui.Canvas canvas,
     ui.Rect rect,
+    ui.Rect maskRect,
     ui.Image source,
     ui.Image mask,
   ) {
     canvas.saveLayer(rect, ui.Paint());
     canvas.drawImage(source, ui.Offset.zero, ui.Paint());
-    canvas.drawImage(
+    canvas.drawImageRect(
       mask,
-      ui.Offset.zero,
-      ui.Paint()..blendMode = ui.BlendMode.dstIn,
+      maskRect,
+      rect,
+      ui.Paint()
+        ..blendMode = ui.BlendMode.dstIn
+        ..filterQuality = ui.FilterQuality.high,
     );
     canvas.restore();
   }
@@ -152,5 +184,11 @@ class SelfieCutoutProcessor {
     return completer.future;
   }
 
-  static Future<void> dispose() => _segmenter.close();
+  static Future<void> dispose() async {
+    final active = _segmenter;
+    _segmenter = null;
+    if (active != null) {
+      await active.close();
+    }
+  }
 }

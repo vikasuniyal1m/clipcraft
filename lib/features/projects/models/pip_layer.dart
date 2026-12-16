@@ -9,6 +9,9 @@ enum PipMask {
   none,
   rounded,
   circle,
+  soft,
+  /// Freehand / brush alpha mask (path stored separately when available).
+  brush,
 }
 
 /// Parses a saved mask name; unknown values become [PipMask.none].
@@ -38,6 +41,7 @@ class PipLayer {
     this.muted = true,
     this.isImage = false,
     this.mask = PipMask.none,
+    this.maskSoftness = 0,
     this.cropInset = 0,
     this.chromaKey = const ChromaKeyState(),
     this.originalFileName,
@@ -62,6 +66,8 @@ class PipLayer {
       muted: json['muted'] as bool? ?? true,
       isImage: json['isImage'] as bool? ?? false,
       mask: parsePipMask(json['mask'] as String?),
+      maskSoftness:
+          ((json['maskSoftness'] as num?)?.toDouble() ?? 0).clamp(0.0, 1.0),
       cropInset: ((json['cropInset'] as num?)?.toDouble() ?? 0).clamp(0.0, 0.4),
       chromaKey: ChromaKeyState.fromJson(
         json['chromaKey'] is Map
@@ -112,6 +118,9 @@ class PipLayer {
   /// Clip shape for the PIP window.
   final PipMask mask;
 
+  /// Edge feather (0…1). Soft mask defaults to a mild feather when 0.
+  final double maskSoftness;
+
   /// Uniform crop inset (0…0.4) applied to the source before cover-fit.
   final double cropInset;
 
@@ -155,6 +164,7 @@ class PipLayer {
         'muted': muted,
         'isImage': isImage,
         'mask': mask.name,
+        'maskSoftness': maskSoftness,
         'cropInset': cropInset,
         if (chromaKey != ChromaKeyState.off) 'chromaKey': chromaKey.toJson(),
         if (originalFileName != null) 'originalFileName': originalFileName,
@@ -177,6 +187,7 @@ class PipLayer {
     bool? muted,
     bool? isImage,
     PipMask? mask,
+    double? maskSoftness,
     double? cropInset,
     ChromaKeyState? chromaKey,
     String? originalFileName,
@@ -198,6 +209,7 @@ class PipLayer {
       muted: muted ?? this.muted,
       isImage: isImage ?? this.isImage,
       mask: mask ?? this.mask,
+      maskSoftness: maskSoftness ?? this.maskSoftness,
       cropInset: cropInset ?? this.cropInset,
       chromaKey: chromaKey ?? this.chromaKey,
       originalFileName: originalFileName ?? this.originalFileName,

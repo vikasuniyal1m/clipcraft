@@ -36,6 +36,11 @@ class EditorAudioClipTonePanel extends StatelessWidget {
     required this.onPitchCommit,
     required this.onBassPreview,
     required this.onBassCommit,
+    required this.onMidPreview,
+    required this.onMidCommit,
+    required this.onTreblePreview,
+    required this.onTrebleCommit,
+    required this.onLoudness,
     required this.onVoicePreset,
   });
 
@@ -46,6 +51,11 @@ class EditorAudioClipTonePanel extends StatelessWidget {
   final ValueChanged<double> onPitchCommit;
   final ValueChanged<double> onBassPreview;
   final ValueChanged<double> onBassCommit;
+  final ValueChanged<double> onMidPreview;
+  final ValueChanged<double> onMidCommit;
+  final ValueChanged<double> onTreblePreview;
+  final ValueChanged<double> onTrebleCommit;
+  final ValueChanged<bool> onLoudness;
 
   /// Called with the tapped preset — applies both pitch and voice FX.
   final ValueChanged<VoicePreset> onVoicePreset;
@@ -55,19 +65,23 @@ class EditorAudioClipTonePanel extends StatelessWidget {
     final home = context.editorHomeTheme;
     final pitch = track.pitchSemitones.clamp(-12.0, 12.0).toDouble();
     final bass = track.bassBoost.clamp(0.0, 1.0).toDouble();
+    final mid = track.midBoost.clamp(0.0, 1.0).toDouble();
+    final treble = track.trebleBoost.clamp(0.0, 1.0).toDouble();
 
     return EditorToolPanelShell(
-      title: 'Tone',
+      title: 'Tone / EQ',
       onBack: onBack,
       onConfirm: onConfirm,
-      height: 248,
-      child: Padding(
+      height: 340,
+      child: SingleChildScrollView(
+        physics: const ClampingScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
         child: Column(
+          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             SizedBox(
-              height: 34,
+              height: 38,
               child: ListView.separated(
                 scrollDirection: Axis.horizontal,
                 itemCount: kVoicePresets.length,
@@ -80,6 +94,8 @@ class EditorAudioClipTonePanel extends StatelessWidget {
                     selected: selected,
                     onSelected: (_) => onVoicePreset(preset),
                     selectedColor: home.actionVideoColor,
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     labelStyle: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w600,
@@ -103,7 +119,7 @@ class EditorAudioClipTonePanel extends StatelessWidget {
               onCommit: onPitchCommit,
             ),
             _LabeledSlider(
-              title: 'Bass boost',
+              title: 'Bass',
               value: bass,
               min: 0,
               max: 1,
@@ -111,6 +127,49 @@ class EditorAudioClipTonePanel extends StatelessWidget {
               formatValue: (v) => '${(v * 100).round()}%',
               onPreview: onBassPreview,
               onCommit: onBassCommit,
+            ),
+            _LabeledSlider(
+              title: 'Mid',
+              value: mid,
+              min: 0,
+              max: 1,
+              color: home.actionCollageColor,
+              formatValue: (v) => '${(v * 100).round()}%',
+              onPreview: onMidPreview,
+              onCommit: onMidCommit,
+            ),
+            _LabeledSlider(
+              title: 'Treble',
+              value: treble,
+              min: 0,
+              max: 1,
+              color: home.linkTextColor,
+              formatValue: (v) => '${(v * 100).round()}%',
+              onPreview: onTreblePreview,
+              onCommit: onTrebleCommit,
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              title: Text(
+                'Loudness normalize',
+                style: TextStyle(
+                  color: home.brandTextColor,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 13,
+                ),
+              ),
+              subtitle: Text(
+                track.voiceEnhance
+                    ? 'Included in Voice Enhance'
+                    : 'Even volume across the clip',
+                style: TextStyle(
+                  color: home.actionLabelColor,
+                  fontSize: 11,
+                ),
+              ),
+              value: track.loudnessNormalize || track.voiceEnhance,
+              onChanged: track.voiceEnhance ? null : onLoudness,
             ),
           ],
         ),

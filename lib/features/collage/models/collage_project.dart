@@ -24,6 +24,7 @@ class CollageCellTransform {
     this.quarterTurns = 0,
     this.flipH = false,
     this.flipV = false,
+    this.userAdjusted = false,
   });
 
   final double scale;
@@ -35,6 +36,11 @@ class CollageCellTransform {
   final bool flipH;
   final bool flipV;
 
+  /// True once the user manually pans, zooms, rotates, or flips this tile.
+  /// Auto face-priority framing skips tiles with [userAdjusted] == true when
+  /// switching layouts so manual edits are preserved until explicitly reset.
+  final bool userAdjusted;
+
   CollageCellTransform copyWith({
     double? scale,
     double? panX,
@@ -42,6 +48,7 @@ class CollageCellTransform {
     int? quarterTurns,
     bool? flipH,
     bool? flipV,
+    bool? userAdjusted,
   }) {
     return CollageCellTransform(
       scale: (scale ?? this.scale).clamp(1.0, 6.0),
@@ -54,15 +61,14 @@ class CollageCellTransform {
       quarterTurns: (quarterTurns ?? this.quarterTurns) % 4,
       flipH: flipH ?? this.flipH,
       flipV: flipV ?? this.flipV,
+      userAdjusted: userAdjusted ?? this.userAdjusted,
     );
   }
 
   CollageCellTransform rotatedClockwise() =>
       copyWith(quarterTurns: (quarterTurns + 1) % 4);
 
-  /// Also the default for a freshly placed photo — at scale 1.0 the whole
-  /// image shows uncropped (contain-fit) in its cell; zooming/panning from
-  /// there is entirely up to the user, not forced automatically.
+  /// Default transform before smart face-priority framing or user edits.
   static const identity = CollageCellTransform();
 
   factory CollageCellTransform.fromJson(Map<String, dynamic>? json) {
@@ -74,6 +80,7 @@ class CollageCellTransform {
       quarterTurns: json['quarterTurns'] as int? ?? 0,
       flipH: json['flipH'] as bool? ?? false,
       flipV: json['flipV'] as bool? ?? false,
+      userAdjusted: json['userAdjusted'] as bool? ?? false,
     );
   }
 
@@ -84,6 +91,7 @@ class CollageCellTransform {
     'quarterTurns': quarterTurns,
     'flipH': flipH,
     'flipV': flipV,
+    'userAdjusted': userAdjusted,
   };
 }
 
@@ -239,23 +247,40 @@ class CollageProject {
     );
   }
 
-  /// Clears a cell back to empty (shows the "+" placeholder again) without
-  /// removing the cell itself from the layout — the explicit Delete action
-  /// on a selected, filled cell.
+  /// Removes the image at [index], compacts remaining photos (preserving their
+  /// transforms and per-cell filters), and automatically switches to the
+  /// natural layout for the remaining image count `N` (`1..20`) so no blank
+  /// placeholder slots are left behind. When 0 photos remain, resets to a
+  /// single empty slot (`kSingleCellCollageLayout`).
   CollageProject withImageRemovedAt(int index) {
-    final next = [...imagePaths];
-    next[index] = null;
-    final nextTransforms = [...transforms];
-    nextTransforms[index] = CollageCellTransform.identity;
-    final nextFilters = List<ClipFilterState>.generate(
-      next.length,
-      (i) => cellFilterAt(i),
-    );
-    nextFilters[index] = ClipFilterState.identity;
+    if (index < 0 || index >= imagePaths.length) return this;
+    final remainingPaths = <String?>[];
+    final remainingTransforms = <CollageCellTransform>[];
+    final remainingFilters = <ClipFilterState>[];
+    for (var i = 0; i < imagePaths.length; i++) {
+      if (i == index) continue;
+      final path = imagePaths[i];
+      if (path == null) continue;
+      remainingPaths.add(path);
+      remainingTransforms.add(transforms[i]);
+      remainingFilters.add(cellFilterAt(i));
+    }
+
+    if (remainingPaths.isEmpty) {
+      return _copyWith(
+        layout: kSingleCellCollageLayout,
+        imagePaths: const [null],
+        transforms: const [CollageCellTransform.identity],
+        cellFilters: const [ClipFilterState.identity],
+      );
+    }
+
+    final nextLayout = defaultCollageLayoutForCount(remainingPaths.length);
     return _copyWith(
-      imagePaths: next,
-      transforms: nextTransforms,
-      cellFilters: nextFilters,
+      layout: nextLayout,
+      imagePaths: remainingPaths,
+      transforms: remainingTransforms,
+      cellFilters: remainingFilters,
     );
   }
 
@@ -431,10 +456,7 @@ class CollageProject {
   };
 
   factory CollageProject.fromJson(Map<String, dynamic> json) {
-    final layout = kCollageLayouts.firstWhere(
-      (l) => l.id == json['layoutId'],
-      orElse: () => kCollageLayouts.first,
-    );
+    final layout = findCollageLayoutById(json['layoutId'] as String?);
     final rawTransforms = (json['transforms'] as List? ?? [])
         .map((t) => CollageCellTransform.fromJson(Map<String, dynamic>.from(t)))
         .toList();

@@ -72,20 +72,60 @@ class _TrackPlayer {
   }
 }
 
+/// Lookahead/lookbehind window (ms) for keeping [AudioPlayer] instances alive.
+const int _kAudioActiveWindowMs = 4000;
+
 class _EditorMusicPlaybackBinderState
     extends ConsumerState<EditorMusicPlaybackBinder> {
   final _players = <String, _TrackPlayer>{};
+  final _bakedFxPaths = <String, String>{};
+  final _bakingFxKeys = <String>{};
   Directory? _fxDir;
   Timer? _clock;
   bool _syncing = false;
   bool _resyncAfter = false;
   bool _forceAfter = false;
 
+  String _fxKeyFor(AudioTrack track) =>
+      '${track.id}|${track.sourcePath}|${track.trimStartMs}|${track.effectiveTrimEndMs}|'
+      '${track.denoise}|${track.voiceEnhance}|${track.pitchSemitones}|'
+      '${track.bassBoost}|${track.midBoost}|${track.trebleBoost}|'
+      '${track.loudnessNormalize}|${track.speed}|${track.voiceEffect}';
+
+  void _scheduleFxPrebakes(List<AudioTrack> tracks) {
+    for (final track in tracks) {
+      if (track.muted || !audioTrackNeedsPreviewFx(track)) continue;
+      final key = _fxKeyFor(track);
+      if (_bakedFxPaths.containsKey(key) || _bakingFxKeys.contains(key)) {
+        continue;
+      }
+      if (!_sourceExists(track.sourcePath)) continue;
+      _bakingFxKeys.add(key);
+      unawaited(_prebakeTrackFx(track, key));
+    }
+  }
+
+  Future<void> _prebakeTrackFx(AudioTrack track, String key) async {
+    try {
+      final dir = await _previewDir();
+      final baked = await bakePreviewAudioFx(track: track, workDir: dir);
+      if (baked != null && mounted) {
+        _bakedFxPaths[key] = baked;
+        unawaited(_syncAll(forceSeek: true));
+      }
+    } catch (_) {
+      // Fallback to unbaked sourcePath on FFmpeg failure.
+    } finally {
+      _bakingFxKeys.remove(key);
+    }
+  }
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      _scheduleFxPrebakes(widget.project.audioTracks);
       unawaited(_syncAll(forceSeek: true));
       _armClock();
     });
@@ -95,6 +135,7 @@ class _EditorMusicPlaybackBinderState
   void didUpdateWidget(covariant EditorMusicPlaybackBinder oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!_sameMix(oldWidget.project, widget.project)) {
+      _scheduleFxPrebakes(widget.project.audioTracks);
       unawaited(
         _syncAll(forceSeek: _sourceChanged(oldWidget.project)),
       );
@@ -137,8 +178,13 @@ class _EditorMusicPlaybackBinderState
           x.fadeInMs != y.fadeInMs ||
           x.fadeOutMs != y.fadeOutMs ||
           x.denoise != y.denoise ||
+          x.voiceEnhance != y.voiceEnhance ||
           x.pitchSemitones != y.pitchSemitones ||
           x.bassBoost != y.bassBoost ||
+          x.midBoost != y.midBoost ||
+          x.trebleBoost != y.trebleBoost ||
+          x.loudnessNormalize != y.loudnessNormalize ||
+          x.voiceEffect != y.voiceEffect ||
           x.loop != y.loop ||
           x.lane != y.lane ||
           x.timelineStartMs != y.timelineStartMs ||
@@ -211,17 +257,34 @@ class _EditorMusicPlaybackBinderState
     if (!mounted) return;
     final playback = ref.read(editorPlaybackProvider);
     final tracks = widget.project.audioTracks;
-    final liveIds = tracks.map((t) => t.id).toSet();
+    final timelineMs = _timelineMs(playback);
+    final videoEnd = videoTimelineEndMs(widget.project.videoClips);
+
+    // Scope active AudioPlayers to tracks near the current playhead window so
+    // distant tracks do not hold native audio decoders idle.
+    final activeIds = <String>{};
+    final activeTracks = <AudioTrack>[];
+    for (final track in tracks) {
+      if (track.muted) continue;
+      final span = audioTimelineSpanMs(track, videoEndMs: videoEnd);
+      final windowStart = track.timelineStartMs - _kAudioActiveWindowMs;
+      final windowEnd = track.timelineStartMs + span + _kAudioActiveWindowMs;
+      if (timelineMs >= windowStart && timelineMs <= windowEnd) {
+        activeIds.add(track.id);
+        activeTracks.add(track);
+      }
+    }
+
     for (final id in _players.keys.toList()) {
-      if (!liveIds.contains(id)) {
+      if (!activeIds.contains(id)) {
         await _players.remove(id)?.dispose();
       }
     }
-    for (final track in tracks) {
+    for (final track in activeTracks) {
       _players.putIfAbsent(track.id, () => _TrackPlayer(track.id));
     }
 
-    for (final track in tracks) {
+    for (final track in activeTracks) {
       if (!mounted) return;
       final player = _players[track.id];
       if (player == null || player.disposed) continue;
@@ -303,12 +366,13 @@ class _EditorMusicPlaybackBinderState
 
     var playPath = track.sourcePath;
     if (audioTrackNeedsPreviewFx(track)) {
-      try {
-        final dir = await _previewDir();
-        playPath = await bakePreviewAudioFx(track: track, workDir: dir) ??
-            track.sourcePath;
-      } catch (_) {
-        playPath = track.sourcePath;
+      final fxKey = _fxKeyFor(track);
+      final cachedBake = _bakedFxPaths[fxKey];
+      if (cachedBake != null && _sourceExists(cachedBake)) {
+        playPath = cachedBake;
+      } else if (!_bakingFxKeys.contains(fxKey)) {
+        _bakingFxKeys.add(fxKey);
+        unawaited(_prebakeTrackFx(track, fxKey));
       }
     }
     if (slot.disposed) return;
@@ -396,15 +460,15 @@ class _EditorMusicPlaybackBinderState
     ref.listen<EditorPlaybackState>(editorPlaybackProvider, (prev, next) {
       final playChanged = prev?.isPlaying != next.isPlaying;
       final scrubChanged = prev?.isScrubbing != next.isScrubbing;
-      final scrubMove = next.isScrubbing &&
-          prev?.playheadTimelineMs != next.playheadTimelineMs;
       final jumped = prev != null &&
           !next.isScrubbing &&
           (next.playheadTimelineMs - prev.playheadTimelineMs).abs() > 400;
-      if (playChanged || scrubChanged || scrubMove || jumped) {
+      // Avoid firing forceSeek on every scrub pixel — pause on scrub start
+      // and perform a single seek when scrubbing ends.
+      if (playChanged || scrubChanged || jumped) {
         unawaited(
           _syncAll(
-            forceSeek: playChanged || scrubChanged || scrubMove || jumped,
+            forceSeek: playChanged || (scrubChanged && !next.isScrubbing) || jumped,
           ),
         );
       }

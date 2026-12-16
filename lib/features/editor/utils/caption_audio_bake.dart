@@ -6,8 +6,8 @@ import 'dart:io';
 import 'package:ffmpeg_kit_flutter_new/ffmpeg_kit.dart';
 import 'package:ffmpeg_kit_flutter_new/return_code.dart';
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 
+import '../../../core/services/cache_cleanup_service.dart';
 import '../../projects/models/audio_track.dart';
 import '../../projects/models/video_clip.dart';
 
@@ -123,8 +123,7 @@ Future<String?> bakeAudioTrackForStt({
 /// Deletes the temporary STT bakes for [projectId].
 Future<void> clearSttCache(String projectId) async {
   try {
-    final docs = await getApplicationDocumentsDirectory();
-    final dir = Directory(p.join(docs.path, 'editor_media', projectId, 'stt'));
+    final dir = await editorProjectCacheDirectory('editor_stt', projectId);
     if (dir.existsSync()) {
       await dir.delete(recursive: true);
     }
@@ -133,14 +132,8 @@ Future<void> clearSttCache(String projectId) async {
   }
 }
 
-Future<Directory> _sttDir(String projectId) async {
-  final docs = await getApplicationDocumentsDirectory();
-  final dir = Directory(p.join(docs.path, 'editor_media', projectId, 'stt'));
-  if (!dir.existsSync()) {
-    await dir.create(recursive: true);
-  }
-  return dir;
-}
+Future<Directory> _sttDir(String projectId) =>
+    editorProjectCacheDirectory('editor_stt', projectId);
 
 Future<bool> _runFfmpeg(String command) async {
   final completer = Completer<bool>();

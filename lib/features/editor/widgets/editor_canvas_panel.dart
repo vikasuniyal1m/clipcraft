@@ -167,15 +167,18 @@ class _AspectTile extends StatelessWidget {
             children: [
               Expanded(
                 child: Center(
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 160),
-                    width: size.boxWidth,
-                    height: size.boxHeight,
-                    decoration: BoxDecoration(
-                      color: bg,
-                      borderRadius: BorderRadius.circular(8),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 160),
+                      width: size.boxWidth,
+                      height: size.boxHeight,
+                      decoration: BoxDecoration(
+                        color: bg,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Icon(aspect.tileIcon, color: fg, size: 18),
                     ),
-                    child: Icon(aspect.tileIcon, color: fg, size: 18),
                   ),
                 ),
               ),

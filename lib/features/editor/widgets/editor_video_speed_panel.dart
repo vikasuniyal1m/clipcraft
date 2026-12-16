@@ -24,6 +24,7 @@ class EditorVideoSpeedPanel extends StatelessWidget {
     double? speed,
     String? speedCurve,
     double? speedCurveMid,
+    bool? smoothSlowMo,
   }) onChanged;
 
   @override
@@ -32,15 +33,18 @@ class EditorVideoSpeedPanel extends StatelessWidget {
     final accent = home.linkTextColor;
     final text = home.brandTextColor;
     final showCustom = clip.speedCurve == SpeedCurveId.custom;
+    final showSmoothSlowMo = clip.isSmoothSlowMoEligible;
 
     return EditorToolPanelShell(
       title: 'Speed',
       onBack: onBack,
       onConfirm: onConfirm,
-      height: showCustom ? 268 : 228,
-      child: Padding(
+      height: showCustom ? 292 : (showSmoothSlowMo ? 268 : 228),
+      child: SingleChildScrollView(
+        physics: const ClampingScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(10, 2, 10, 10),
         child: Column(
+          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
@@ -71,7 +75,72 @@ class EditorVideoSpeedPanel extends StatelessWidget {
                 },
               ),
             ),
-            const SizedBox(height: 12),
+            if (showSmoothSlowMo) ...[
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 4,
+                ),
+                decoration: BoxDecoration(
+                  color: clip.smoothSlowMo
+                      ? accent.withValues(alpha: 0.14)
+                      : text.withValues(alpha: 0.05),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: clip.smoothSlowMo
+                        ? accent.withValues(alpha: 0.45)
+                        : text.withValues(alpha: 0.12),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.slow_motion_video_rounded,
+                      size: 18,
+                      color: clip.smoothSlowMo
+                          ? accent
+                          : text.withValues(alpha: 0.72),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Smooth Slow-Mo',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: text,
+                              fontWeight: FontWeight.w700,
+                              fontSize: 12,
+                            ),
+                          ),
+                          Text(
+                            'AI optical-flow frame interpolation (60fps)',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: text.withValues(alpha: 0.58),
+                              fontSize: 10,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Switch.adaptive(
+                      value: clip.smoothSlowMo,
+                      activeTrackColor: accent,
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      onChanged: (v) => onChanged(smoothSlowMo: v),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            const SizedBox(height: 10),
             Text(
               'Speed curve',
               style: TextStyle(

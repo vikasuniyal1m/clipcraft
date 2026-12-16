@@ -1,11 +1,14 @@
 // Shared compact tool panel chrome — themed to [EditorHomeTheme].
 
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/theme/editor_home_theme.dart';
 import '../providers/editor_playback_provider.dart';
 import '../utils/editor_ui_scale.dart';
+import 'editor_studio_chrome.dart';
 
 /// Compact branded surface for Canvas / Audio / Crop / Music inline panels.
 ///
@@ -23,6 +26,7 @@ class EditorToolPanelShell extends StatelessWidget {
     required this.child,
     this.height = 112,
     this.onBack,
+    this.trailingActions = const [],
   });
 
   final String title;
@@ -32,6 +36,9 @@ class EditorToolPanelShell extends StatelessWidget {
   /// When set, shows a leading back control (e.g. Music → Audio).
   final VoidCallback? onBack;
 
+  /// Optional compact action icons shown immediately before the Done check.
+  final List<Widget> trailingActions;
+
   /// Design-pixel content height (header + body). Scaled via [editorScaled].
   /// Null = expand to fill parent.
   final double? height;
@@ -39,7 +46,7 @@ class EditorToolPanelShell extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final home = context.editorHomeTheme;
-    final headerH = editorScaled(context, 34);
+    final headerH = editorScaled(context, 38);
     final scaledHeight =
         height == null ? null : editorScaled(context, height!);
 
@@ -65,26 +72,38 @@ class EditorToolPanelShell extends StatelessWidget {
                     ),
                   ),
                 ),
-              Text(
-                title,
-                style: home
-                    .sectionLabelStyle(Theme.of(context).textTheme)
-                    .copyWith(
-                      fontSize: 14,
-                      color: home.brandTextColor,
-                    ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 44),
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: home
+                      .sectionLabelStyle(Theme.of(context).textTheme)
+                      .copyWith(
+                        fontSize: 14,
+                        color: home.brandTextColor,
+                      ),
+                ),
               ),
               Positioned(
                 right: 0,
-                child: IconButton(
-                  tooltip: 'Done',
-                  visualDensity: VisualDensity.compact,
-                  onPressed: onConfirm,
-                  icon: Icon(
-                    Icons.check_rounded,
-                    color: home.linkTextColor,
-                    size: 24,
-                  ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ...trailingActions,
+                    IconButton(
+                      tooltip: 'Done',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: onConfirm,
+                      icon: Icon(
+                        Icons.check_rounded,
+                        color: home.linkTextColor,
+                        size: 24,
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ],
@@ -99,27 +118,33 @@ class EditorToolPanelShell extends StatelessWidget {
     return Material(
       color: Colors.transparent,
       child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: home.createCardColor.withValues(alpha: 0.94),
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
-          boxShadow: [
-            BoxShadow(
-              color: home.cardShadowColor.withValues(alpha: 0.35),
-              blurRadius: 16,
-              offset: const Offset(0, -4),
-            ),
-          ],
+        decoration: const BoxDecoration(
+          color: kEditorStudioSurface,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+          border: Border(
+            top: BorderSide(color: kEditorStudioDivider, width: 1),
+          ),
         ),
         child: ClipRRect(
           borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
           child: scaledHeight == null
               ? body
-              : SizedBox(height: scaledHeight, child: body),
+              : LayoutBuilder(
+                  builder: (context, constraints) {
+                    final effectiveH = constraints.maxHeight.isFinite
+                        ? math.min(scaledHeight, constraints.maxHeight)
+                        : scaledHeight;
+                    return SizedBox(height: effectiveH, child: body);
+                  },
+                ),
         ),
       ),
     );
   }
 }
+
+/// Minimum height reserved for the timeline when paired with a compact panel.
+const double _kMinReservedTimelineHeight = 96;
 
 /// Content-sized panel + timeline stack for the editor bottom dock.
 ///
@@ -181,14 +206,20 @@ class EditorDockColumn extends StatelessWidget {
           );
         }
 
-        // Compact: panel intrinsic; timeline fills leftover under the cap.
-        // Always bounded → never yellow-stripe, works on every screen size.
+        // Compact: cap the panel so it never overflows or crushes the timeline
+        // to zero height on compact viewports.
+        final reservedTimeline =
+            math.min(_kMinReservedTimelineHeight, maxH * 0.40);
+        final maxPanelH = math.max(0.0, maxH - reservedTimeline);
         return SizedBox(
           height: maxH,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              panel!,
+              ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: maxPanelH),
+                child: panel!,
+              ),
               Expanded(child: ClipRect(child: timeline!)),
             ],
           ),

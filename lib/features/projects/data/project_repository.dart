@@ -28,7 +28,22 @@ class ProjectRepository implements IProjectRepository {
 
   static const String _projectsFolderName = 'editor_projects';
 
+  static const List<String> _projectMediaFolders = [
+    'editor_media',
+    'editor_thumbs',
+    'editor_covers',
+    'editor_freeze',
+    'editor_reverse',
+  ];
+
   Directory? _projectsDir;
+
+  /// In-memory project cache keyed by project id so rapid editor mutations and
+  /// provider reloads read from RAM instead of re-parsing JSON from disk.
+  final Map<String, EditorProject> _projectCache = {};
+
+  /// Clears the in-memory project cache (useful for tests or hard reloads).
+  void clearCache() => _projectCache.clear();
 
   /// Opens `{documents}/editor_projects/` (creates if missing).
   Future<Result<Directory>> _ensureProjectsDir() async {
@@ -90,7 +105,9 @@ class ProjectRepository implements IProjectRepository {
           final json = await Isolate.run(
             () => jsonDecode(contents) as Map<String, dynamic>,
           );
-          projects.add(_parseProjectJson(json, docsRoot));
+          final parsed = _parseProjectJson(json, docsRoot);
+          _projectCache[parsed.id] = parsed;
+          projects.add(parsed);
         } catch (_) {
           // One corrupt project file must not take the whole list down.
           continue;
@@ -108,6 +125,11 @@ class ProjectRepository implements IProjectRepository {
 
   @override
   Future<Result<EditorProject>> getProject(String id) async {
+    final cached = _projectCache[id];
+    if (cached != null) {
+      return Success(cached);
+    }
+
     final dirResult = await _ensureProjectsDir();
     switch (dirResult) {
       case Failure(:final message, :final code):
@@ -124,7 +146,9 @@ class ProjectRepository implements IProjectRepository {
           final json =
               jsonDecode(await file.readAsString()) as Map<String, dynamic>;
           final docsRoot = await _documentsRoot();
-          return Success(_parseProjectJson(json, docsRoot));
+          final parsed = _parseProjectJson(json, docsRoot);
+          _projectCache[id] = parsed;
+          return Success(parsed);
         } catch (_) {
           return const Failure(
             message: 'Could not read project.',
@@ -160,6 +184,7 @@ class ProjectRepository implements IProjectRepository {
         try {
           final file = _fileFor(data, project.id);
           await file.writeAsString(jsonEncode(project.toJson()));
+          _projectCache[project.id] = project;
           return Success(project);
         } catch (_) {
           return const Failure(
@@ -212,6 +237,7 @@ class ProjectRepository implements IProjectRepository {
         }
         try {
           await file.delete();
+          _projectCache.remove(id);
           await _deleteProjectMedia(id);
           return const Success<void>(null);
         } catch (_) {
@@ -231,29 +257,98 @@ class ProjectRepository implements IProjectRepository {
         return Failure(message: message, code: code);
       case Success(:final data):
         final now = DateTime.now().toUtc();
+        final copyId = _newProjectId();
         final copyName = data.name.endsWith(' Copy')
             ? '${data.name} 2'
             : '${data.name} Copy';
+
+        // Isolate media files so deleting the original project never destroys
+        // clips, audio, or thumbnails referenced by the copy.
+        await _copyProjectMedia(fromProjectId: id, toProjectId: copyId);
+
+        final rewrittenJson = ProjectMediaPaths.rewriteProjectIdInJson(
+          data.toJson(),
+          fromProjectId: id,
+          toProjectId: copyId,
+          folders: _projectMediaFolders,
+        );
+        final rewritten = EditorProject.fromJson(rewrittenJson);
+
         final copy = EditorProject(
-          id: _newProjectId(),
+          id: copyId,
           name: copyName,
-          canvas: data.canvas,
+          canvas: rewritten.canvas,
           createdAt: now,
           updatedAt: now,
-          version: data.version,
-          videoClips: data.videoClips,
-          audioTracks: data.audioTracks,
-          textLayers: data.textLayers,
-          stickerLayers: data.stickerLayers,
-          pipLayers: data.pipLayers,
-          overlayStack: data.overlayStack,
-          originalAudioVolume: data.originalAudioVolume,
-          originalAudioMuted: data.originalAudioMuted,
-          originalAudioDenoise: data.originalAudioDenoise,
-          autoDuckMusic: data.autoDuckMusic,
-          look: data.look,
+          version: rewritten.version,
+          videoClips: rewritten.videoClips,
+          audioTracks: rewritten.audioTracks,
+          textLayers: rewritten.textLayers,
+          stickerLayers: rewritten.stickerLayers,
+          pipLayers: rewritten.pipLayers,
+          overlayStack: rewritten.overlayStack,
+          originalAudioVolume: rewritten.originalAudioVolume,
+          originalAudioMuted: rewritten.originalAudioMuted,
+          originalAudioDenoise: rewritten.originalAudioDenoise,
+          originalAudioVoiceEnhance: rewritten.originalAudioVoiceEnhance,
+          originalAudioVoiceEffect: rewritten.originalAudioVoiceEffect,
+          originalAudioPitchSemitones: rewritten.originalAudioPitchSemitones,
+          autoDuckMusic: rewritten.autoDuckMusic,
+          look: rewritten.look,
         );
         return _save(copy);
+    }
+  }
+
+  Future<void> _copyProjectMedia({
+    required String fromProjectId,
+    required String toProjectId,
+  }) async {
+    try {
+      final docsBase = _documentsDirectoryOverride ??
+          await getApplicationDocumentsDirectory();
+      await _copyFoldersUnderRoot(
+        rootPath: docsBase.path,
+        fromProjectId: fromProjectId,
+        toProjectId: toProjectId,
+      );
+      if (_documentsDirectoryOverride == null) {
+        final cacheBase = await getApplicationCacheDirectory();
+        await _copyFoldersUnderRoot(
+          rootPath: cacheBase.path,
+          fromProjectId: fromProjectId,
+          toProjectId: toProjectId,
+        );
+      }
+    } catch (_) {
+      // Best-effort: preserve any files that did copy.
+    }
+  }
+
+  Future<void> _copyFoldersUnderRoot({
+    required String rootPath,
+    required String fromProjectId,
+    required String toProjectId,
+  }) async {
+    for (final folder in _projectMediaFolders) {
+      final srcDir = Directory(p.join(rootPath, folder, fromProjectId));
+      if (!srcDir.existsSync()) continue;
+      final dstDir = Directory(p.join(rootPath, folder, toProjectId));
+      await _copyDirectoryRecursive(srcDir, dstDir);
+    }
+  }
+
+  Future<void> _copyDirectoryRecursive(Directory src, Directory dst) async {
+    if (!dst.existsSync()) {
+      await dst.create(recursive: true);
+    }
+    await for (final entity in src.list(followLinks: false)) {
+      final targetPath = p.join(dst.path, p.basename(entity.path));
+      if (entity is Directory) {
+        await _copyDirectoryRecursive(entity, Directory(targetPath));
+      } else if (entity is File) {
+        await entity.copy(targetPath);
+      }
     }
   }
 
@@ -267,10 +362,19 @@ class ProjectRepository implements IProjectRepository {
     try {
       final base = _documentsDirectoryOverride ??
           await getApplicationDocumentsDirectory();
-      for (final folder in ['editor_media', 'editor_thumbs']) {
+      for (final folder in _projectMediaFolders) {
         final dir = Directory(p.join(base.path, folder, projectId));
         if (dir.existsSync()) {
           await dir.delete(recursive: true);
+        }
+      }
+      if (_documentsDirectoryOverride == null) {
+        final cacheBase = await getApplicationCacheDirectory();
+        for (final folder in [..._projectMediaFolders, 'editor_stt']) {
+          final dir = Directory(p.join(cacheBase.path, folder, projectId));
+          if (dir.existsSync()) {
+            await dir.delete(recursive: true);
+          }
         }
       }
     } catch (_) {
@@ -297,6 +401,7 @@ class ProjectRepository implements IProjectRepository {
           final tmp = File('${file.path}.tmp');
           await tmp.writeAsString(jsonEncode(stored), flush: true);
           await tmp.rename(file.path);
+          _projectCache[project.id] = project;
           return Success(project);
         } catch (_) {
           return const Failure(

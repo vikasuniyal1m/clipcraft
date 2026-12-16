@@ -11,6 +11,9 @@ enum ChromaFill {
 
   /// Flatten the holes onto [ChromaKeyState.fillColor].
   color,
+
+  /// Composite a still / plate image behind the keyed subject.
+  image,
 }
 
 /// Colour-key background removal for one clip or overlay.
@@ -27,6 +30,7 @@ class ChromaKeyState {
     this.blend = 0.10,
     this.fill = ChromaFill.transparent,
     this.fillColor = 0xFF000000,
+    this.fillImagePath,
   });
 
   factory ChromaKeyState.fromJson(Map<String, dynamic>? json) {
@@ -38,6 +42,7 @@ class ChromaKeyState {
       blend: (json['blend'] as num?)?.toDouble() ?? 0.10,
       fill: _fillFromName(json['fill'] as String?),
       fillColor: (json['fillColor'] as num?)?.toInt() ?? 0xFF000000,
+      fillImagePath: json['fillImagePath'] as String?,
     );
   }
 
@@ -61,6 +66,9 @@ class ChromaKeyState {
   /// Opaque ARGB fill used when [fill] is [ChromaFill.color].
   final int fillColor;
 
+  /// Local image plate used when [fill] is [ChromaFill.image].
+  final String? fillImagePath;
+
   /// True only when the key should actually change the output.
   bool get isActive => enabled;
 
@@ -77,6 +85,7 @@ class ChromaKeyState {
         'blend': blend,
         'fill': fill.name,
         'fillColor': fillColor,
+        if (fillImagePath != null) 'fillImagePath': fillImagePath,
       };
 
   ChromaKeyState copyWith({
@@ -86,6 +95,8 @@ class ChromaKeyState {
     double? blend,
     ChromaFill? fill,
     int? fillColor,
+    String? fillImagePath,
+    bool clearFillImagePath = false,
   }) {
     return ChromaKeyState(
       enabled: enabled ?? this.enabled,
@@ -94,6 +105,9 @@ class ChromaKeyState {
       blend: blend ?? this.blend,
       fill: fill ?? this.fill,
       fillColor: fillColor ?? this.fillColor,
+      fillImagePath: clearFillImagePath
+          ? null
+          : (fillImagePath ?? this.fillImagePath),
     );
   }
 
@@ -113,12 +127,20 @@ class ChromaKeyState {
         other.similarity == similarity &&
         other.blend == blend &&
         other.fill == fill &&
-        other.fillColor == fillColor;
+        other.fillColor == fillColor &&
+        other.fillImagePath == fillImagePath;
   }
 
   @override
-  int get hashCode =>
-      Object.hash(enabled, keyColor, similarity, blend, fill, fillColor);
+  int get hashCode => Object.hash(
+        enabled,
+        keyColor,
+        similarity,
+        blend,
+        fill,
+        fillColor,
+        fillImagePath,
+      );
 }
 
 /// Studio green, the default key colour.

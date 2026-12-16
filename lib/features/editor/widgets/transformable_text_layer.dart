@@ -30,6 +30,7 @@ class TransformableTextLayer extends ConsumerStatefulWidget {
     required this.onUpdateLayer,
     required this.playbackPositionMs,
     this.canvasKey,
+    this.onDelete,
   });
 
   final TextLayer layer;
@@ -38,6 +39,10 @@ class TransformableTextLayer extends ConsumerStatefulWidget {
   final VoidCallback onTap;
   final ValueChanged<TextLayer> onUpdateLayer;
   final int playbackPositionMs;
+
+  /// Optional quick-delete callback shown as a top-right `×` badge while
+  /// [isSelected] is true (gives immediate 1-tap removal for captions/text).
+  final VoidCallback? onDelete;
 
   /// Key on the ancestor Stack that [canvasSize] was measured from. When
   /// given, drag deltas are computed by converting the finger's GLOBAL
@@ -61,7 +66,10 @@ class _TransformableTextLayerState extends ConsumerState<TransformableTextLayer>
   double _initialRotation = 0.0;
   Offset _initialPosition = Offset.zero;
   Offset _startDragPosition = Offset.zero;
+  double _dragTravelX = 1.0;
+  double _dragTravelY = 1.0;
   TextLayer? _dragLayer;
+  final GlobalKey _contentKey = GlobalKey();
   late AnimationController _loopAnimationController;
   late Animation<double> _loopAnimation;
   late AnimationController _demoController;
@@ -399,20 +407,60 @@ class _TransformableTextLayerState extends ConsumerState<TransformableTextLayer>
     return AnimatedBuilder(
       animation: Listenable.merge([_loopAnimationController, _demoController]),
       // Static text box: built once per State build, not on every loop tick.
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        decoration: BoxDecoration(
-          color: bg.a > 0
-              ? bg
-              : (widget.isSelected
-                    ? home.linkTextColor.withValues(alpha: 0.12)
-                    : Colors.transparent),
-          borderRadius: BorderRadius.circular(8),
-          border: widget.isSelected
-              ? Border.all(color: home.linkTextColor, width: 2)
-              : null,
-        ),
-        child: _buildStyledText(layer),
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Container(
+            key: _contentKey,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            decoration: BoxDecoration(
+              color: bg.a > 0
+                  ? bg
+                  : (widget.isSelected
+                        ? home.linkTextColor.withValues(alpha: 0.12)
+                        : Colors.transparent),
+              borderRadius: BorderRadius.circular(8),
+              border: widget.isSelected
+                  ? Border.all(color: home.linkTextColor, width: 2)
+                  : null,
+            ),
+            child: _buildStyledText(layer),
+          ),
+          if (widget.isSelected && widget.onDelete != null)
+            Positioned(
+              top: -10,
+              right: -10,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: widget.onDelete,
+                child: Semantics(
+                  label: layer.isCaption ? 'Delete caption' : 'Delete text',
+                  button: true,
+                  child: Container(
+                    width: 24,
+                    height: 24,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFEF4444),
+                      shape: BoxShape.circle,
+                      border: Border.all(color: Colors.white, width: 1.5),
+                      boxShadow: const [
+                        BoxShadow(
+                          color: Color(0x66000000),
+                          blurRadius: 4,
+                          offset: Offset(0, 1),
+                        ),
+                      ],
+                    ),
+                    child: const Icon(
+                      Icons.close_rounded,
+                      size: 14,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
       builder: (context, content) {
         final inProgress = _easeOutCubic(_getInAnimationProgress(activeDemo));
@@ -422,6 +470,8 @@ class _TransformableTextLayerState extends ConsumerState<TransformableTextLayer>
         var animatedOpacity = layer.opacity;
         var animatedScale = layer.scale;
         var animatedOffset = Offset.zero;
+        var animatedRotation = layer.rotation * math.pi / 180;
+        var scaleX = 1.0;
 
         switch (layer.inAnimation) {
           case 'fade':
@@ -445,6 +495,15 @@ class _TransformableTextLayerState extends ConsumerState<TransformableTextLayer>
             final popProgress = _easeOutCubic(inProgress);
             animatedScale = layer.scale * (0.5 + 0.5 * popProgress);
             animatedOpacity = layer.opacity * popProgress;
+          case 'flip':
+            scaleX = (2 * inProgress - 1).abs().clamp(0.05, 1.0);
+            animatedOpacity = layer.opacity * inProgress;
+          case 'spin':
+            animatedRotation += (1 - inProgress) * math.pi * 2;
+            animatedOpacity = layer.opacity * inProgress;
+          case 'typewriter':
+            animatedOpacity = layer.opacity * inProgress;
+            animatedScale = layer.scale * (0.92 + 0.08 * inProgress);
           case 'none':
           default:
             break;
@@ -468,6 +527,12 @@ class _TransformableTextLayerState extends ConsumerState<TransformableTextLayer>
           case 'zoom':
             animatedScale = animatedScale * (1 - outProgress * 0.85);
             animatedOpacity = animatedOpacity * (1 - outProgress);
+          case 'flip':
+            scaleX *= (1 - outProgress).clamp(0.05, 1.0);
+            animatedOpacity = animatedOpacity * (1 - outProgress);
+          case 'spin':
+            animatedRotation += outProgress * math.pi * 2;
+            animatedOpacity = animatedOpacity * (1 - outProgress);
           case 'none':
           default:
             break;
@@ -483,6 +548,10 @@ class _TransformableTextLayerState extends ConsumerState<TransformableTextLayer>
           case 'shake':
             final shakeValue = math.sin(loopValue * math.pi * 2) * 8;
             animatedOffset = animatedOffset + Offset(shakeValue, 0);
+          case 'wobble':
+            animatedRotation += math.sin(loopValue * math.pi * 2) * 0.12;
+          case 'spin':
+            animatedRotation += loopValue * math.pi * 2;
           case 'none':
           default:
             break;
@@ -510,12 +579,30 @@ class _TransformableTextLayerState extends ConsumerState<TransformableTextLayer>
                 onScaleStart: (details) {
                   // Select on drag start (same as stickers) so first gesture moves.
                   widget.onTap();
+                  final box =
+                      _contentKey.currentContext?.findRenderObject();
+                  final childSize =
+                      box is RenderBox && box.hasSize ? box.size : Size.zero;
+                  // Align(x, y) travels across (canvasSize - childSize) / 2.
+                  // Using true travel (floored at 25% of half-canvas so very
+                  // wide captions still drag smoothly without jumping) makes
+                  // finger movement track 1:1 instead of feeling sluggish.
+                  final travelX = math.max(
+                    halfW * 0.25,
+                    (widget.canvasSize.width - childSize.width) / 2,
+                  );
+                  final travelY = math.max(
+                    halfH * 0.25,
+                    (widget.canvasSize.height - childSize.height) / 2,
+                  );
                   setState(() {
                     _dragLayer = layer;
                     _initialPosition = Offset(layer.x, layer.y);
                     _startDragPosition =
                         _resolveLocalPoint(details.focalPoint) ??
                         details.focalPoint;
+                    _dragTravelX = travelX > 0 ? travelX : 1.0;
+                    _dragTravelY = travelY > 0 ? travelY : 1.0;
                     _initialScale = layer.scale;
                     _initialRotation = layer.rotation.toDouble();
                   });
@@ -529,8 +616,8 @@ class _TransformableTextLayerState extends ConsumerState<TransformableTextLayer>
                   setState(() {
                     _dragLayer = _dragLayer!.copyWith(
                       // Unbounded — see the comment on Align above.
-                      x: _initialPosition.dx + delta.dx / halfW,
-                      y: _initialPosition.dy + delta.dy / halfH,
+                      x: _initialPosition.dx + delta.dx / _dragTravelX,
+                      y: _initialPosition.dy + delta.dy / _dragTravelY,
                       scale: (_initialScale * details.scale).clamp(0.1, 5.0),
                       rotation:
                           (_initialRotation +
@@ -567,14 +654,18 @@ class _TransformableTextLayerState extends ConsumerState<TransformableTextLayer>
                   }
                 },
                 child: Transform.rotate(
-                  angle: layer.rotation * math.pi / 180,
-                  child: Transform.scale(
+                  angle: animatedRotation,
+                  child: Transform(
                     alignment: switch (layer.alignment) {
                       'left' => Alignment.centerLeft,
                       'right' => Alignment.centerRight,
                       _ => Alignment.center,
                     },
-                    scale: animatedScale,
+                    transform: Matrix4.diagonal3Values(
+                      animatedScale * scaleX,
+                      animatedScale,
+                      1,
+                    ),
                     child: Opacity(
                       opacity: animatedOpacity.clamp(0.0, 1.0),
                       child: content,

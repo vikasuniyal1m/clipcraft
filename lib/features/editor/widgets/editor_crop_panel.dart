@@ -121,9 +121,11 @@ class EditorCropPanel extends StatelessWidget {
       title: 'Crop',
       onConfirm: onConfirm,
       height: 168,
-      child: Padding(
+      child: SingleChildScrollView(
+        physics: const ClampingScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(8, 0, 8, 10),
         child: Column(
+          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             SizedBox(

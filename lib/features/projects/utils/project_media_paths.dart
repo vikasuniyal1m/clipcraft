@@ -6,7 +6,14 @@ import 'package:path/path.dart' as p;
 const _mediaPathKeys = {
   'sourcePath',
   'thumbnailPath',
+  'coverThumbnailPath',
   'reversedCachePath',
+  'privacyBlurCachePath',
+  'lutPath',
+  'fillImagePath',
+  'personCutoutCachePath',
+  'magicEraseCachePath',
+  'nestedProjectPath',
 };
 
 /// Relativizes or resolves media paths inside project JSON documents.
@@ -50,6 +57,29 @@ abstract final class ProjectMediaPaths {
     String documentsRoot,
   ) {
     return _mapJson(json, (path) => toAbsolutePath(path, documentsRoot));
+  }
+
+  /// Rewrites project-scoped media paths from [fromProjectId] to [toProjectId]
+  /// across known sandbox folders (`editor_media`, `editor_thumbs`,
+  /// `editor_covers`, `editor_freeze`, `editor_reverse`).
+  static Map<String, dynamic> rewriteProjectIdInJson(
+    Map<String, dynamic> json, {
+    required String fromProjectId,
+    required String toProjectId,
+    required List<String> folders,
+  }) {
+    return _mapJson(json, (path) {
+      if (path.isEmpty || _isRemoteOrAssetPath(path)) return path;
+      var updated = path;
+      for (final folder in folders) {
+        final fromSeg = p.join(folder, fromProjectId);
+        final toSeg = p.join(folder, toProjectId);
+        if (updated.contains(fromSeg)) {
+          updated = updated.replaceAll(fromSeg, toSeg);
+        }
+      }
+      return updated;
+    });
   }
 
   static Map<String, dynamic> _mapJson(

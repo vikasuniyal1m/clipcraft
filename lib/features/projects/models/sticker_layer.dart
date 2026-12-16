@@ -2,6 +2,8 @@
 
 import 'dart:math' as math;
 
+import 'motion_track_point.dart';
+
 /// Compositing mode for a sticker against the video (Flutter [BlendMode]).
 enum StickerBlendMode {
   normal,
@@ -58,6 +60,9 @@ class StickerLayer {
     this.outAnimationDurationMs = 500,
     this.loopAnimation = 'none',
     this.loopAnimationDurationMs = 1000,
+    this.trackClipId,
+    this.motionTrackTarget,
+    this.motionTrackPoints = const [],
   });
 
   /// Generates a unique ID for a new sticker layer.
@@ -127,7 +132,18 @@ class StickerLayer {
       outAnimationDurationMs: json['outAnimationDurationMs'] as int? ?? 500,
       loopAnimation: json['loopAnimation'] as String? ?? 'none',
       loopAnimationDurationMs: json['loopAnimationDurationMs'] as int? ?? 1000,
+      trackClipId: json['trackClipId'] as String?,
+      motionTrackTarget: json['motionTrackTarget'] as String?,
+      motionTrackPoints: _motionPointsFromJson(json['motionTrackPoints']),
     );
+  }
+
+  static List<MotionTrackPoint> _motionPointsFromJson(Object? raw) {
+    if (raw is! List) return const [];
+    return [
+      for (final item in raw)
+        if (item is Map<String, dynamic>) MotionTrackPoint.fromJson(item),
+    ];
   }
 
   /// Unique identifier for the layer.
@@ -198,6 +214,20 @@ class StickerLayer {
   /// Loop animation duration in milliseconds.
   final int loopAnimationDurationMs;
 
+  /// When set, sticker follows that video clip's keyframe / B-roll motion.
+  final String? trackClipId;
+
+  /// Baked pose target: `hand`, `body`, `face`, or null.
+  final String? motionTrackTarget;
+
+  /// Absolute-timeline pose samples (preferred over clip keyframe follow).
+  final List<MotionTrackPoint> motionTrackPoints;
+
+  /// True when pose path and/or clip follow is attached.
+  bool get isMotionTracked =>
+      motionTrackPoints.isNotEmpty ||
+      (trackClipId != null && trackClipId!.trim().isNotEmpty);
+
   /// True when this layer should render as emoji text.
   bool get isEmoji => glyph != null && glyph!.isNotEmpty;
 
@@ -242,6 +272,12 @@ class StickerLayer {
       'outAnimationDurationMs': outAnimationDurationMs,
       'loopAnimation': loopAnimation,
       'loopAnimationDurationMs': loopAnimationDurationMs,
+      if (trackClipId != null) 'trackClipId': trackClipId,
+      if (motionTrackTarget != null) 'motionTrackTarget': motionTrackTarget,
+      if (motionTrackPoints.isNotEmpty)
+        'motionTrackPoints': [
+          for (final p in motionTrackPoints) p.toJson(),
+        ],
     };
   }
 
@@ -269,6 +305,12 @@ class StickerLayer {
     int? outAnimationDurationMs,
     String? loopAnimation,
     int? loopAnimationDurationMs,
+    String? trackClipId,
+    bool clearTrackClipId = false,
+    String? motionTrackTarget,
+    bool clearMotionTrackTarget = false,
+    List<MotionTrackPoint>? motionTrackPoints,
+    bool clearMotionTrackPoints = false,
   }) {
     return StickerLayer(
       id: id ?? this.id,
@@ -296,6 +338,13 @@ class StickerLayer {
       loopAnimation: loopAnimation ?? this.loopAnimation,
       loopAnimationDurationMs:
           loopAnimationDurationMs ?? this.loopAnimationDurationMs,
+      trackClipId: clearTrackClipId ? null : (trackClipId ?? this.trackClipId),
+      motionTrackTarget: clearMotionTrackTarget
+          ? null
+          : (motionTrackTarget ?? this.motionTrackTarget),
+      motionTrackPoints: clearMotionTrackPoints
+          ? const []
+          : (motionTrackPoints ?? this.motionTrackPoints),
     );
   }
 }

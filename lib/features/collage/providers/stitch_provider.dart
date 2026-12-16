@@ -98,4 +98,16 @@ class StitchNotifier extends Notifier<StitchProject?> {
     if (current == null) return;
     state = current.withGradientColors(start, end);
   }
+
+  void setBlendPreset(StitchBlendPreset preset) {
+    final current = state;
+    if (current == null) return;
+    state = current.withBlendPreset(preset);
+  }
+
+  void setBlendIntensity(double value) {
+    final current = state;
+    if (current == null) return;
+    state = current.withBlendPreset(current.blendPreset, intensity: value);
+  }
 }

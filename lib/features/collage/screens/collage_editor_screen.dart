@@ -123,7 +123,7 @@ enum _FreestyleTool {
   doodle,
 }
 
-enum _StitchTool { none, adjust, itemFilter }
+enum _StitchTool { none, adjust, blend, itemFilter }
 
 /// Floor height for the Adjust tool panel (3 sliders need real room; same
 /// "raise the floor" fix used for the Filter→Curve panel's overflow).
@@ -1045,10 +1045,8 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
       SnackBar(
         content: Text(
           count == 0
-              ? 'Could not suggest a caption for any photo.'
-              : count == 1
-                  ? 'Added 1 caption.'
-                  : 'Added $count captions.',
+              ? 'Add at least one photo before generating a caption.'
+              : 'Caption added. Tap it to edit, restyle, or delete.',
         ),
       ),
     );
@@ -1893,6 +1891,16 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
                             onTap: () => setState(
                               () => _selectedOverlayTextId = layer.id,
                             ),
+                            onDelete: () {
+                              ref
+                                  .read(freestyleProvider.notifier)
+                                  .removeText(layer.id);
+                              setState(() {
+                                if (_selectedOverlayTextId == layer.id) {
+                                  _selectedOverlayTextId = null;
+                                }
+                              });
+                            },
                             onUpdateLayer: (updated) => ref
                                 .read(freestyleProvider.notifier)
                                 .updateText(updated),
@@ -2258,9 +2266,11 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
     return Container(
       color: Colors.black,
       height: 64,
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-        children: [
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        child: Row(
+          children: [
           _CellToolButton(
             icon: Icons.opacity_rounded,
             label: 'Opacity',
@@ -2313,6 +2323,7 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
             onTap: () => setState(() => _selectedFreestyleId = null),
           ),
         ],
+        ),
       ),
     );
   }
@@ -3032,6 +3043,11 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
       layer: selected,
       onConfirm: () => setState(() => _selectedOverlayTextId = null),
       onBack: () => setState(() => _selectedOverlayTextId = null),
+      onEditText: () => unawaited(_editOverlayText(selected)),
+      onDelete: () {
+        ref.read(freestyleProvider.notifier).removeText(selected.id);
+        setState(() => _selectedOverlayTextId = null);
+      },
       onFontFamily: (v) => update(selected.copyWith(fontFamily: v)),
       onFontSize: (v) => update(selected.copyWith(fontSize: v)),
       onBold: (v) => update(selected.copyWith(bold: v)),
@@ -3102,6 +3118,11 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
               SizedBox(
                 height: _kMinPanelHeight,
                 child: _buildStitchAdjustPanel(project, home),
+              )
+            else if (_stitchTool == _StitchTool.blend)
+              SizedBox(
+                height: _kMinPanelHeight,
+                child: _buildStitchBlendPanel(project, home),
               ),
             _buildStitchBottomBar(home),
           ],
@@ -3319,7 +3340,7 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
         : null;
     return Container(
       color: Colors.black,
-      height: 90,
+      height: 112,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -3628,11 +3649,114 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
             active: _stitchTool == _StitchTool.adjust,
           ),
           button(
+            Icons.auto_awesome_motion,
+            'Blend',
+            () => setState(() {
+              _stitchTool = _stitchTool == _StitchTool.blend
+                  ? _StitchTool.none
+                  : _StitchTool.blend;
+              _selectedStitchIndex = null;
+            }),
+            active: _stitchTool == _StitchTool.blend,
+          ),
+          button(
             Icons.swap_vert,
             'Reorder',
             (project?.imagePaths.length ?? 0) < 2
                 ? () {}
                 : () => unawaited(_showStitchReorderSheet()),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStitchBlendPanel(StitchProject project, EditorHomeTheme home) {
+    const presets = <(StitchBlendPreset, String, List<Color>)>[
+      (StitchBlendPreset.basic, 'BASIC', [Color(0xFFFFFFFF), Color(0xFFE5E5E5)]),
+      (StitchBlendPreset.comic, 'COMIC', [Color(0xFF111111), Color(0xFF444444)]),
+      (StitchBlendPreset.rgb, 'RGB', [Color(0xFFFF0040), Color(0xFF00E5FF)]),
+      (StitchBlendPreset.heart, 'HEART', [Color(0xFFFF6B9D), Color(0xFFFFC2D1)]),
+      (StitchBlendPreset.star01, 'STAR 01', [Color(0xFFFFD700), Color(0xFFFF8C00)]),
+      (StitchBlendPreset.star02, 'STAR 02', [Color(0xFF7C3AED), Color(0xFF22D3EE)]),
+    ];
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _buildAdjustPanelHeader(
+            'Blend',
+            home.actionCollageColor,
+            () => setState(() => _stitchTool = _StitchTool.none),
+          ),
+          Row(
+            children: [
+              const Icon(Icons.tonality, color: Colors.white70, size: 16),
+              const SizedBox(width: 6),
+              const Text(
+                'Intensity',
+                style: TextStyle(color: Colors.white70, fontSize: 11),
+              ),
+              Expanded(
+                child: Slider(
+                  value: project.blendIntensity,
+                  min: 0,
+                  max: 1,
+                  activeColor: home.actionCollageColor,
+                  onChanged: (v) =>
+                      ref.read(stitchProvider.notifier).setBlendIntensity(v),
+                ),
+              ),
+            ],
+          ),
+          SizedBox(
+            height: 72,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: presets.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 10),
+              itemBuilder: (context, index) {
+                final (preset, label, colors) = presets[index];
+                final selected = project.blendPreset == preset;
+                return GestureDetector(
+                  onTap: () =>
+                      ref.read(stitchProvider.notifier).setBlendPreset(preset),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 52,
+                        height: 44,
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(colors: colors),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: selected
+                                ? home.actionCollageColor
+                                : Colors.white24,
+                            width: selected ? 2 : 1,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        label,
+                        style: TextStyle(
+                          color: selected
+                              ? home.actionCollageColor
+                              : Colors.white70,
+                          fontSize: 10,
+                          fontWeight:
+                              selected ? FontWeight.w700 : FontWeight.w500,
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
           ),
         ],
       ),
@@ -3773,6 +3897,16 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
                               _selectedOverlayTextId == layer.id,
                           onTap: () =>
                               setState(() => _selectedOverlayTextId = layer.id),
+                          onDelete: () {
+                            ref
+                                .read(collageProvider.notifier)
+                                .removeText(layer.id);
+                            setState(() {
+                              if (_selectedOverlayTextId == layer.id) {
+                                _selectedOverlayTextId = null;
+                              }
+                            });
+                          },
                           onUpdateLayer: (updated) => ref
                               .read(collageProvider.notifier)
                               .updateText(updated),
@@ -3847,7 +3981,11 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
             ),
             _CellToolButton(
               icon: Icons.face_retouching_natural,
-              label: 'Center Face',
+              label: project.transforms[index].userAdjusted
+                  ? 'Reset Fit'
+                  : 'Auto Fit',
+              active: !project.transforms[index].userAdjusted,
+              accent: home.actionCollageColor,
               onTap: () =>
                   unawaited(ref.read(collageProvider.notifier).autoCenterFace(index)),
             ),
@@ -3924,6 +4062,11 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
       layer: selected,
       onConfirm: () => setState(() => _selectedOverlayTextId = null),
       onBack: () => setState(() => _selectedOverlayTextId = null),
+      onEditText: () => unawaited(_editOverlayText(selected)),
+      onDelete: () {
+        ref.read(collageProvider.notifier).removeText(selected.id);
+        setState(() => _selectedOverlayTextId = null);
+      },
       onFontFamily: (v) => update(selected.copyWith(fontFamily: v)),
       onFontSize: (v) => update(selected.copyWith(fontSize: v)),
       onBold: (v) => update(selected.copyWith(bold: v)),
@@ -4003,52 +4146,63 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
           ),
         );
       case _CollageTool.layout:
-        // Only layouts with the SAME cell count as what's already on the
-        // canvas — switching to a different count would mean some photos
-        // lose their cell (or empty cells appear) for no reason the user
-        // asked for; count only ever changes by adding/removing photos.
-        final matchingLayouts = kCollageLayouts
-            .where((l) => l.cellCount == project.layout.cellCount)
-            .toList(growable: false);
+        // Dynamically filter layouts to the active photo count (1, 2, 3, 4, 5+)
+        // so adding or deleting photos immediately updates available frames.
+        final filledCount = project.imagePaths.where((p) => p != null).length;
+        final targetCount =
+            filledCount > 0 ? filledCount : project.layout.cellCount;
+        final matchingLayouts = collageLayoutsForCount(targetCount);
         return Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12),
           child: Column(
+            mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               _buildAdjustPanelHeader(
                 'Layout',
                 home.actionCollageColor,
                 () => setState(() => _tool = _CollageTool.none),
-              ),
-              if (project.imagePaths.any((p) => p != null))
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: TextButton.icon(
-                    onPressed: () async {
-                      final changed =
-                          await ref.read(collageProvider.notifier).suggestLayout();
-                      if (!mounted) return;
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            changed
-                                ? 'Switched to a better-fitting layout.'
-                                : 'Current layout already fits best.',
+                extraAction: project.imagePaths.any((p) => p != null)
+                    ? TextButton.icon(
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
                           ),
                         ),
-                      );
-                    },
-                    icon: Icon(
-                      Icons.auto_awesome,
-                      color: home.actionCollageColor,
-                      size: 18,
-                    ),
-                    label: Text(
-                      'Suggest Layout',
-                      style: TextStyle(color: home.actionCollageColor),
-                    ),
-                  ),
-                ),
+                        onPressed: () async {
+                          final changed = await ref
+                              .read(collageProvider.notifier)
+                              .suggestLayout();
+                          if (!mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                changed
+                                    ? 'Switched to a better-fitting layout.'
+                                    : 'Current layout already fits best.',
+                              ),
+                            ),
+                          );
+                        },
+                        icon: Icon(
+                          Icons.auto_awesome,
+                          color: home.actionCollageColor,
+                          size: 16,
+                        ),
+                        label: Text(
+                          'Suggest',
+                          style: TextStyle(
+                            color: home.actionCollageColor,
+                            fontSize: 13,
+                          ),
+                        ),
+                      )
+                    : null,
+              ),
+              const SizedBox(height: 4),
               SizedBox(
                 height: 56,
                 child: ListView.separated(
@@ -4224,9 +4378,10 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
   }
 
   Widget _buildDoodlePanel(EditorHomeTheme home) {
-    return Padding(
+    return SingleChildScrollView(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           _buildAdjustPanelHeader(
@@ -4379,7 +4534,7 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
   }) {
     return ListView.separated(
       scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
       itemCount: CollageThemeCatalog.themes.length,
       separatorBuilder: (_, _) => const SizedBox(width: 10),
       itemBuilder: (context, index) {
@@ -4389,11 +4544,12 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
           child: SizedBox(
             width: 72,
             child: Column(
+              mainAxisSize: MainAxisSize.min,
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 Container(
-                  width: 48,
-                  height: 48,
+                  width: 44,
+                  height: 44,
                   decoration: BoxDecoration(
                     color: Color(theme.backgroundColor),
                     borderRadius: BorderRadius.circular(10),
@@ -4433,25 +4589,38 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
   Widget _buildAdjustPanelHeader(
     String title,
     Color accent,
-    VoidCallback onDone,
-  ) {
+    VoidCallback onDone, {
+    Widget? extraAction,
+  }) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.only(bottom: 4),
       child: Row(
         children: [
-          Text(
-            title,
-            style: const TextStyle(
-              color: Colors.white,
-              fontWeight: FontWeight.w700,
-              fontSize: 15,
+          Flexible(
+            child: Text(
+              title,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.w700,
+                fontSize: 15,
+              ),
             ),
           ),
           const Spacer(),
+          if (extraAction != null) ...[
+            extraAction,
+            const SizedBox(width: 4),
+          ],
           TextButton.icon(
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            ),
             onPressed: onDone,
-            icon: Icon(Icons.check, color: accent),
-            label: Text('OK', style: TextStyle(color: accent)),
+            icon: Icon(Icons.check, color: accent, size: 18),
+            label: Text('OK', style: TextStyle(color: accent, fontSize: 13)),
           ),
         ],
       ),
@@ -4573,6 +4742,28 @@ class _CollageEditorScreenState extends ConsumerState<CollageEditorScreen>
                   active: false,
                   onTap: () => unawaited(_addSmartCaptions()),
                 ),
+                if (ref
+                        .watch(collageProvider)
+                        ?.textLayers
+                        .any((l) => l.isCaption) ??
+                    false)
+                  button(
+                    Icons.subtitles_off_outlined,
+                    'Clear Captions',
+                    active: false,
+                    onTap: () {
+                      final removed =
+                          ref.read(collageProvider.notifier).clearCaptions();
+                      setState(() => _selectedOverlayTextId = null);
+                      if (removed > 0 && mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text('$removed captions removed.'),
+                          ),
+                        );
+                      }
+                    },
+                  ),
                 button(
                   Icons.auto_stories_outlined,
                   'AI Story',
@@ -5792,10 +5983,29 @@ class _CollageCellTileState extends State<_CollageCellTile> {
                   }
                 }
                 final base = _initialTransform ?? widget.transform;
+                final nextScale = (base.scale * details.scale).clamp(1.0, 6.0);
+                double nextPanX = base.panX;
+                double nextPanY = base.panY;
+                if (nextScale > 1.001) {
+                  // Track finger 1:1 in cell pixels while keeping the image
+                  // anchored cleanly as pinch scale changes (matches
+                  // FractionalTranslation & exportCollageProject math).
+                  final baseShiftX = base.panX * (base.scale - 1) / 2 * cellW;
+                  final baseShiftY = base.panY * (base.scale - 1) / 2 * cellH;
+                  final nextDenomX = (nextScale - 1) / 2 * cellW;
+                  final nextDenomY = (nextScale - 1) / 2 * cellH;
+                  nextPanX = nextDenomX == 0
+                      ? 0.0
+                      : (baseShiftX + _panAccumPx.dx) / nextDenomX;
+                  nextPanY = nextDenomY == 0
+                      ? 0.0
+                      : (baseShiftY + _panAccumPx.dy) / nextDenomY;
+                }
                 final next = base.copyWith(
-                  scale: base.scale * details.scale,
-                  panX: base.panX + _panAccumPx.dx / (cellW / 2),
-                  panY: base.panY + _panAccumPx.dy / (cellH / 2),
+                  scale: nextScale,
+                  panX: nextPanX,
+                  panY: nextPanY,
+                  userAdjusted: true,
                 );
                 widget.onTransformChanged(next);
               },

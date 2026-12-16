@@ -1,6 +1,6 @@
 // Clip-to-clip transition stored on the outgoing [VideoClip].
 
-/// Transition played from this clip into the next (PVE-compatible names).
+/// Transition played from this clip into the next (PVE + FFmpeg xfade names).
 abstract final class ClipTransitionType {
   static const none = 'none';
   static const dissolve = 'dissolve';
@@ -9,8 +9,24 @@ abstract final class ClipTransitionType {
   static const slide = 'slide';
   static const push = 'push';
   static const wipe = 'wipe';
+  // FFmpeg-only (route export via xfade; PVE falls back to hard cut).
+  static const slideRight = 'slideRight';
+  static const slideUp = 'slideUp';
+  static const slideDown = 'slideDown';
+  static const wipeRight = 'wipeRight';
+  static const wipeUp = 'wipeUp';
+  static const circleOpen = 'circleOpen';
+  static const circleClose = 'circleClose';
+  static const pixelize = 'pixelize';
+  static const distance = 'distance';
+  static const diagBl = 'diagBl';
+  static const zoomIn = 'zoomIn';
+  static const hblur = 'hblur';
+  static const squeezeH = 'squeezeH';
+  static const squeezeV = 'squeezeV';
 
-  static const exportable = <String>[
+  /// Transitions that PVE can render natively.
+  static const pveNative = <String>[
     dissolve,
     fadeToBlack,
     fadeToWhite,
@@ -19,8 +35,32 @@ abstract final class ClipTransitionType {
     wipe,
   ];
 
+  static const exportable = <String>[
+    ...pveNative,
+    slideRight,
+    slideUp,
+    slideDown,
+    wipeRight,
+    wipeUp,
+    circleOpen,
+    circleClose,
+    pixelize,
+    distance,
+    diagBl,
+    zoomIn,
+    hblur,
+    squeezeH,
+    squeezeV,
+  ];
+
   static bool isExportable(String? type) =>
       type != null && exportable.contains(type);
+
+  /// True when [type] needs the FFmpeg xfade merge path (not in PVE).
+  static bool needsFfmpeg(String? type) =>
+      type != null &&
+      exportable.contains(type) &&
+      !pveNative.contains(type);
 }
 
 /// One option in the Transition tool panel.
@@ -46,9 +86,23 @@ const clipTransitionCatalog = <ClipTransitionOption>[
     id: ClipTransitionType.fadeToWhite,
     label: 'Fade white',
   ),
-  ClipTransitionOption(id: ClipTransitionType.slide, label: 'Slide'),
+  ClipTransitionOption(id: ClipTransitionType.slide, label: 'Slide L'),
+  ClipTransitionOption(id: ClipTransitionType.slideRight, label: 'Slide R'),
+  ClipTransitionOption(id: ClipTransitionType.slideUp, label: 'Slide Up'),
+  ClipTransitionOption(id: ClipTransitionType.slideDown, label: 'Slide Dn'),
   ClipTransitionOption(id: ClipTransitionType.push, label: 'Push'),
-  ClipTransitionOption(id: ClipTransitionType.wipe, label: 'Wipe'),
+  ClipTransitionOption(id: ClipTransitionType.wipe, label: 'Wipe L'),
+  ClipTransitionOption(id: ClipTransitionType.wipeRight, label: 'Wipe R'),
+  ClipTransitionOption(id: ClipTransitionType.wipeUp, label: 'Wipe Up'),
+  ClipTransitionOption(id: ClipTransitionType.circleOpen, label: 'Circle'),
+  ClipTransitionOption(id: ClipTransitionType.circleClose, label: 'Iris'),
+  ClipTransitionOption(id: ClipTransitionType.zoomIn, label: 'Zoom'),
+  ClipTransitionOption(id: ClipTransitionType.pixelize, label: 'Pixel'),
+  ClipTransitionOption(id: ClipTransitionType.distance, label: 'Distance'),
+  ClipTransitionOption(id: ClipTransitionType.diagBl, label: 'Diagonal'),
+  ClipTransitionOption(id: ClipTransitionType.hblur, label: 'Whip'),
+  ClipTransitionOption(id: ClipTransitionType.squeezeH, label: 'Squeeze H'),
+  ClipTransitionOption(id: ClipTransitionType.squeezeV, label: 'Squeeze V'),
 ];
 
 /// Resolved FFmpeg xfade settings for one clip pair.
@@ -71,8 +125,22 @@ String? xfadeNameForType(String? type) {
     ClipTransitionType.fadeToBlack => 'fadeblack',
     ClipTransitionType.fadeToWhite => 'fadewhite',
     ClipTransitionType.slide => 'slideleft',
+    ClipTransitionType.slideRight => 'slideright',
+    ClipTransitionType.slideUp => 'slideup',
+    ClipTransitionType.slideDown => 'slidedown',
     ClipTransitionType.push => 'slideleft',
     ClipTransitionType.wipe => 'wipeleft',
+    ClipTransitionType.wipeRight => 'wiperight',
+    ClipTransitionType.wipeUp => 'wipeup',
+    ClipTransitionType.circleOpen => 'circleopen',
+    ClipTransitionType.circleClose => 'circleclose',
+    ClipTransitionType.pixelize => 'pixelize',
+    ClipTransitionType.distance => 'distance',
+    ClipTransitionType.diagBl => 'diagbl',
+    ClipTransitionType.zoomIn => 'zoomin',
+    ClipTransitionType.hblur => 'hblur',
+    ClipTransitionType.squeezeH => 'squeezeh',
+    ClipTransitionType.squeezeV => 'squeezev',
     _ => null,
   };
 }

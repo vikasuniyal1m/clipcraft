@@ -12,6 +12,20 @@ void main() {
       expect(xfadeNameForType(ClipTransitionType.none), isNull);
     });
 
+    test('maps expanded InShot-style transitions to xfade', () {
+      expect(xfadeNameForType(ClipTransitionType.slideRight), 'slideright');
+      expect(xfadeNameForType(ClipTransitionType.circleOpen), 'circleopen');
+      expect(xfadeNameForType(ClipTransitionType.zoomIn), 'zoomin');
+      expect(xfadeNameForType(ClipTransitionType.hblur), 'hblur');
+      expect(xfadeNameForType(ClipTransitionType.squeezeV), 'squeezev');
+      expect(ClipTransitionType.needsFfmpeg(ClipTransitionType.hblur), isTrue);
+      expect(ClipTransitionType.needsFfmpeg(ClipTransitionType.dissolve), isFalse);
+      expect(
+        clipTransitionCatalog.length,
+        greaterThan(ClipTransitionType.pveNative.length),
+      );
+    });
+
     test('clamps duration to the shorter clip', () {
       expect(
         clampTransitionDurationMs(

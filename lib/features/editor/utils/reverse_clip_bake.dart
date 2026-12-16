@@ -6,19 +6,13 @@ import 'dart:io';
 import 'package:ffmpeg_kit_flutter_new/ffmpeg_kit.dart';
 import 'package:ffmpeg_kit_flutter_new/return_code.dart';
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 
+import '../../../core/services/cache_cleanup_service.dart';
 import '../../projects/models/video_clip.dart';
 
-/// Cache directory for reversed preview media.
-Future<Directory> reverseCacheDirectory(String projectId) async {
-  final docs = await getApplicationDocumentsDirectory();
-  final dir = Directory(p.join(docs.path, 'editor_reverse', projectId));
-  if (!dir.existsSync()) {
-    await dir.create(recursive: true);
-  }
-  return dir;
-}
+/// Cache directory for reversed preview media (stored outside iCloud-backed Documents).
+Future<Directory> reverseCacheDirectory(String projectId) =>
+    editorProjectCacheDirectory('editor_reverse', projectId);
 
 /// Deterministic cache path for [clip]'s current trim window.
 Future<String> reverseCachePathForClip({
@@ -49,15 +43,24 @@ bool _isValidBake(File file) {
 }
 
 Future<bool> _runFfmpeg(String command) async {
+  final completer = Completer<bool>();
+  int? sessionId;
   try {
-    final session = await FFmpegKit.execute(command).timeout(
-      const Duration(seconds: 90),
-    );
-    final code = await session.getReturnCode();
-    return ReturnCode.isSuccess(code);
+    final session = await FFmpegKit.executeAsync(command, (completed) async {
+      final code = await completed.getReturnCode();
+      if (!completer.isCompleted) {
+        completer.complete(ReturnCode.isSuccess(code));
+      }
+    });
+    sessionId = session.getSessionId();
+    return await completer.future.timeout(const Duration(seconds: 90));
   } on TimeoutException {
     try {
-      await FFmpegKit.cancel();
+      if (sessionId != null) {
+        await FFmpegKit.cancel(sessionId);
+      } else {
+        await FFmpegKit.cancel();
+      }
     } catch (_) {}
     return false;
   } catch (_) {
@@ -152,12 +155,14 @@ Future<String?> bakeReversedClipPreview({
   ].join(' ');
 
   if (await _runFfmpeg(filterTrim) && _isValidBake(existing)) {
+    VideoClip.registerValidCachePath(outPath);
     return outPath;
   }
 
   try {
     if (existing.existsSync()) await existing.delete();
   } catch (_) {}
+  VideoClip.invalidateCachePath(outPath);
   return null;
 }
 

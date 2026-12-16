@@ -194,11 +194,11 @@ class PermissionService {
 
   /// Full grant, or Android 14 / iOS limited ("selected items") access.
   ///
-  /// For visual media, any granted/limited status is enough to proceed —
-  /// PhotoManager still enforces what the OS actually exposes.
+  /// Multi-permission requests (e.g. photos + videos on Android 13+) require
+  /// all requested permissions to be granted or limited.
   bool _isGrantedOrLimited(Map<Permission, PermissionStatus> statuses) {
     if (statuses.isEmpty) return false;
-    return statuses.values.any(
+    return statuses.values.every(
       (status) => status.isGranted || status.isLimited,
     );
   }

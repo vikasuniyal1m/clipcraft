@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/theme/editor_home_theme.dart';
+import 'editor_studio_chrome.dart';
 
 /// Top bar for [EditorScreen].
 class EditorTopBar extends StatelessWidget {
@@ -44,17 +45,14 @@ class EditorTopBar extends StatelessWidget {
   final bool immersivePreview;
   final VoidCallback? onToggleImmersivePreview;
 
-  static const double _barHeight = 48;
-  static const double _iconExtent = 40;
-  static const Color _onBar = Color(0xFFF5F3FF);
+  static const double _barHeight = 52;
+  static const double _iconExtent = 44;
+  static const Color _onBar = kEditorStudioOnSurface;
 
   @override
   Widget build(BuildContext context) {
     final home = context.editorHomeTheme;
-    final barColor = Color.alphaBlend(
-      const Color(0xCC0D0D0D),
-      home.pageBackgroundGradientEnd,
-    );
+    const barColor = kEditorStudioSurface;
     final disabled = _onBar.withValues(alpha: 0.32);
 
     return ColoredBox(
@@ -119,6 +117,7 @@ class EditorTopBar extends StatelessWidget {
                   onPressed: onSave,
                 ),
               TextButton(
+                key: const Key('editor_export'),
                 onPressed: canExport ? onExport : null,
                 style: TextButton.styleFrom(
                   visualDensity: VisualDensity.compact,

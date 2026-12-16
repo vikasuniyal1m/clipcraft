@@ -1,4 +1,5 @@
 import 'package:flutter_starter_kit/features/editor/models/caption_cue.dart';
+import 'package:flutter_starter_kit/features/export/data/ffmpeg_export_repository.dart';
 import 'package:flutter_starter_kit/features/projects/models/text_layer.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -172,6 +173,49 @@ void main() {
       expect(karaokeActiveWordIndex(words, 450), 0);
       expect(karaokeActiveWordIndex(words, 500), 1);
       expect(karaokeActiveWordIndex(words, 1200), 1);
+    });
+  });
+
+  group('caption readability & FFmpeg color parity', () {
+    test('every CaptionStyle guarantees contrast backing or stroke+shadow', () {
+      const cue = CaptionCue(startMs: 0, endMs: 1200, text: 'hello');
+      for (final style in CaptionStyle.values) {
+        final layer = captionCueToTextLayer(cue, style: style);
+        final hasBacking = !layer.backgroundColor.startsWith('#00');
+        final hasStroke = layer.strokeWidth >= 2;
+        expect(layer.bold, isTrue, reason: '$style should use bold weight');
+        expect(
+          hasBacking || (hasStroke && layer.shadowEnabled),
+          isTrue,
+          reason: '$style needs backing pill or stroke+shadow for bright frames',
+        );
+      }
+    });
+
+    test('formatFfmpegColor converts ARGB hex to 0xRRGGBB@alpha', () {
+      expect(
+        FfmpegExportRepository.formatFfmpegColor('#FFFFFFFF'),
+        '0xFFFFFF',
+      );
+      expect(
+        FfmpegExportRepository.formatFfmpegColor('#FFFFE23F'),
+        '0xFFE23F',
+      );
+      expect(
+        FfmpegExportRepository.formatFfmpegColor('#CC000000'),
+        '0x000000@0.80',
+      );
+      expect(
+        FfmpegExportRepository.formatFfmpegColor('#00000000'),
+        isNull,
+      );
+      expect(
+        FfmpegExportRepository.formatFfmpegColor(
+          '#FF000000',
+          opacityMultiplier: 0.5,
+        ),
+        '0x000000@0.50',
+      );
     });
   });
 }

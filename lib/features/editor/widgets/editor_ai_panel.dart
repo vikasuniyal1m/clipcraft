@@ -39,6 +39,18 @@ enum EditorAiAction {
 
   /// Gemini chat → picks an action for the user.
   assistantChat,
+
+  /// One-tap AutoCut / viral edit templates.
+  viralTemplate,
+
+  /// Suggest next edit moves (cuts / text / music).
+  shotSuggestions,
+
+  /// Paste a script / topic → timed text beats.
+  scriptToTimeline,
+
+  /// Re-roll a viral / AutoCut variant.
+  regenerateVariant,
 }
 
 /// Language choices for Auto Caption. `null` means auto-detect.
@@ -72,10 +84,22 @@ class EditorAiPanel extends StatelessWidget {
     this.canAutoCaption = true,
     this.canLlm = false,
     this.canTts = false,
+    this.onCancel,
+    this.silenceDepth = 1,
+    this.onSilenceDepthChanged,
+    this.onViralTemplate,
   });
 
   final VoidCallback onConfirm;
   final ValueChanged<EditorAiAction> onAction;
+  final VoidCallback? onCancel;
+
+  /// 0 soft · 1 normal · 2 deep silence cuts.
+  final int silenceDepth;
+  final ValueChanged<int>? onSilenceDepthChanged;
+
+  /// Applies a viral / AutoCut template by id.
+  final ValueChanged<String>? onViralTemplate;
 
   /// ISO-639-1 hint for Auto Caption, or null for auto-detect.
   final String? languageCode;
@@ -288,12 +312,69 @@ class EditorAiPanel extends StatelessWidget {
                     SizedBox(
                       width: 110,
                       child: EditorToolActionTile(
+                        label: 'Templates',
+                        icon: Icons.auto_awesome_motion_rounded,
+                        color: const Color(0xFF14B8A6),
+                        iconSize: 42,
+                        showAddBadge: false,
+                        enabled: !busy && canAiCut && onViralTemplate != null,
+                        selected: busyAction == EditorAiAction.viralTemplate,
+                        onTap: () => onAction(EditorAiAction.viralTemplate),
+                      ),
+                    ),
+                    SizedBox(
+                      width: 110,
+                      child: EditorToolActionTile(
+                        label: 'Shots',
+                        icon: Icons.lightbulb_outline_rounded,
+                        color: const Color(0xFFEAB308),
+                        iconSize: 42,
+                        showAddBadge: false,
+                        enabled: !busy,
+                        selected:
+                            busyAction == EditorAiAction.shotSuggestions,
+                        onTap: () => onAction(EditorAiAction.shotSuggestions),
+                      ),
+                    ),
+                    SizedBox(
+                      width: 110,
+                      child: EditorToolActionTile(
+                        label: 'Script',
+                        icon: Icons.notes_rounded,
+                        color: const Color(0xFF0EA5E9),
+                        iconSize: 42,
+                        showAddBadge: false,
+                        enabled: !busy,
+                        selected:
+                            busyAction == EditorAiAction.scriptToTimeline,
+                        onTap: () => onAction(EditorAiAction.scriptToTimeline),
+                      ),
+                    ),
+                    SizedBox(
+                      width: 110,
+                      child: EditorToolActionTile(
+                        label: 'Variants',
+                        icon: Icons.casino_rounded,
+                        color: const Color(0xFFA855F7),
+                        iconSize: 42,
+                        showAddBadge: false,
+                        enabled: !busy && canAiCut,
+                        selected:
+                            busyAction == EditorAiAction.regenerateVariant,
+                        onTap: () =>
+                            onAction(EditorAiAction.regenerateVariant),
+                      ),
+                    ),
+                    SizedBox(
+                      width: 110,
+                      child: EditorToolActionTile(
                         label: 'Ask AI',
                         icon: Icons.chat_bubble_outline_rounded,
                         color: const Color(0xFF6366F1),
                         iconSize: 42,
                         showAddBadge: false,
-                        enabled: !busy && canLlm,
+                        // Ask AI works offline via keyword routing even when cloud LLM is unconfigured.
+                        enabled: !busy,
                         selected: busyAction == EditorAiAction.assistantChat,
                         onTap: () => onAction(EditorAiAction.assistantChat),
                       ),
@@ -302,6 +383,27 @@ class EditorAiPanel extends StatelessWidget {
                 ),
               ),
             ),
+            if (onSilenceDepthChanged != null) ...[
+              const SizedBox(height: 6),
+              _ChipRow(
+                label: 'AI Cut depth',
+                busy: busy,
+                children: [
+                  for (final option in const [
+                    (0, 'Soft'),
+                    (1, 'Normal'),
+                    (2, 'Deep'),
+                  ])
+                    _chip(
+                      context,
+                      label: option.$2,
+                      selected: silenceDepth == option.$1,
+                      onTap: () => onSilenceDepthChanged!(option.$1),
+                      busy: busy,
+                    ),
+                ],
+              ),
+            ],
             if (captionCount > 0) ...[
               const SizedBox(height: 4),
               Row(
@@ -341,10 +443,33 @@ class EditorAiPanel extends StatelessWidget {
             ],
             if (busy) ...[
               const SizedBox(height: 6),
-              LinearProgressIndicator(
-                value: progress <= 0 ? null : progress.clamp(0.05, 1),
-                color: home.linkTextColor,
-                backgroundColor: home.linkTextColor.withValues(alpha: 0.18),
+              Row(
+                children: [
+                  Expanded(
+                    child: LinearProgressIndicator(
+                      value: progress <= 0 ? null : progress.clamp(0.05, 1),
+                      color: home.linkTextColor,
+                      backgroundColor:
+                          home.linkTextColor.withValues(alpha: 0.18),
+                    ),
+                  ),
+                  if (onCancel != null) ...[
+                    const SizedBox(width: 8),
+                    TextButton(
+                      onPressed: onCancel,
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        minimumSize: const Size(0, 32),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      child: const Text(
+                        'Cancel',
+                        style: TextStyle(fontSize: 11),
+                      ),
+                    ),
+                  ],
+                ],
               ),
             ],
             if (!canAutoCaption && !busy) ...[

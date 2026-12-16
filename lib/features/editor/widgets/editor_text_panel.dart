@@ -16,6 +16,7 @@ enum EditorTextAction {
   recentStyles,
   fonts,
   templates,
+  introOutro,
 }
 
 /// Inline Text chrome under the preview (reuses [EditorToolPanelShell]).
@@ -30,6 +31,9 @@ class EditorTextPanel extends StatelessWidget {
     this.onEditText,
     this.onDeleteText,
     this.onDuplicateText,
+    this.isCaptionSelected = false,
+    this.captionCount = 0,
+    this.onClearCaptions,
   });
 
   final VoidCallback onConfirm;
@@ -40,6 +44,9 @@ class EditorTextPanel extends StatelessWidget {
   final VoidCallback? onEditText;
   final VoidCallback? onDeleteText;
   final VoidCallback? onDuplicateText;
+  final bool isCaptionSelected;
+  final int captionCount;
+  final VoidCallback? onClearCaptions;
 
   @override
   Widget build(BuildContext context) {
@@ -47,9 +54,9 @@ class EditorTextPanel extends StatelessWidget {
     final hasSelection = selectedTextLayerId != null;
 
     return EditorToolPanelShell(
-      title: 'Text',
+      title: isCaptionSelected ? 'Caption' : 'Text',
       onConfirm: onConfirm,
-      // One compact strip — Edit/Duplicate/Delete sit in the same row.
+      // One compact strip — Edit/Delete/Clear All sit up front when selected.
       height: 132,
       child: LayoutBuilder(
         builder: (context, constraints) {
@@ -76,6 +83,28 @@ class EditorTextPanel extends StatelessWidget {
                 tileWidth: tileWidth,
                 selected: false,
                 onTap: onEditText!,
+              ),
+            if (hasSelection && onDeleteText != null)
+              _tile(
+                label: 'Delete',
+                icon: Icons.delete_rounded,
+                color: const Color(0xFFEF4444),
+                iconSize: iconSize,
+                tileWidth: tileWidth,
+                selected: false,
+                onTap: onDeleteText!,
+              ),
+            if (isCaptionSelected &&
+                captionCount > 1 &&
+                onClearCaptions != null)
+              _tile(
+                label: 'Clear All',
+                icon: Icons.delete_sweep_rounded,
+                color: const Color(0xFFDC2626),
+                iconSize: iconSize,
+                tileWidth: tileWidth,
+                selected: false,
+                onTap: onClearCaptions!,
               ),
             _tile(
               label: 'Style',
@@ -104,16 +133,6 @@ class EditorTextPanel extends StatelessWidget {
                 tileWidth: tileWidth,
                 selected: false,
                 onTap: onDuplicateText!,
-              ),
-            if (hasSelection && onDeleteText != null)
-              _tile(
-                label: 'Delete',
-                icon: Icons.delete_rounded,
-                color: const Color(0xFFEF4444),
-                iconSize: iconSize,
-                tileWidth: tileWidth,
-                selected: false,
-                onTap: onDeleteText!,
               ),
             _tile(
               label: timelineTrimMode ? 'Trim On' : 'Timeline',
@@ -159,6 +178,15 @@ class EditorTextPanel extends StatelessWidget {
               tileWidth: tileWidth,
               selected: selected == EditorTextAction.templates,
               onTap: () => onAction(EditorTextAction.templates),
+            ),
+            _tile(
+              label: 'Intro',
+              icon: Icons.movie_creation_outlined,
+              color: const Color(0xFFF97316),
+              iconSize: iconSize,
+              tileWidth: tileWidth,
+              selected: selected == EditorTextAction.introOutro,
+              onTap: () => onAction(EditorTextAction.introOutro),
             ),
           ];
 

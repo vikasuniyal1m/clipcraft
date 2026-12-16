@@ -27,10 +27,12 @@ class EditorAudioClipTrimPanel extends StatelessWidget {
       title: 'Trim',
       onBack: onBack,
       onConfirm: onConfirm,
-      height: 112,
-      child: Padding(
+      height: 120,
+      child: SingleChildScrollView(
+        physics: const ClampingScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
         child: Column(
+          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(

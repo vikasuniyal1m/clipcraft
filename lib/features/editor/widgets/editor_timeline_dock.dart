@@ -1,7 +1,6 @@
 // InShot-style timeline dock: home filmstrip vs Audio-tool lanes.
 
 import 'dart:async';
-import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -24,6 +23,8 @@ import '../utils/beat_detect.dart';
 import '../utils/editor_ui_scale.dart';
 import '../utils/timeline_layout.dart';
 import '../utils/waveform_peaks.dart';
+import 'editor_filmstrip_track.dart';
+import 'editor_studio_chrome.dart';
 
 /// Bottom timeline. Video filmstrip with an optional audio lane below it.
 class EditorTimelineDock extends ConsumerStatefulWidget {
@@ -80,7 +81,14 @@ class EditorTimelineDock extends ConsumerStatefulWidget {
 
 class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
   final ScrollController _scroll = ScrollController();
+  double _zoomScale = 1.0;
+  double _pinchBaseZoom = 1.0;
+  int _pinchAnchorMs = 0;
+  bool _pinching = false;
   bool _userScrolling = false;
+  int _lastFollowMs = -1;
+
+  double get _pixelsPerSecond => timelinePixelsPerSecondForZoom(_zoomScale);
   bool _programmaticScroll = false;
   bool _draggingAudio = false;
   String? _draggingAudioTrackId;
@@ -187,7 +195,43 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
 
   int _timelineMsFromScroll() {
     if (!_scroll.hasClients) return 0;
-    return (_scroll.offset / kTimelinePixelsPerSecond * 1000).round();
+    return (_scroll.offset / _pixelsPerSecond * 1000).round();
+  }
+
+  void _onTimelineScaleStart(ScaleStartDetails details) {
+    if (details.pointerCount < 2) return;
+    _pinching = true;
+    _pinchBaseZoom = _zoomScale;
+    _pinchAnchorMs = _timelineMsFromScroll();
+  }
+
+  void _onTimelineScaleUpdate(ScaleUpdateDetails details) {
+    if (details.pointerCount < 2) return;
+    if (!_pinching) {
+      _pinching = true;
+      _pinchBaseZoom = _zoomScale;
+      _pinchAnchorMs = _timelineMsFromScroll();
+    }
+    final next =
+        (_pinchBaseZoom * details.scale).clamp(kTimelineMinZoom, kTimelineMaxZoom);
+    if ((next - _zoomScale).abs() < 0.01) return;
+    setState(() => _zoomScale = next);
+    if (_scroll.hasClients) {
+      final newPps = timelinePixelsPerSecondForZoom(next);
+      final targetOffset = (_pinchAnchorMs / 1000.0) * newPps;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_scroll.hasClients) return;
+        _programmaticScroll = true;
+        _scroll.jumpTo(
+          targetOffset.clamp(0.0, _scroll.position.maxScrollExtent),
+        );
+        _programmaticScroll = false;
+      });
+    }
+  }
+
+  void _onTimelineScaleEnd(ScaleEndDetails details) {
+    _pinching = false;
   }
 
   void _onScroll() {
@@ -436,7 +480,8 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
   void _onTrimHandleUpdate(AudioTrack track, {required bool start, required double dx}) {
     if (_draggingAudioTrackId != track.id) return;
     final current = _trimState(track);
-    final deltaMs = timelineMsForPixelDelta(dx);
+    final deltaMs =
+        timelineMsForPixelDelta(dx, pixelsPerSecond: _pixelsPerSecond);
     final next = start
         ? audioTrimByStartHandle(
             track: track,
@@ -509,7 +554,11 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
     if (_draggingAudioTrackId != track.id) return;
     _dragAccumulatedDx += dx;
     final raw = clampAudioTimelineStartMs(
-      _dragOriginStartMs + timelineMsForPixelDelta(_dragAccumulatedDx),
+      _dragOriginStartMs +
+          timelineMsForPixelDelta(
+            _dragAccumulatedDx,
+            pixelsPerSecond: _pixelsPerSecond,
+          ),
     );
     final preview = snapTimelineMs(raw, _magneticSnapTargets(excludeAudioId: track.id));
     setState(() {
@@ -652,7 +701,11 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
     if (_draggingTextLayerId != layer.id) return;
     _textDragAccumulatedDx += dx;
     final raw = clampTextTimelineStartMs(
-      _textDragOriginStartMs + timelineMsForPixelDelta(_textDragAccumulatedDx),
+      _textDragOriginStartMs +
+          timelineMsForPixelDelta(
+            _textDragAccumulatedDx,
+            pixelsPerSecond: _pixelsPerSecond,
+          ),
     );
     final preview = snapTimelineMs(
       raw,
@@ -704,7 +757,8 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
   void _onTextTrimHandleUpdate(TextLayer layer, {required bool start, required double dx}) {
     if (_draggingTextLayerId != layer.id) return;
     final current = _textTrimState(layer);
-    final deltaMs = timelineMsForPixelDelta(dx);
+    final deltaMs =
+        timelineMsForPixelDelta(dx, pixelsPerSecond: _pixelsPerSecond);
     final next = start
         ? textTrimByStartHandle(
             layer: layer,
@@ -777,7 +831,10 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
     final maxStart = projectMs > 0 ? projectMs - visible : null;
     final raw = clampStickerTimelineStartMs(
       _stickerDragOriginStartMs +
-          timelineMsForPixelDelta(_stickerDragAccumulatedDx),
+          timelineMsForPixelDelta(
+            _stickerDragAccumulatedDx,
+            pixelsPerSecond: _pixelsPerSecond,
+          ),
       maxStartMs: maxStart,
     );
     final preview = snapTimelineMs(
@@ -837,7 +894,8 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
   }) {
     if (_draggingStickerLayerId != layer.id) return;
     final current = _stickerTrimState(layer);
-    final deltaMs = timelineMsForPixelDelta(dx);
+    final deltaMs =
+        timelineMsForPixelDelta(dx, pixelsPerSecond: _pixelsPerSecond);
     final projectMs = _projectDurationMs();
     final next = start
         ? stickerTrimByStartHandle(
@@ -1116,8 +1174,14 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
   }
 
   void _followPlayback(int playheadMs) {
-    if (_userScrolling || _draggingAudio || _draggingTextLayerId != null || !_scroll.hasClients) return;
-    final target = (playheadMs / 1000.0) * kTimelinePixelsPerSecond;
+    if (_userScrolling ||
+        _pinching ||
+        _draggingAudio ||
+        _draggingTextLayerId != null ||
+        !_scroll.hasClients) {
+      return;
+    }
+    final target = (playheadMs / 1000.0) * _pixelsPerSecond;
     final max = _scroll.position.maxScrollExtent;
     final next = target.clamp(0.0, max);
     if ((next - _scroll.offset).abs() < 0.8) return;
@@ -1184,7 +1248,11 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
         math.max(textEndMs, stickerEndMs),
       ),
     );
-    final trackWidth = timelineWidthForMs(timelineMs > 0 ? timelineMs : 1000);
+    final pps = _pixelsPerSecond;
+    final trackWidth = timelineWidthForMs(
+      timelineMs > 0 ? timelineMs : 1000,
+      pixelsPerSecond: pps,
+    );
     final safeIndex = clips.isEmpty ? 0 : selected.clamp(0, clips.length - 1);
     var playheadMs = 0;
     if (clips.isNotEmpty) {
@@ -1212,7 +1280,12 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
     });
 
     ref.listen<EditorPlaybackState>(editorPlaybackProvider, (_, next) {
-      if (_userScrolling || _draggingAudio || _draggingTextLayerId != null || !next.isPlaying) return;
+      if (_userScrolling ||
+          _draggingAudio ||
+          _draggingTextLayerId != null ||
+          !next.isPlaying) {
+        return;
+      }
       final clip = widget.clips.isEmpty
           ? null
           : widget.clips[ref
@@ -1225,6 +1298,9 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
       )
           .clamp(0, math.max(0, videoMs))
           .toInt();
+      // Skip micro jumps — scroll follow was eating frames.
+      if ((ms - _lastFollowMs).abs() < 40) return;
+      _lastFollowMs = ms;
       _followPlayback(ms);
     });
 
@@ -1267,7 +1343,7 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
     // readable instead of every row being squeezed by the dock cap.
     final videoFlex = showAudioFull ? 30 : 36;
     const rulerFlex = 12;
-    const collapsedFlex = 2;
+    const collapsedFlex = 8;
     const audioLaneFlex = 40;
     // Empty music lane is a hint row only — it does not need a full lane.
     const emptyAudioLaneFlex = 22;
@@ -1367,14 +1443,21 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
                             constraints.maxWidth - playheadX - 2,
                           );
                           final trackAreaH = constraints.maxHeight;
-                          return Stack(
+                          return GestureDetector(
+                            behavior: HitTestBehavior.translucent,
+                            onScaleStart: _onTimelineScaleStart,
+                            onScaleUpdate: _onTimelineScaleUpdate,
+                            onScaleEnd: _onTimelineScaleEnd,
+                            child: Stack(
                             children: [
                               NotificationListener<ScrollNotification>(
                                 onNotification: (notification) {
                                   if (notification.depth != 0) {
                                     return false;
                                   }
-                                  if (_programmaticScroll || _draggingAudio) {
+                                  if (_programmaticScroll ||
+                                      _draggingAudio ||
+                                      _pinching) {
                                     return false;
                                   }
                                   if (notification is UserScrollNotification) {
@@ -1415,10 +1498,11 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
                                         Expanded(
                                           flex: videoFlex,
                                           child: ClipRect(
-                                            child: _FilmstripTrack(
+                                            child: EditorFilmstripTrack(
                                               projectId: widget.projectId,
                                               clips: mainClips,
                                               showMuteBadge: originalMuted,
+                                              pixelsPerSecond: pps,
                                               fullClips: clips,
                                               onClipTap: widget.onVideoClipTap,
                                             ),
@@ -1432,10 +1516,11 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
                                                   const EdgeInsets.symmetric(
                                                 vertical: 2,
                                               ),
-                                              child: _BrollLane(
+                                              child: EditorBrollLane(
                                                 projectId: widget.projectId,
                                                 clips: brollClips,
                                                 allClips: clips,
+                                                pixelsPerSecond: pps,
                                                 onClipTap: widget.onVideoClipTap,
                                               ),
                                             ),
@@ -1811,7 +1896,8 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
                                           totalMs: timelineMs > 0
                                               ? timelineMs
                                               : 1000,
-                                          color: home.actionLabelColor,
+                                          pixelsPerSecond: pps,
+                                          color: kEditorStudioMuted,
                                         ),
                                         ),
                                           ],
@@ -1826,11 +1912,12 @@ class _EditorTimelineDockState extends ConsumerState<EditorTimelineDock> {
                                 child: IgnorePointer(
                                   child: Container(
                                     width: 2,
-                                    color: home.brandTextColor,
+                                    color: kEditorStudioOnSurface,
                                   ),
                                 ),
                               ),
                             ],
+                          ),
                           );
                         },
                       ),
@@ -1958,8 +2045,8 @@ class _TextTrimHandle extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Positioned(
-      left: left ? -6 : null,
-      right: left ? null : -6,
+      left: left ? -22 : null,
+      right: left ? null : -22,
       top: 0,
       bottom: 0,
       child: GestureDetector(
@@ -1969,13 +2056,13 @@ class _TextTrimHandle extends StatelessWidget {
         onHorizontalDragEnd: (_) => onDragEnd(),
         onHorizontalDragCancel: onDragCancel,
         child: Container(
-          width: 14,
+          width: 44,
           alignment: Alignment.center,
           child: Container(
-            width: 4,
+            width: 5,
             decoration: BoxDecoration(
               color: color,
-              borderRadius: BorderRadius.circular(2),
+              borderRadius: BorderRadius.circular(2.5),
             ),
           ),
         ),
@@ -2001,11 +2088,11 @@ class _MuteClipButton extends StatelessWidget {
       onTap: onTap,
       customBorder: const CircleBorder(),
       child: SizedBox(
-        width: 32,
-        height: 32,
+        width: 44,
+        height: 44,
         child: Icon(
           muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
-          size: 18,
+          size: 20,
           color: color,
         ),
       ),
@@ -2313,11 +2400,13 @@ class _SecondRuler extends StatelessWidget {
     required this.width,
     required this.totalMs,
     required this.color,
+    this.pixelsPerSecond = kTimelinePixelsPerSecond,
   });
 
   final double width;
   final int totalMs;
   final Color color;
+  final double pixelsPerSecond;
 
   @override
   Widget build(BuildContext context) {
@@ -2328,7 +2417,11 @@ class _SecondRuler extends StatelessWidget {
             : editorScaled(context, 14);
         return CustomPaint(
           size: Size(width, h),
-          painter: _SecondRulerPainter(totalMs: totalMs, color: color),
+          painter: _SecondRulerPainter(
+            totalMs: totalMs,
+            color: color,
+            pixelsPerSecond: pixelsPerSecond,
+          ),
         );
       },
     );
@@ -2336,10 +2429,15 @@ class _SecondRuler extends StatelessWidget {
 }
 
 class _SecondRulerPainter extends CustomPainter {
-  _SecondRulerPainter({required this.totalMs, required this.color});
+  _SecondRulerPainter({
+    required this.totalMs,
+    required this.color,
+    required this.pixelsPerSecond,
+  });
 
   final int totalMs;
   final Color color;
+  final double pixelsPerSecond;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -2356,18 +2454,24 @@ class _SecondRulerPainter extends CustomPainter {
       fontWeight: FontWeight.w600,
       fontFeatures: const [FontFeature.tabularFigures()],
     );
+    // Space out second labels when zoomed out so labels never collide.
+    final labelStep = pixelsPerSecond < 32
+        ? 4
+        : pixelsPerSecond < 50
+            ? 2
+            : 2;
 
     for (var i = 0; i <= seconds; i++) {
-      final x = i * kTimelinePixelsPerSecond;
+      final x = i * pixelsPerSecond;
       if (x > size.width) break;
       canvas.drawLine(Offset(x, 0), Offset(x, 3), tickPaint);
-      if (i % 2 != 0) continue;
+      if (i % labelStep != 0) continue;
 
       final painter = TextPainter(
         text: TextSpan(text: formatTimelineTick(i), style: labelStyle),
         textDirection: TextDirection.ltr,
         maxLines: 1,
-      )..layout(maxWidth: kTimelinePixelsPerSecond);
+      )..layout(maxWidth: pixelsPerSecond * labelStep);
       if (x + painter.width > size.width + 0.5) continue;
       painter.paint(canvas, Offset(x, 4));
     }
@@ -2375,7 +2479,9 @@ class _SecondRulerPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _SecondRulerPainter oldDelegate) {
-    return oldDelegate.totalMs != totalMs || oldDelegate.color != color;
+    return oldDelegate.totalMs != totalMs ||
+        oldDelegate.color != color ||
+        oldDelegate.pixelsPerSecond != pixelsPerSecond;
   }
 }
 
@@ -2627,24 +2733,30 @@ class _AddMediaButton extends StatelessWidget {
       child: InkWell(
         onTap: isLoading ? null : onTap,
         customBorder: const CircleBorder(),
-        child: Ink(
-          width: 30,
-          height: 30,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: color,
-          ),
+        child: SizedBox(
+          width: 44,
+          height: 44,
           child: Center(
-            child: isLoading
-                ? const SizedBox(
-                    width: 14,
-                    height: 14,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: Colors.white,
-                    ),
-                  )
-                : const Icon(Icons.add, color: Colors.white, size: 18),
+            child: Ink(
+              width: 32,
+              height: 32,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: color,
+              ),
+              child: Center(
+                child: isLoading
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Icon(Icons.add, color: Colors.white, size: 18),
+              ),
+            ),
           ),
         ),
       ),
@@ -2672,359 +2784,32 @@ class _TimelinePlayButton extends ConsumerWidget {
         customBorder: const CircleBorder(),
         onTap: () =>
             ref.read(editorPlaybackProvider.notifier).togglePlayPause(),
-        child: Ink(
-          width: 30,
-          height: 30,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: home.linkTextColor.withValues(alpha: 0.18),
-            border: Border.all(
-              color: home.linkTextColor.withValues(alpha: 0.45),
-            ),
-          ),
-          child: Icon(
-            flags.isPlaying
-                ? Icons.pause_rounded
-                : Icons.play_arrow_rounded,
-            size: 18,
-            color: playActive
-                ? home.brandTextColor
-                : home.actionLabelColor.withValues(alpha: 0.55),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Target width of one filmstrip still, in logical pixels.
-const double _kThumbTileWidth = 48;
-
-/// Upper bound on stills per clip, so a long clip cannot flood the raster.
-const int _kMaxThumbTilesPerClip = 24;
-
-class _FilmstripTrack extends ConsumerWidget {
-  const _FilmstripTrack({
-    required this.projectId,
-    required this.clips,
-    required this.showMuteBadge,
-    this.fullClips,
-    this.onClipTap,
-  });
-
-  final String projectId;
-  final List<VideoClip> clips;
-  /// Full project clip list — used to map filmstrip index → project index.
-  final List<VideoClip>? fullClips;
-  final bool showMuteBadge;
-  final ValueChanged<int>? onClipTap;
-
-  int _projectIndex(int filmIndex) {
-    final all = fullClips;
-    if (all == null || all.isEmpty) return filmIndex;
-    final id = clips[filmIndex].id;
-    final found = all.indexWhere((c) => c.id == id);
-    return found >= 0 ? found : filmIndex;
-  }
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final home = context.editorHomeTheme;
-    final selected = ref.watch(selectedClipIndexProvider(projectId));
-
-    return ClipRect(
-      child: OverflowBox(
-        alignment: Alignment.centerLeft,
-        maxWidth: double.infinity,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (var index = 0; index < clips.length; index++)
-          Builder(
-            builder: (context) {
-              final clip = clips[index];
-              final projectIndex = _projectIndex(index);
-              final isSelected = projectIndex == selected;
-              final width = timelineWidthForMs(clip.visibleDurationMs);
-              // Every tile is a decoded image the rasterizer has to draw on
-              // each frame, so a long clip is capped instead of tiling the
-              // same still hundreds of times.
-              final frameCount = math
-                  .max(1, (width / _kThumbTileWidth).floor())
-                  .clamp(1, _kMaxThumbTilesPerClip);
-              return GestureDetector(
-                onTap: () {
-                  ref.read(selectedClipIndexProvider(projectId).notifier).state =
-                      projectIndex;
-                  ref
-                      .read(selectedAudioTrackIdProvider(projectId).notifier)
-                      .state = null;
-                  ref
-                      .read(selectedOriginalAudioProvider(projectId).notifier)
-                      .state = false;
-                  ref.read(audioLanesExpandedProvider.notifier).state = false;
-                  onClipTap?.call(projectIndex);
-                },
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 160),
-                  width: width,
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(6),
-                    border: Border.all(
-                      color: isSelected
-                          ? home.linkTextColor
-                          : home.cardShadowColor.withValues(alpha: 0.45),
-                      width: isSelected ? 2 : 1,
-                    ),
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: Stack(
-                    children: [
-                      RepaintBoundary(
-                        child: Row(
-                          children: [
-                            for (var f = 0; f < frameCount; f++)
-                              Expanded(child: _Thumb(clip: clip)),
-                          ],
-                        ),
-                      ),
-                      if (showMuteBadge && index == 0)
-                        const Positioned(
-                          left: 4,
-                          top: 4,
-                          child: Icon(
-                            Icons.volume_off_rounded,
-                            size: 14,
-                            color: Colors.white,
-                          ),
-                        ),
-                      for (final marker in clip.markers)
-                        if (clip.visibleDurationMs > 0)
-                          Positioned(
-                            left: (marker.timeMs / clip.visibleDurationMs)
-                                    .clamp(0.0, 1.0) *
-                                width -
-                                3,
-                            top: 2,
-                            child: const Icon(
-                              Icons.flag,
-                              size: 10,
-                              color: Color(0xFFE11D48),
-                            ),
-                          ),
-                      if (clip.hasExportTransition &&
-                          index < clips.length - 1)
-                        Positioned(
-                          right: 2,
-                          top: 0,
-                          bottom: 0,
-                          child: Center(
-                            child: Container(
-                              width: 18,
-                              height: 18,
-                              decoration: BoxDecoration(
-                                color: home.linkTextColor,
-                                shape: BoxShape.circle,
-                                boxShadow: [
-                                  BoxShadow(
-                                    color: Colors.black.withValues(alpha: 0.35),
-                                    blurRadius: 3,
-                                  ),
-                                ],
-                              ),
-                              child: const Icon(
-                                Icons.movie_filter_rounded,
-                                size: 11,
-                                color: Colors.white,
-                              ),
-                            ),
-                          ),
-                        ),
-                      if (clip.reversed)
-                        const Positioned(
-                          left: 4,
-                          bottom: 4,
-                          child: Icon(
-                            Icons.replay_rounded,
-                            size: 14,
-                            color: Colors.white,
-                          ),
-                        ),
-                      if (clip.chromaKey.isActive)
-                        const Positioned(
-                          right: 4,
-                          bottom: 4,
-                          child: Icon(
-                            Icons.auto_fix_high_rounded,
-                            size: 14,
-                            color: Colors.white,
-                          ),
-                        ),
-                      if (clip.keyframes.isNotEmpty)
-                        const Positioned(
-                          right: 4,
-                          top: 4,
-                          child: Icon(
-                            Icons.timeline_rounded,
-                            size: 12,
-                            color: Color(0xFFFBBF24),
-                          ),
-                        ),
-                    ],
-                  ),
+        child: SizedBox(
+          width: 44,
+          height: 44,
+          child: Center(
+            child: Ink(
+              width: 32,
+              height: 32,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: home.linkTextColor.withValues(alpha: 0.18),
+                border: Border.all(
+                  color: home.linkTextColor.withValues(alpha: 0.45),
                 ),
-              );
-            },
-          ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// Free-placed B-roll clips under the main filmstrip (like the music lane).
-class _BrollLane extends ConsumerWidget {
-  const _BrollLane({
-    required this.projectId,
-    required this.clips,
-    required this.allClips,
-    this.onClipTap,
-  });
-
-  final String projectId;
-  final List<VideoClip> clips;
-  final List<VideoClip> allClips;
-  final ValueChanged<int>? onClipTap;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final home = context.editorHomeTheme;
-    final selected = ref.watch(selectedClipIndexProvider(projectId));
-
-    return Stack(
-      clipBehavior: Clip.none,
-      children: [
-        Positioned.fill(
-          child: Align(
-            alignment: Alignment.centerLeft,
-            child: Text(
-              'B-roll',
-              style: TextStyle(
-                color: home.actionLabelColor.withValues(alpha: 0.45),
-                fontSize: 10,
-                fontWeight: FontWeight.w700,
+              ),
+              child: Icon(
+                flags.isPlaying
+                    ? Icons.pause_rounded
+                    : Icons.play_arrow_rounded,
+                size: 18,
+                color: playActive
+                    ? kEditorStudioOnSurface
+                    : kEditorStudioMuted.withValues(alpha: 0.55),
               ),
             ),
           ),
         ),
-        for (final clip in clips)
-          Builder(
-            builder: (context) {
-              final fullIndex = allClips.indexWhere((c) => c.id == clip.id);
-              final left = timelineWidthForMs(clip.timelineStartMs);
-              final width = timelineWidthForMs(clip.visibleDurationMs)
-                  .clamp(24.0, 100000.0);
-              final isSelected = fullIndex == selected;
-              return Positioned(
-                left: left,
-                top: 0,
-                bottom: 0,
-                width: width,
-                child: GestureDetector(
-                  onTap: () {
-                    if (fullIndex < 0) return;
-                    ref
-                        .read(selectedClipIndexProvider(projectId).notifier)
-                        .state = fullIndex;
-                    onClipTap?.call(fullIndex);
-                  },
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFA855F7).withValues(alpha: 0.85),
-                      borderRadius: BorderRadius.circular(5),
-                      border: Border.all(
-                        color: isSelected
-                            ? home.linkTextColor
-                            : Colors.white24,
-                        width: isSelected ? 2 : 1,
-                      ),
-                    ),
-                    alignment: Alignment.center,
-                    child: Text(
-                      clip.originalFileName?.trim().isNotEmpty == true
-                          ? clip.originalFileName!
-                          : 'B-roll',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 10,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                ),
-              );
-            },
-          ),
-      ],
-    );
-  }
-}
-
-class _Thumb extends StatelessWidget {
-  const _Thumb({required this.clip});
-
-  /// Thumbnails are written once at import and never rewritten, so the
-  /// existence check is cached. The filmstrip rebuilds on every playhead tick
-  /// with one tile per ~48px, and a `existsSync` per tile per frame is blocking
-  /// disk I/O on the UI thread — that alone stalls playback on long timelines.
-  static final Map<String, bool> _exists = <String, bool>{};
-
-  static bool _thumbExists(String path) =>
-      _exists.putIfAbsent(path, () => File(path).existsSync());
-
-  final VideoClip clip;
-
-  @override
-  Widget build(BuildContext context) {
-    final home = context.editorHomeTheme;
-    final path = clip.thumbnailPath;
-    if (path != null && _thumbExists(path)) {
-      return Image.file(
-        File(path),
-        fit: BoxFit.cover,
-        // Tiles are ~48px wide; decoding the full-size still for each one
-        // burns memory and raster time for pixels nobody can see.
-        cacheWidth: _kThumbDecodeWidth,
-        filterQuality: FilterQuality.low,
-        gaplessPlayback: true,
-        errorBuilder: (context, error, stackTrace) {
-          _exists[path] = false;
-          return _ThumbPlaceholder(home: home);
-        },
-      );
-    }
-    return _ThumbPlaceholder(home: home);
-  }
-}
-
-/// Decode width for filmstrip stills, in device pixels.
-const int _kThumbDecodeWidth = 128;
-
-class _ThumbPlaceholder extends StatelessWidget {
-  const _ThumbPlaceholder({required this.home});
-
-  final EditorHomeTheme home;
-
-  @override
-  Widget build(BuildContext context) {
-    return ColoredBox(
-      color: home.createCardColor,
-      child: Icon(
-        Icons.videocam_outlined,
-        color: home.actionLabelColor.withValues(alpha: 0.45),
       ),
     );
   }

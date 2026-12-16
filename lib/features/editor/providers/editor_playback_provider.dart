@@ -88,6 +88,9 @@ class EditorPlaybackNotifier extends StateNotifier<EditorPlaybackState> {
   int _clipTimelineStartMs = 0;
   int _trimStartBoundMs = 0;
   double _playbackSpeed = 1.0;
+  /// Last Riverpod publish during play — throttle to ~30 UI fps.
+  int _lastPublishedPlayMs = -1;
+  int _lastPublishedAtMs = 0;
 
   /// Source ms to seek when the next clip binds after a transition advance.
   int? _resumeSourceMs;
@@ -134,6 +137,17 @@ class EditorPlaybackNotifier extends StateNotifier<EditorPlaybackState> {
           state.position.inMilliseconds == sourceMs &&
           state.playheadTimelineMs == timelineMs) {
         return;
+      }
+      // While playing, don't push every decoder tick — cuts timeline/overlay rebuilds.
+      if (playing) {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final moved = (sourceMs - _lastPublishedPlayMs).abs();
+        final waited = now - _lastPublishedAtMs;
+        if (moved < 32 && waited < 33 && state.isPlaying) {
+          return;
+        }
+        _lastPublishedPlayMs = sourceMs;
+        _lastPublishedAtMs = now;
       }
       state = state.copyWith(
         isReady: true,
@@ -304,8 +318,12 @@ class EditorPlaybackNotifier extends StateNotifier<EditorPlaybackState> {
         target != null &&
         _clipMatchesTarget()) {
       try {
-        await _seekOnController(c, gen, _clampedSourceMs(c, target))
-            .timeout(const Duration(milliseconds: 700));
+        await _seekOnController(
+          c,
+          gen,
+          _clampedSourceMs(c, target),
+          waitForFrame: true,
+        ).timeout(const Duration(milliseconds: 500));
       } on TimeoutException {
         // Ignore — still clear scrub below.
       }
@@ -390,7 +408,7 @@ class EditorPlaybackNotifier extends StateNotifier<EditorPlaybackState> {
       if (_appliedScrubMs == ms) {
         return;
       }
-      final ok = await _seekOnController(c, gen, ms);
+      final ok = await _seekOnController(c, gen, ms, waitForFrame: false);
       if (!ok) return;
     }
   }
@@ -398,16 +416,21 @@ class EditorPlaybackNotifier extends StateNotifier<EditorPlaybackState> {
   Future<bool> _seekOnController(
     VideoPlayerController c,
     int gen,
-    int ms,
-  ) async {
+    int ms, {
+    bool waitForFrame = false,
+  }) async {
     try {
       await c.seekTo(Duration(milliseconds: ms));
     } catch (_) {
       return false;
     }
     if (!_stillBound(c, gen)) return false;
-    await _waitUntilSeekPresented(c, gen);
-    if (!_stillBound(c, gen)) return false;
+    // Mid-scrub: skip buffer wait so the seek loop can chase the finger.
+    // Final settle (endScrub / programmatic) still waits for a presented frame.
+    if (waitForFrame) {
+      await _waitUntilSeekPresented(c, gen);
+      if (!_stillBound(c, gen)) return false;
+    }
     if (_targetScrubMs != null &&
         _clipMatchesTarget() &&
         _clampedSourceMs(c, _targetScrubMs!) != ms) {
@@ -415,12 +438,18 @@ class EditorPlaybackNotifier extends StateNotifier<EditorPlaybackState> {
       return true;
     }
     _appliedScrubMs = ms;
+    // Avoid notifying on tiny scrub jitter (<1 frame @30fps).
+    final prevMs = state.position.inMilliseconds;
+    if (_scrubbing && (ms - prevMs).abs() < 33 && state.isScrubbing) {
+      return true;
+    }
     state = state.copyWith(
       isReady: true,
       isPlaying: false,
-      isScrubbing: true,
+      isScrubbing: _scrubbing,
       position: Duration(milliseconds: ms),
-      scrubRevision: state.scrubRevision + 1,
+      // Only bump revision when settled — mid-drag rebuild spam hurts FPS.
+      scrubRevision: waitForFrame ? state.scrubRevision + 1 : state.scrubRevision,
     );
     return true;
   }
@@ -458,7 +487,7 @@ class EditorPlaybackNotifier extends StateNotifier<EditorPlaybackState> {
       done.complete();
     }
     try {
-      await done.future.timeout(const Duration(milliseconds: 400));
+      await done.future.timeout(const Duration(milliseconds: 180));
     } on TimeoutException {
       if (!done.isCompleted) {
         c.removeListener(listener);
@@ -649,6 +678,8 @@ final editorPlaybackProvider =
 enum EditorTool {
   edit,
   canvas,
+  /// Selected-clip actions (reverse, cutout, stabilize, …).
+  clip,
   audio,
   sticker,
   text,
@@ -658,13 +689,37 @@ enum EditorTool {
   speed,
   transition,
   ai,
+  /// Clip volume (opens Audio → Volume).
+  volume,
+  /// Clip rotate subpanel (same as Clip → Rotate).
+  rotate,
+  /// Reverse selected clip.
+  reverse,
+  /// Freeze-frame at playhead.
+  freeze,
+  /// Duplicate selected clip.
+  duplicate,
+  /// Stabilize selected clip.
+  stabilize,
+  /// Clip opacity 0–100%.
+  opacity,
+  /// Capture playhead frame to album.
+  capture,
+  /// Toggle edit focus between main clip and PIP.
+  switchFocus,
+  /// Clip shape mask (circle, heart, …).
+  mask,
+  /// Precut: Trim · Cut · Split.
+  precut,
+  /// Replace clip media from gallery.
+  replace,
+  /// Voice Effect CHARACTER + HOT packs.
+  voiceEffect,
+  /// Canvas letterbox Background (Blur / Color / Gradient).
+  background,
   more,
 }
 
 /// Currently selected editor tool (InShot-style strip).
 final selectedEditorToolProvider =
     StateProvider.autoDispose<EditorTool?>((ref) => null);
-
-/// Local mute toggle for the selected clip (UI until audio engine lands).
-final clipMutedProvider =
-    StateProvider.autoDispose.family<bool, String>((ref, projectId) => false);

@@ -21,6 +21,11 @@ class _ToolSpec {
 
 const _tools = <_ToolSpec>[
   _ToolSpec(
+    tool: EditorTool.clip,
+    label: 'Clip',
+    icon: Icons.movie_outlined,
+  ),
+  _ToolSpec(
     tool: EditorTool.canvas,
     label: 'Canvas',
     icon: Icons.crop_square_rounded,
@@ -59,6 +64,76 @@ const _tools = <_ToolSpec>[
     tool: EditorTool.speed,
     label: 'Speed',
     icon: Icons.speed_rounded,
+  ),
+  _ToolSpec(
+    tool: EditorTool.volume,
+    label: 'Volume',
+    icon: Icons.volume_up_rounded,
+  ),
+  _ToolSpec(
+    tool: EditorTool.rotate,
+    label: 'Rotate',
+    icon: Icons.rotate_90_degrees_cw_outlined,
+  ),
+  _ToolSpec(
+    tool: EditorTool.reverse,
+    label: 'Reverse',
+    icon: Icons.replay_rounded,
+  ),
+  _ToolSpec(
+    tool: EditorTool.freeze,
+    label: 'Freeze',
+    icon: Icons.ac_unit_rounded,
+  ),
+  _ToolSpec(
+    tool: EditorTool.duplicate,
+    label: 'Duplicate',
+    icon: Icons.copy_rounded,
+  ),
+  _ToolSpec(
+    tool: EditorTool.stabilize,
+    label: 'Stabilizer',
+    icon: Icons.motion_photos_on_outlined,
+  ),
+  _ToolSpec(
+    tool: EditorTool.opacity,
+    label: 'Opacity',
+    icon: Icons.opacity_rounded,
+  ),
+  _ToolSpec(
+    tool: EditorTool.capture,
+    label: 'Capture',
+    icon: Icons.photo_camera_outlined,
+  ),
+  _ToolSpec(
+    tool: EditorTool.switchFocus,
+    label: 'Switch',
+    icon: Icons.swap_horiz_rounded,
+  ),
+  _ToolSpec(
+    tool: EditorTool.mask,
+    label: 'Mask',
+    icon: Icons.interests_outlined,
+  ),
+  _ToolSpec(
+    tool: EditorTool.precut,
+    label: 'Precut',
+    icon: Icons.content_cut_rounded,
+  ),
+  _ToolSpec(
+    tool: EditorTool.replace,
+    label: 'Replace',
+    icon: Icons.find_replace_rounded,
+  ),
+  _ToolSpec(
+    tool: EditorTool.voiceEffect,
+    label: 'Voice Effect',
+    icon: Icons.record_voice_over_outlined,
+  ),
+  _ToolSpec(
+    tool: EditorTool.background,
+    label: 'Background',
+    icon: Icons.wallpaper_outlined,
   ),
   _ToolSpec(
     tool: EditorTool.transition,
@@ -121,6 +196,7 @@ class EditorToolBar extends ConsumerWidget {
                   : home.actionLabelColor;
 
           return Material(
+            key: Key('tool_${spec.label.toLowerCase()}'),
             color: isSelected
                 ? home.linkTextColor.withValues(alpha: 0.14)
                 : Colors.transparent,

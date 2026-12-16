@@ -34,9 +34,11 @@ class EditorVideoClipKeyframePanel extends StatelessWidget {
       onBack: onBack,
       onConfirm: onConfirm,
       height: 168,
-      child: Padding(
+      child: SingleChildScrollView(
+        physics: const ClampingScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
         child: Column(
+          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(

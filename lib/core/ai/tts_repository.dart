@@ -17,8 +17,9 @@ class TtsRepository {
       : _dio = dio ??
             Dio(
               BaseOptions(
-                connectTimeout: const Duration(seconds: 20),
-                receiveTimeout: const Duration(seconds: 90),
+                connectTimeout: const Duration(seconds: 15),
+                sendTimeout: const Duration(seconds: 20),
+                receiveTimeout: const Duration(seconds: 20),
                 responseType: ResponseType.bytes,
               ),
             );

@@ -1,4 +1,4 @@
-/// Gallery export format / social canvas presets for still photos.
+// Gallery export format / social canvas presets for still photos.
 
 enum PhotoExportFormat { png, jpg, webp }
 

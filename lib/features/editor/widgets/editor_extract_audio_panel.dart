@@ -54,9 +54,12 @@ class EditorExtractAudioPanel extends StatelessWidget {
                   ),
                 ),
               )
-            : Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
+            : SingleChildScrollView(
+                physics: const ClampingScrollPhysics(),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
                   SizedBox(
                     height: 36,
                     child: ListView.separated(
@@ -132,7 +135,7 @@ class EditorExtractAudioPanel extends StatelessWidget {
                       ),
                     ),
                   ],
-                  const Spacer(),
+                  const SizedBox(height: 10),
                   Align(
                     alignment: Alignment.centerRight,
                     child: FilledButton.icon(
@@ -158,6 +161,7 @@ class EditorExtractAudioPanel extends StatelessWidget {
                     ),
                   ),
                 ],
+                ),
               ),
       ),
     );

@@ -165,9 +165,12 @@ class _DraftTileState extends ConsumerState<_DraftTile> {
     final home = context.editorHomeTheme;
     final theme = Theme.of(context);
     final clipCount = widget.project.videoClips.length;
-    final thumb = widget.project.videoClips.isNotEmpty
-        ? widget.project.videoClips.first.thumbnailPath
-        : null;
+    final cover = widget.project.coverThumbnailPath?.trim();
+    final thumb = (cover != null && cover.isNotEmpty)
+        ? cover
+        : (widget.project.videoClips.isNotEmpty
+            ? widget.project.videoClips.first.thumbnailPath
+            : null);
 
     return Material(
       color: home.createCardColor,

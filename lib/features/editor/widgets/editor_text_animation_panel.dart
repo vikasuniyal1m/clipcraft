@@ -16,9 +16,13 @@ enum TextAnimationType {
   slideRight,
   zoom,
   pop,
+  flip,
+  spin,
+  typewriter,
   pulse,
   bounce,
   shake,
+  wobble,
 }
 
 /// Available in animations.
@@ -31,6 +35,9 @@ const inAnimations = [
   TextAnimationType.slideRight,
   TextAnimationType.zoom,
   TextAnimationType.pop,
+  TextAnimationType.flip,
+  TextAnimationType.spin,
+  TextAnimationType.typewriter,
 ];
 
 /// Available out animations.
@@ -42,6 +49,8 @@ const outAnimations = [
   TextAnimationType.slideLeft,
   TextAnimationType.slideRight,
   TextAnimationType.zoom,
+  TextAnimationType.flip,
+  TextAnimationType.spin,
 ];
 
 /// Available loop/emphasis animations.
@@ -50,6 +59,8 @@ const loopAnimations = [
   TextAnimationType.pulse,
   TextAnimationType.bounce,
   TextAnimationType.shake,
+  TextAnimationType.wobble,
+  TextAnimationType.spin,
 ];
 
 /// Extension to convert enum to string.
@@ -72,12 +83,20 @@ extension TextAnimationTypeExtension on TextAnimationType {
         return 'zoom';
       case TextAnimationType.pop:
         return 'pop';
+      case TextAnimationType.flip:
+        return 'flip';
+      case TextAnimationType.spin:
+        return 'spin';
+      case TextAnimationType.typewriter:
+        return 'typewriter';
       case TextAnimationType.pulse:
         return 'pulse';
       case TextAnimationType.bounce:
         return 'bounce';
       case TextAnimationType.shake:
         return 'shake';
+      case TextAnimationType.wobble:
+        return 'wobble';
     }
   }
 
@@ -99,12 +118,20 @@ extension TextAnimationTypeExtension on TextAnimationType {
         return 'Zoom';
       case TextAnimationType.pop:
         return 'Pop';
+      case TextAnimationType.flip:
+        return 'Flip';
+      case TextAnimationType.spin:
+        return 'Spin';
+      case TextAnimationType.typewriter:
+        return 'Typewriter';
       case TextAnimationType.pulse:
         return 'Pulse';
       case TextAnimationType.bounce:
         return 'Bounce';
       case TextAnimationType.shake:
         return 'Shake';
+      case TextAnimationType.wobble:
+        return 'Wobble';
     }
   }
 
@@ -126,12 +153,20 @@ extension TextAnimationTypeExtension on TextAnimationType {
         return Icons.zoom_in;
       case TextAnimationType.pop:
         return Icons.star;
+      case TextAnimationType.flip:
+        return Icons.flip;
+      case TextAnimationType.spin:
+        return Icons.rotate_right;
+      case TextAnimationType.typewriter:
+        return Icons.keyboard;
       case TextAnimationType.pulse:
         return Icons.favorite;
       case TextAnimationType.bounce:
         return Icons.sports_baseball;
       case TextAnimationType.shake:
         return Icons.vibration;
+      case TextAnimationType.wobble:
+        return Icons.waves;
     }
   }
 
@@ -153,12 +188,20 @@ extension TextAnimationTypeExtension on TextAnimationType {
         return TextAnimationType.zoom;
       case 'pop':
         return TextAnimationType.pop;
+      case 'flip':
+        return TextAnimationType.flip;
+      case 'spin':
+        return TextAnimationType.spin;
+      case 'typewriter':
+        return TextAnimationType.typewriter;
       case 'pulse':
         return TextAnimationType.pulse;
       case 'bounce':
         return TextAnimationType.bounce;
       case 'shake':
         return TextAnimationType.shake;
+      case 'wobble':
+        return TextAnimationType.wobble;
       default:
         return TextAnimationType.none;
     }

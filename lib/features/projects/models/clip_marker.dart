@@ -1,4 +1,4 @@
-/// Timeline / clip marker (chapter cue).
+// Timeline / clip marker (chapter cue).
 
 class ClipMarker {
   const ClipMarker({

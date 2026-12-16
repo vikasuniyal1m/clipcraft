@@ -236,6 +236,13 @@ class PhotoEditorNotifier extends Notifier<PhotoProject?> {
     );
   }
 
+  /// Sets absolute 90° turns (0..3) for the Photo Rotate tool Angle control.
+  void setRotationQuarterTurns(int turns) {
+    final current = state;
+    if (current == null) return;
+    _commit(current.copyWith(rotationQuarterTurns: turns % 4));
+  }
+
   void toggleFlipH() {
     final current = state;
     if (current == null) return;
@@ -485,15 +492,11 @@ class PhotoEditorNotifier extends Notifier<PhotoProject?> {
     final current = state;
     if (current == null) return;
     if (mode == SelfieCutoutMode.none) {
-      state = current.copyWith(clearCutout: true);
+      _commit(current.copyWith(clearCutout: true));
       return;
     }
     if (ref.read(photoCutoutBusyProvider)) return;
     ref.read(photoCutoutBusyProvider.notifier).state = true;
-    // Clears any previous cutout immediately so the preview falls back to
-    // the plain photo while the new mode is computed, rather than showing
-    // a stale result from a different mode. Also clears face beauty — the
-    // two bakes are mutually exclusive (see PhotoProject.faceBeautyMode).
     state = current.copyWith(
       cutoutMode: mode,
       cutoutImagePath: null,
@@ -508,7 +511,20 @@ class PhotoEditorNotifier extends Notifier<PhotoProject?> {
         mode: mode,
       );
       if (state?.imagePath != current.imagePath) return;
-      state = state?.copyWith(cutoutMode: mode, cutoutImagePath: outPath);
+      _commit(
+        current.copyWith(
+          cutoutMode: mode,
+          cutoutImagePath: outPath,
+          clearFaceBeauty: true,
+          clearObjectMode: true,
+          clearPoseMode: true,
+          clearCreative: true,
+        ),
+      );
+    } catch (_) {
+      if (state?.imagePath == current.imagePath) {
+        state = current;
+      }
     } finally {
       ref.read(photoCutoutBusyProvider.notifier).state = false;
     }
@@ -525,43 +541,57 @@ class PhotoEditorNotifier extends Notifier<PhotoProject?> {
     final current = state;
     if (current == null) return;
     if (mode == FaceBeautyMode.none) {
-      state = current.copyWith(clearFaceBeauty: true);
+      _commit(current.copyWith(clearFaceBeauty: true));
       return;
     }
     if (ref.read(photoFaceBeautyBusyProvider)) return;
     ref.read(photoFaceBeautyBusyProvider.notifier).state = true;
     ref.read(photoFaceBeautyErrorProvider.notifier).state = null;
-    final isFirstTurnOn = intensity == null && mode == FaceBeautyMode.smoothSkin &&
-        current.faceBeautyMode != FaceBeautyMode.smoothSkin;
-    final effectiveIntensity = isFirstTurnOn
-        ? await FaceBeautyProcessor.suggestIntensity(current.imagePath)
-        : (intensity ?? current.faceBeautyIntensity);
-    state = current.copyWith(
-      faceBeautyMode: mode,
-      faceBeautyIntensity: effectiveIntensity,
-      faceBeautyImagePath: null,
-      clearCutout: true,
-      clearObjectMode: true,
-      clearPoseMode: true,
-      clearCreative: true,
-    );
     try {
+      final isFirstTurnOn = intensity == null &&
+          mode == FaceBeautyMode.smoothSkin &&
+          current.faceBeautyMode != FaceBeautyMode.smoothSkin;
+      final effectiveIntensity = isFirstTurnOn
+          ? await FaceBeautyProcessor.suggestIntensity(current.imagePath)
+          : (intensity ?? current.faceBeautyIntensity);
+      state = current.copyWith(
+        faceBeautyMode: mode,
+        faceBeautyIntensity: effectiveIntensity,
+        faceBeautyImagePath: null,
+        clearCutout: true,
+        clearObjectMode: true,
+        clearPoseMode: true,
+        clearCreative: true,
+      );
       final outPath = await FaceBeautyProcessor.process(
         sourcePath: current.imagePath,
         mode: mode,
         intensity: effectiveIntensity,
       );
       if (state?.imagePath != current.imagePath) return;
-      state = state?.copyWith(
-        faceBeautyMode: mode,
-        faceBeautyImagePath: outPath,
+      _commit(
+        current.copyWith(
+          faceBeautyMode: mode,
+          faceBeautyIntensity: effectiveIntensity,
+          faceBeautyImagePath: outPath,
+          clearCutout: true,
+          clearObjectMode: true,
+          clearPoseMode: true,
+          clearCreative: true,
+        ),
       );
     } on NoFaceDetectedException {
       if (state?.imagePath == current.imagePath) {
-        state = state?.copyWith(clearFaceBeauty: true);
+        state = current.copyWith(clearFaceBeauty: true);
       }
       ref.read(photoFaceBeautyErrorProvider.notifier).state =
           'No face detected in this photo.';
+    } catch (_) {
+      if (state?.imagePath == current.imagePath) {
+        state = current;
+      }
+      ref.read(photoFaceBeautyErrorProvider.notifier).state =
+          'Could not process face beauty for this photo.';
     } finally {
       ref.read(photoFaceBeautyBusyProvider.notifier).state = false;
     }
@@ -596,7 +626,7 @@ class PhotoEditorNotifier extends Notifier<PhotoProject?> {
     final current = state;
     if (current == null) return;
     if (mode == ObjectDetectionMode.none) {
-      state = current.copyWith(clearObjectMode: true);
+      _commit(current.copyWith(clearObjectMode: true));
       return;
     }
     if (ref.read(photoObjectBusyProvider)) return;
@@ -615,13 +645,28 @@ class PhotoEditorNotifier extends Notifier<PhotoProject?> {
         mode: mode,
       );
       if (state?.imagePath != current.imagePath) return;
-      state = state?.copyWith(objectMode: mode, objectImagePath: outPath);
+      _commit(
+        current.copyWith(
+          objectMode: mode,
+          objectImagePath: outPath,
+          clearCutout: true,
+          clearFaceBeauty: true,
+          clearPoseMode: true,
+          clearCreative: true,
+        ),
+      );
     } on NoObjectDetectedException {
       if (state?.imagePath == current.imagePath) {
-        state = state?.copyWith(clearObjectMode: true);
+        state = current.copyWith(clearObjectMode: true);
       }
       ref.read(photoObjectMessageProvider.notifier).state =
           'No object detected in this photo.';
+    } catch (_) {
+      if (state?.imagePath == current.imagePath) {
+        state = current;
+      }
+      ref.read(photoObjectMessageProvider.notifier).state =
+          'Could not process objects in this photo.';
     } finally {
       ref.read(photoObjectBusyProvider.notifier).state = false;
     }
@@ -673,7 +718,7 @@ class PhotoEditorNotifier extends Notifier<PhotoProject?> {
     final current = state;
     if (current == null) return;
     if (mode == PhotoCreativeMode.none) {
-      state = current.copyWith(clearCreative: true);
+      _commit(current.copyWith(clearCreative: true));
       return;
     }
     if (ref.read(photoCreativeBusyProvider)) return;
@@ -705,10 +750,23 @@ class PhotoEditorNotifier extends Notifier<PhotoProject?> {
           return;
       }
       if (state?.imagePath != current.imagePath) return;
-      state = state?.copyWith(creativeMode: mode, creativeImagePath: outPath);
+      _commit(
+        current.copyWith(
+          creativeMode: mode,
+          creativeImagePath: outPath,
+          clearCutout: true,
+          clearFaceBeauty: true,
+          clearObjectMode: true,
+          clearPoseMode: true,
+        ),
+      );
     } on NoSkyDetectedException {
       if (state?.imagePath == current.imagePath) {
-        state = state?.copyWith(clearCreative: true);
+        state = current.copyWith(clearCreative: true);
+      }
+    } catch (_) {
+      if (state?.imagePath == current.imagePath) {
+        state = current;
       }
     } finally {
       ref.read(photoCreativeBusyProvider.notifier).state = false;
@@ -738,6 +796,10 @@ class PhotoEditorNotifier extends Notifier<PhotoProject?> {
           clearCreative: true,
         ),
       );
+    } catch (_) {
+      if (state?.imagePath == current.imagePath) {
+        state = current;
+      }
     } finally {
       ref.read(photoMagicEraseBusyProvider.notifier).state = false;
     }

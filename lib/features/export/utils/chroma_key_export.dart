@@ -1,5 +1,7 @@
 // Maps [ChromaKeyState] onto FFmpeg colour-key filter fragments.
 
+import 'dart:io';
+
 import '../../projects/models/chroma_key_state.dart';
 
 /// Keys out [state] and leaves the result with a live alpha channel.
@@ -29,11 +31,42 @@ String? buildChromaKeyFlattenFilter(ChromaKeyState? state) {
   if (state == null || !state.isActive) return null;
   final keyed = buildChromaKeyAlphaFilter(state);
   if (keyed == null) return null;
+  // Image plate composite needs a second input — handled by
+  // [buildChromaKeyImageFillFilter] when the exporter can add `-i`.
+  if (state.fill == ChromaFill.image) {
+    final path = state.fillImagePath?.trim() ?? '';
+    if (path.isNotEmpty && File(path).existsSync()) {
+      // Fallback solid until multi-input graph is wired for this clip.
+      final fill = ffmpegHexColor(state.fillColor);
+      return 'split[ckbg][ckfg];'
+          '[ckbg]drawbox=x=0:y=0:w=iw:h=ih:color=$fill:t=fill[ckbase];'
+          '[ckfg]$keyed[ckcut];'
+          '[ckbase][ckcut]overlay=0:0:format=auto,format=yuv420p';
+    }
+  }
   final fill = ffmpegHexColor(state.fillColor);
   return 'split[ckbg][ckfg];'
       '[ckbg]drawbox=x=0:y=0:w=iw:h=ih:color=$fill:t=fill[ckbase];'
       '[ckfg]$keyed[ckcut];'
       '[ckbase][ckcut]overlay=0:0:format=auto,format=yuv420p';
+}
+
+/// Multi-input FFmpeg fragment: [bgLabel] plate under keyed [fgLabel].
+String? buildChromaKeyImageOverlayFilter({
+  required ChromaKeyState state,
+  required String bgLabel,
+  required String fgLabel,
+  required String outLabel,
+}) {
+  if (!state.isActive || state.fill != ChromaFill.image) return null;
+  final path = state.fillImagePath?.trim() ?? '';
+  if (path.isEmpty) return null;
+  final keyed = buildChromaKeyAlphaFilter(state);
+  if (keyed == null) return null;
+  return '[$bgLabel]scale=iw:ih:force_original_aspect_ratio=increase,'
+      'crop=iw:ih[ckplate];'
+      '[$fgLabel]$keyed[ckcut];'
+      '[ckplate][ckcut]overlay=(W-w)/2:(H-h)/2:format=auto[$outLabel]';
 }
 
 /// Inserts a flattening chroma key in front of a clip's scale/pad chain.

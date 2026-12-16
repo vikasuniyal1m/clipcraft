@@ -66,71 +66,144 @@ String? ffmpegVisualEffectFilterSuffix(
 }) {
   final id = look.visualEffect;
   if (id == null || id.isEmpty || id == 'none') return null;
+  final amp = look.visualEffectIntensity.clamp(0.0, 1.0);
+  if (amp < 0.04) return null;
   final dur = durationSec > 0.2 ? durationSec : 3.0;
 
   switch (id) {
     case 'blur':
     case 'glass':
     case 'soft_blur':
-      return 'gblur=sigma=${kPreviewBlurGlassSigma.toStringAsFixed(2)}';
+      final sigma = (kPreviewBlurGlassSigma * amp).clamp(0.4, 24.0);
+      return 'gblur=sigma=${sigma.toStringAsFixed(2)}';
     case 'noise':
     case 'grain':
-      return 'noise=alls=18:allf=t+u';
+      return 'noise=alls=${(18 * amp).round().clamp(2, 30)}:allf=t+u';
     case 'flash':
-      return 'eq=brightness=0.18:saturation=1.05:contrast=1.05';
+      return 'eq=brightness=${(0.18 * amp).toStringAsFixed(3)}:'
+          'saturation=${(1 + 0.05 * amp).toStringAsFixed(3)}:'
+          'contrast=${(1 + 0.05 * amp).toStringAsFixed(3)}';
     case 'light':
     case 'flare':
-      return 'eq=brightness=0.1:gamma=1.08:saturation=1.12';
+      return 'eq=brightness=${(0.1 * amp).toStringAsFixed(3)}:'
+          'gamma=${(1 + 0.08 * amp).toStringAsFixed(3)}:'
+          'saturation=${(1 + 0.12 * amp).toStringAsFixed(3)}';
     case 'rgb':
     case 'glitch':
-      return 'colorchannelmixer=rr=1.15:rg=0.05:rb=0.1:gr=0.05:gg=1:gb=0.05:'
-          'br=0.1:bg=0.05:bb=1.2';
+      final r = (0.15 * amp).toStringAsFixed(3);
+      return 'colorchannelmixer=rr=${1 + double.parse(r)}:rg=${(0.05 * amp).toStringAsFixed(3)}:'
+          'rb=${(0.1 * amp).toStringAsFixed(3)}:gr=${(0.05 * amp).toStringAsFixed(3)}:gg=1:'
+          'gb=${(0.05 * amp).toStringAsFixed(3)}:br=${(0.1 * amp).toStringAsFixed(3)}:'
+          'bg=${(0.05 * amp).toStringAsFixed(3)}:bb=${(1 + 0.2 * amp).toStringAsFixed(3)}';
     case 'distortion':
     case 'warp':
-      return 'lenscorrection=k1=-0.18:k2=-0.04';
+      return 'lenscorrection=k1=${(-0.18 * amp).toStringAsFixed(3)}:'
+          'k2=${(-0.04 * amp).toStringAsFixed(3)}';
     case 'vivid':
     case 'pop':
-      return 'eq=saturation=1.35:contrast=1.1';
+      return 'eq=saturation=${(1 + 0.35 * amp).toStringAsFixed(3)}:'
+          'contrast=${(1 + 0.1 * amp).toStringAsFixed(3)}';
     case 'sepia':
     case 'vhs':
     case 'vintage':
       return 'colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:'
           '.534:.131';
     case 'cinema':
-      return 'eq=contrast=1.12:saturation=0.92:brightness=-0.04';
+      return 'eq=contrast=${(1 + 0.12 * amp).toStringAsFixed(3)}:'
+          'saturation=${(1 - 0.08 * amp).toStringAsFixed(3)}:'
+          'brightness=${(-0.04 * amp).toStringAsFixed(3)}';
 
     // --- Jitter effects: pad the frame, then crop a window that drifts
     // around inside the padding via a per-frame sin/cos offset, pinned
     // back to exactly width×height so concat stays consistent. ---
     case 'shake':
-      return _jitterFilter(margin: 22, freqX: 9.0, freqY: 7.0);
+      return _jitterFilter(
+        margin: (22 * amp).round().clamp(2, 28),
+        freqX: 9.0,
+        freqY: 7.0,
+      );
     case 'vibrate':
-      return _jitterFilter(margin: 10, freqX: 16.0, freqY: 14.0);
+      return _jitterFilter(
+        margin: (10 * amp).round().clamp(2, 16),
+        freqX: 16.0,
+        freqY: 14.0,
+      );
     case 'tremble':
-      return _jitterFilter(margin: 6, freqX: 22.0, freqY: 19.0);
+      return _jitterFilter(
+        margin: (6 * amp).round().clamp(2, 12),
+        freqX: 22.0,
+        freqY: 19.0,
+      );
     case 'thrill':
-      return _jitterFilter(margin: 16, freqX: 11.0, freqY: 12.0);
+      return _jitterFilter(
+        margin: (16 * amp).round().clamp(2, 22),
+        freqX: 11.0,
+        freqY: 12.0,
+      );
     case 'bounce':
-      return 'pad=iw:ih+28:0:14,'
-          'crop=iw:ih-28:0:14+14*abs(sin(2*PI*2.2*t))';
+      final lift = (14 * amp).round().clamp(2, 18);
+      return 'pad=iw:ih+${lift * 2}:0:$lift,'
+          'crop=iw:ih-${lift * 2}:0:$lift+$lift*abs(sin(2*PI*2.2*t))';
 
     // --- Fades: native FFmpeg fade filter. ---
     case 'fade_in':
-      return 'fade=t=in:st=0:d=${math.min(0.6, dur / 2).toStringAsFixed(2)}';
+      return 'fade=t=in:st=0:d=${math.min(0.6 * amp + 0.15, dur / 2).toStringAsFixed(2)}';
     case 'fade_out':
-      final d = math.min(0.6, dur / 2);
+      final d = math.min(0.6 * amp + 0.15, dur / 2);
       final st = math.max(0.0, dur - d);
       return 'fade=t=out:st=${st.toStringAsFixed(2)}:d=${d.toStringAsFixed(2)}';
     case 'fade_blink':
-      return "eq=brightness='0.16*sin(2*PI*2.5*t)':eval=frame";
+      return "eq=brightness='${(0.16 * amp).toStringAsFixed(3)}*sin(2*PI*2.5*t)':eval=frame";
 
     // --- Zoom: scale with a per-frame expression, then crop back to the
     // fixed pixel size (scale output is always >= target, so a centered
     // crop keeps the exact output resolution). ---
     case 'zoom':
-      return 'scale=iw*1.12:ih*1.12,crop=iw/1.12:ih/1.12';
+      final z = 1 + 0.12 * amp;
+      return 'scale=iw*$z:ih*$z,crop=iw/$z:ih/$z';
     case 'slow_zoom':
-      return _kenBurnsZoomFilter(width: width, height: height, dur: dur);
+      return _kenBurnsZoomFilter(
+        width: width,
+        height: height,
+        dur: dur,
+        zoomAmt: 0.15 * amp,
+      );
+    case 'ken_burns':
+      return _kenBurnsPanZoomFilter(
+        width: width,
+        height: height,
+        dur: dur,
+        panX: 1,
+        panY: 0.35,
+        zoomAmt: 0.18 * amp,
+      );
+    case 'pan_left':
+      return _kenBurnsPanZoomFilter(
+        width: width,
+        height: height,
+        dur: dur,
+        panX: -1,
+        panY: 0,
+        zoomAmt: 0.08 * amp,
+      );
+    case 'pan_right':
+      return _kenBurnsPanZoomFilter(
+        width: width,
+        height: height,
+        dur: dur,
+        panX: 1,
+        panY: 0,
+        zoomAmt: 0.08 * amp,
+      );
+    case 'pan_up':
+      return _kenBurnsPanZoomFilter(
+        width: width,
+        height: height,
+        dur: dur,
+        panX: 0,
+        panY: -1,
+        zoomAmt: 0.08 * amp,
+      );
     case 'jump_zoom':
       return _jumpZoomFilter(width: width, height: height);
     case 'beat_zoom':
@@ -171,10 +244,46 @@ String _kenBurnsZoomFilter({
   required int width,
   required int height,
   required double dur,
+  double zoomAmt = 0.15,
 }) {
-  if (width <= 0 || height <= 0) return 'scale=iw*1.1:ih*1.1,crop=iw/1.1:ih/1.1';
-  final zoom = "(1+0.15*min(t/${dur.toStringAsFixed(2)}\\,1))";
+  final z = zoomAmt.clamp(0.02, 0.35);
+  if (width <= 0 || height <= 0) {
+    final f = 1 + z;
+    return 'scale=iw*$f:ih*$f,crop=iw/$f:ih/$f';
+  }
+  final zoom = "(1+${z.toStringAsFixed(3)}*min(t/${dur.toStringAsFixed(2)}\\,1))";
   return "scale=w='iw*$zoom':h='ih*$zoom':eval=frame,crop=$width:$height";
+}
+
+/// Zoom + directional pan (Ken Burns / camera move).
+String _kenBurnsPanZoomFilter({
+  required int width,
+  required int height,
+  required double dur,
+  double panX = 0,
+  double panY = 0,
+  double zoomAmt = 0.18,
+}) {
+  if (width <= 0 || height <= 0) {
+    return 'scale=iw*1.12:ih*1.12,crop=iw/1.12:ih/1.12';
+  }
+  final d = dur.toStringAsFixed(2);
+  final z = zoomAmt.toStringAsFixed(3);
+  final zoom = "(1+$z*min(t/$d\\,1))";
+  // Extra margin from zoom gives room to pan the crop window.
+  final maxShiftX = (width * zoomAmt * 0.45).round().clamp(4, width ~/ 4);
+  final maxShiftY = (height * zoomAmt * 0.45).round().clamp(4, height ~/ 4);
+  final sx = (maxShiftX * panX).round();
+  final sy = (maxShiftY * panY).round();
+  final progress = "min(t/$d\\,1)";
+  final xExpr = sx == 0
+      ? '(iw-ow)/2'
+      : "(iw-ow)/2+(${sx.toStringAsFixed(0)})*$progress";
+  final yExpr = sy == 0
+      ? '(ih-oh)/2'
+      : "(ih-oh)/2+(${sy.toStringAsFixed(0)})*$progress";
+  return "scale=w='iw*$zoom':h='ih*$zoom':eval=frame,"
+      "crop=$width:$height:'$xExpr':'$yExpr'";
 }
 
 String _jumpZoomFilter({required int width, required int height}) {

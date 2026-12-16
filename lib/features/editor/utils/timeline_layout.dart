@@ -97,18 +97,21 @@ List<VideoClip> recalculateTimelinePositions(List<VideoClip> clips) {
 /// Minimum kept duration when trimming (ms).
 const int kMinTrimDurationMs = 500;
 
-/// Clamps trim range to valid bounds for [clip].
+/// Clamps trim range to valid bounds for [clip], safely handling short clips
+/// shorter than [kMinTrimDurationMs].
 ({int startMs, int endMs}) clampTrimRange({
   required VideoClip clip,
   required int startMs,
   required int endMs,
 }) {
-  final maxEnd = clip.sourceDurationMs;
-  var start = startMs.clamp(0, maxEnd - kMinTrimDurationMs);
-  var end = endMs.clamp(start + kMinTrimDurationMs, maxEnd);
-  if (end - start < kMinTrimDurationMs) {
-    end = (start + kMinTrimDurationMs).clamp(0, maxEnd);
-    start = (end - kMinTrimDurationMs).clamp(0, maxEnd - kMinTrimDurationMs);
+  final maxEnd = clip.sourceDurationMs < 0 ? 0 : clip.sourceDurationMs;
+  final minKeep = maxEnd < kMinTrimDurationMs ? maxEnd : kMinTrimDurationMs;
+  final maxStart = maxEnd - minKeep;
+  var start = startMs.clamp(0, maxStart);
+  var end = endMs.clamp(start + minKeep, maxEnd);
+  if (end - start < minKeep) {
+    end = (start + minKeep).clamp(0, maxEnd);
+    start = (end - minKeep).clamp(0, maxStart);
   }
   return (startMs: start, endMs: end);
 }
@@ -131,8 +134,20 @@ String formatPreciseDurationMs(int ms) {
   return '$minutes:${seconds.toString().padLeft(2, '0')}.$tenths';
 }
 
-/// Horizontal pixels for one second on the editor timeline.
+/// Horizontal pixels for one second on the editor timeline (default 1× zoom).
 const double kTimelinePixelsPerSecond = 56;
+
+/// Minimum pinch-to-zoom scale factor on the timeline.
+const double kTimelineMinZoom = 0.4;
+
+/// Maximum pinch-to-zoom scale factor on the timeline.
+const double kTimelineMaxZoom = 3.0;
+
+/// Effective pixels-per-second for a timeline [zoom] multiplier.
+double timelinePixelsPerSecondForZoom(double zoom) {
+  final clamped = zoom.clamp(kTimelineMinZoom, kTimelineMaxZoom);
+  return kTimelinePixelsPerSecond * clamped;
+}
 
 /// Height of the playhead / total-duration label under the timeline lanes.
 const double kTimeLabelBarHeight = 18;
@@ -158,9 +173,12 @@ double timelineTracksHeight({
 ///
 /// Linear mapping (no min-width clamp) so clip widths always sum to the
 /// track width and the ruler cannot overflow its parent.
-double timelineWidthForMs(int durationMs) {
+double timelineWidthForMs(
+  int durationMs, {
+  double pixelsPerSecond = kTimelinePixelsPerSecond,
+}) {
   final ms = durationMs < 0 ? 0 : durationMs;
-  return (ms / 1000.0) * kTimelinePixelsPerSecond;
+  return (ms / 1000.0) * pixelsPerSecond;
 }
 
 /// Clamps an audio clip's timeline start so it cannot begin before 0.
@@ -184,8 +202,11 @@ int snapTimelineMs(int candidateMs, Iterable<int> targets) {
 }
 
 /// Converts a horizontal pixel delta to timeline milliseconds.
-int timelineMsForPixelDelta(double dx) {
-  return (dx / kTimelinePixelsPerSecond * 1000).round();
+int timelineMsForPixelDelta(
+  double dx, {
+  double pixelsPerSecond = kTimelinePixelsPerSecond,
+}) {
+  return (dx / pixelsPerSecond * 1000).round();
 }
 
 /// Playback speed factor for [clip] (1.0 = normal), including curve average.
@@ -204,7 +225,7 @@ int videoSourceToTimelineMs({
   required int sourceMs,
 }) {
   final speed = videoClipSpeedFactor(clip);
-  if (clip.playsReversedBake) {
+  if (clip.playsTrimmedBake) {
     return clip.timelineStartMs + (sourceMs / speed).round();
   }
   final localSource = sourceMs - clip.trimStartMs;
@@ -218,7 +239,7 @@ int videoSourceMsAtTimeline({
 }) {
   final speed = videoClipSpeedFactor(clip);
   final localVisible = timelineMs - clip.timelineStartMs;
-  if (clip.playsReversedBake) {
+  if (clip.playsTrimmedBake) {
     return (localVisible * speed).round().clamp(0, clip.trimmedSourceDurationMs);
   }
   return clip.trimStartMs + (localVisible * speed).round();
@@ -230,7 +251,7 @@ int clipTransitionSourceStartMs({
   required int windowMs,
 }) {
   final speed = videoClipSpeedFactor(clip);
-  if (clip.playsReversedBake) {
+  if (clip.playsTrimmedBake) {
     return clip.trimmedSourceDurationMs - (windowMs * speed).round();
   }
   return clip.effectiveTrimEndMs - (windowMs * speed).round();
@@ -361,6 +382,40 @@ AudioTrack? audioTrackAtTimeline({
   return matches.last;
 }
 
+/// Removes the middle source range [[cutStartSourceMs], [cutEndSourceMs]) and
+/// returns the kept left + right halves, or null if either side is too short.
+({VideoClip left, VideoClip right})? cutOutMiddleOfClip({
+  required VideoClip clip,
+  required int cutStartSourceMs,
+  required int cutEndSourceMs,
+}) {
+  final trimStart = clip.trimStartMs;
+  final trimEnd = clip.effectiveTrimEndMs;
+  var cutStart = cutStartSourceMs.clamp(trimStart, trimEnd);
+  var cutEnd = cutEndSourceMs.clamp(trimStart, trimEnd);
+  if (cutEnd < cutStart) {
+    final tmp = cutStart;
+    cutStart = cutEnd;
+    cutEnd = tmp;
+  }
+  if (cutEnd - cutStart < kMinTrimDurationMs) return null;
+  if (cutStart - trimStart < kMinTrimDurationMs) return null;
+  if (trimEnd - cutEnd < kMinTrimDurationMs) return null;
+
+  final left = clip.copyWith(
+    trimEndMs: cutStart,
+    clearReversedCachePath: true,
+  );
+  final right = clip.copyWith(
+    id: VideoClip.newId(),
+    trimStartMs: cutEnd,
+    timelineStartMs: clip.timelineStartMs + left.visibleDurationMs,
+    clearReversedCachePath: true,
+    markers: const [],
+  );
+  return (left: left, right: right);
+}
+
 /// Splits [clip] at [playheadTimelineMs], or null if the cut is invalid.
 ({VideoClip left, VideoClip right})? splitVideoClipAtPlayhead({
   required VideoClip clip,
@@ -376,7 +431,7 @@ AudioTrack? audioTrackAtTimeline({
     timelineMs: playheadTimelineMs,
   );
   // Reverse bake positions are 0…span; map back onto the original trim window.
-  final mappedCut = clip.playsReversedBake
+  final mappedCut = clip.playsTrimmedBake
       ? clip.effectiveTrimEndMs - rawCut
       : rawCut;
   final sourceCut = mappedCut.clamp(

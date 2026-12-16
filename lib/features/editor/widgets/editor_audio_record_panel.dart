@@ -254,9 +254,11 @@ class _EditorAudioRecordPanelState extends State<EditorAudioRecordPanel> {
         }
       },
       height: 188,
-      child: Padding(
+      child: SingleChildScrollView(
+        physics: const ClampingScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
         child: Column(
+          mainAxisSize: MainAxisSize.min,
           children: [
             Text(
               formatPreciseDurationMs(_elapsedMs),
@@ -279,7 +281,7 @@ class _EditorAudioRecordPanelState extends State<EditorAudioRecordPanel> {
                 fontWeight: FontWeight.w600,
               ),
             ),
-            const Spacer(),
+            const SizedBox(height: 8),
             Row(
               children: [
                 Expanded(

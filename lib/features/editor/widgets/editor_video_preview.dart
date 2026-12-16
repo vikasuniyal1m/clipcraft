@@ -10,12 +10,14 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:video_player/video_player.dart';
 
+import '../../projects/models/clip_mask.dart';
 import '../../projects/models/clip_transition.dart';
 import '../../projects/models/editor_project.dart';
 import '../../projects/models/pip_layer.dart';
 import '../../projects/models/preview_look.dart';
 import '../../projects/models/sticker_layer.dart';
 import '../../projects/models/text_layer.dart';
+import '../../projects/models/lut_cube.dart';
 import '../../projects/models/video_clip.dart';
 import '../../../core/theme/editor_home_theme.dart';
 import '../../export/utils/pip_export_mapper.dart';
@@ -24,6 +26,7 @@ import '../providers/editor_action_provider.dart';
 import '../providers/editor_playback_provider.dart';
 import '../providers/editor_provider.dart';
 import '../utils/clip_continuity.dart';
+import '../utils/layer_motion_track.dart';
 import '../utils/speed_curve.dart';
 import '../utils/timeline_layout.dart';
 import 'editor_crop_panel.dart';
@@ -106,11 +109,36 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
   /// Soft hard-cut blend window when no export transition is set (ms).
   static const int _kSoftCutMs = 280;
 
+  List<double>? _lutMatrix;
+  String? _lutMatrixPath;
+
+  Future<void> _syncLutMatrix(String? path) async {
+    final next = path?.trim();
+    if (next == null || next.isEmpty) {
+      if (_lutMatrix != null || _lutMatrixPath != null) {
+        setState(() {
+          _lutMatrix = null;
+          _lutMatrixPath = null;
+        });
+      }
+      return;
+    }
+    if (_lutMatrixPath == next && _lutMatrix != null) return;
+    final matrix = await LutPreviewCache.matrixForPath(next);
+    if (!mounted) return;
+    if (_lutMatrixPath == next && identical(_lutMatrix, matrix)) return;
+    setState(() {
+      _lutMatrixPath = next;
+      _lutMatrix = matrix;
+    });
+  }
+
   @override
   void initState() {
     super.initState();
     _initController(widget.clip, _effectiveTrim(widget.clip));
     unawaited(_initNextController(widget.nextClip));
+    unawaited(_syncLutMatrix(widget.clip.filter.lutPath));
   }
 
   @override
@@ -198,7 +226,7 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
   ) async {
     if (!controller.value.isInitialized) return;
     final span = clip.trimmedSourceDurationMs;
-    final origin = clip.playsReversedBake ? 0 : clip.trimStartMs;
+    final origin = clip.playsTrimmedBake ? 0 : clip.trimStartMs;
     final progress = span <= 0
         ? 0.0
         : ((controller.value.position.inMilliseconds - origin) / span).clamp(
@@ -238,7 +266,7 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
         endMs: preview.endMs,
       );
     }
-    if (clip.playsReversedBake) {
+    if (clip.playsTrimmedBake) {
       final span = clip.trimmedSourceDurationMs;
       return (startMs: 0, endMs: span < 0 ? 0 : span);
     }
@@ -291,7 +319,7 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
       // Reverse bake duration often differs a few ms from the trim span.
       // Use the real file length so playback does not freeze before advance.
       var boundTrim = trim;
-      if (clip.playsReversedBake) {
+      if (clip.playsTrimmedBake) {
         final bakedMs = controller.value.duration.inMilliseconds;
         final endMs = bakedMs > 80 ? bakedMs : trim.endMs;
         boundTrim = (startMs: 0, endMs: endMs);
@@ -457,7 +485,7 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
         await controller.dispose();
         return;
       }
-      final seekMs = next.playsReversedBake ? 0 : next.trimStartMs;
+      final seekMs = next.playsTrimmedBake ? 0 : next.trimStartMs;
       await controller.seekTo(Duration(milliseconds: seekMs));
       await controller.pause();
       if (!_isActiveNextControllerGen(gen) || widget.nextClip?.id != next.id) {
@@ -493,11 +521,11 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
       _nextPlayingClipId = null;
     }
 
-    var startMs = nextClip.playsReversedBake ? 0 : nextClip.trimStartMs;
-    var endMs = nextClip.playsReversedBake
+    var startMs = nextClip.playsTrimmedBake ? 0 : nextClip.trimStartMs;
+    var endMs = nextClip.playsTrimmedBake
         ? nextClip.trimmedSourceDurationMs
         : nextClip.effectiveTrimEndMs;
-    if (nextClip.playsReversedBake) {
+    if (nextClip.playsTrimmedBake) {
       final baked = incoming.value.duration.inMilliseconds;
       if (baked > 80) endMs = baked;
     }
@@ -599,7 +627,7 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
       // Don't resume mid-clip on short split pieces (causes instant skip).
       if (window >= 80 && nextClip.visibleDurationMs > window * 2) {
         final nextSpeed = videoClipSpeedFactor(nextClip);
-        if (nextClip.playsReversedBake) {
+        if (nextClip.playsTrimmedBake) {
           final span = nextClip.trimmedSourceDurationMs;
           final resume = (window * nextSpeed)
               .round()
@@ -742,7 +770,7 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
     if (controller == null || !controller.value.isInitialized) return;
     final span = clip.trimmedSourceDurationMs;
     if (span <= 0) return;
-    final origin = clip.playsReversedBake ? 0 : clip.trimStartMs;
+    final origin = clip.playsTrimmedBake ? 0 : clip.trimStartMs;
     final progress = ((positionMs - origin) / span).clamp(0.0, 1.0);
     final speed = videoClipInstantSpeed(clip, progress);
     if ((speed - _lastAppliedPlaybackSpeed).abs() < 0.04) return;
@@ -786,7 +814,7 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
       }
       return;
     }
-    final nextIn = next.playsReversedBake ? 0 : next.trimStartMs;
+    final nextIn = next.playsTrimmedBake ? 0 : next.trimStartMs;
     if (positionMs < start) {
       if (_nextPrimedClipId != next.id) {
         _nextPrimedClipId = next.id;
@@ -832,8 +860,6 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
       _scheduleOriginalVolume();
     });
     ref.watch(trimPreviewProvider(widget.clip.id));
-    ref.watch(editorPlaybackProvider.select((s) => s.isScrubbing));
-    ref.watch(editorPlaybackProvider.select((s) => s.scrubRevision));
     final selectedTextLayerId = ref.watch(
       selectedTextLayerIdProvider(widget.project.id),
     );
@@ -850,6 +876,9 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
     final pendingEffect = ref.watch(pendingVisualEffectProvider);
     final draftClipFilter = ref.watch(draftClipFilterProvider);
     final filterState = draftClipFilter ?? widget.clip.filter;
+    if (filterState.lutPath != _lutMatrixPath) {
+      unawaited(_syncLutMatrix(filterState.lutPath));
+    }
     final look = filterState.toPreviewLook(
       filterPresetName: FilterCatalog.presetNameForId(filterState.filterId),
       visualEffect: pendingEffect ?? widget.project.look.visualEffect,
@@ -860,7 +889,7 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
     // [_initController]. Do not overwrite them with the nominal trim span
     // or playback freezes just before the next (split) clip.
     final bakeSynced =
-        widget.clip.playsReversedBake &&
+        widget.clip.playsTrimmedBake &&
         _controller != null &&
         _controller!.value.isInitialized;
     if (!bakeSynced &&
@@ -914,7 +943,21 @@ class _EditorVideoPreviewState extends ConsumerState<EditorVideoPreview> {
       alignment: Alignment.center,
       fit: StackFit.expand,
       children: [
-        _LookPreview(look: look, effectId: effectId, child: videoStack),
+        Consumer(
+          builder: (context, ref, child) {
+            final isPlaying = ref.watch(
+              editorPlaybackProvider.select((s) => s.isPlaying),
+            );
+            return _LookPreview(
+              look: look,
+              effectId: effectId,
+              isPlaying: isPlaying,
+              lutMatrix: _lutMatrix,
+              child: child!,
+            );
+          },
+          child: videoStack,
+        ),
         _TextOverlay(
           project: widget.project,
           clip: widget.clip,
@@ -1194,13 +1237,15 @@ class _CroppedPlayer extends StatelessWidget {
     final ox = cropOverride?.offsetX ?? clip.cropOffsetX;
     final oy = cropOverride?.offsetY ?? clip.cropOffsetY;
     final aspect = cropOverride?.aspect.aspectRatio;
+    final panDx = ox * size.width * 0.35;
+    final panDy = oy * size.height * 0.35;
 
     // Contain keeps native pixels sharp; high filterQuality for zoom/pan.
     Widget framed = FittedBox(
       fit: aspect == null ? BoxFit.contain : BoxFit.cover,
       clipBehavior: Clip.hardEdge,
       child: Transform.translate(
-        offset: Offset(ox * 40, oy * 40),
+        offset: Offset(panDx, panDy),
         filterQuality: FilterQuality.high,
         child: Transform.scale(
           scale: zoom,
@@ -1221,7 +1266,16 @@ class _CroppedPlayer extends StatelessWidget {
       framed = Transform.flip(flipX: true, child: framed);
     }
 
-    final rotationDeg = clip.rotation + (cropOverride?.rotationDegrees ?? 0);
+    // Reversed bake files start at 0 rather than trimStartMs.
+    final originMs = clip.playsTrimmedBake ? 0 : clip.trimStartMs;
+    final localMs =
+        (controller.value.position.inMilliseconds - originMs)
+            .clamp(0, 1 << 30);
+    final hasKeyframes = clip.keyframes.isNotEmpty;
+    final kf = clip.transformAt(localMs);
+
+    final rotationDeg = (hasKeyframes ? kf.rotationDeg : clip.rotation.toDouble()) +
+        (cropOverride?.rotationDegrees ?? 0);
     if (rotationDeg % 360 != 0) {
       framed = Transform.rotate(
         angle: rotationDeg * math.pi / 180.0,
@@ -1230,27 +1284,87 @@ class _CroppedPlayer extends StatelessWidget {
       );
     }
 
-    final localMs =
-        (controller.value.position.inMilliseconds - clip.trimStartMs)
-            .clamp(0, 1 << 30);
-    final opacity = clip.transformAt(localMs).opacity.clamp(0.0, 1.0);
+    if (hasKeyframes) {
+      if ((kf.scale - 1.0).abs() > 0.001) {
+        framed = Transform.scale(
+          scale: kf.scale.clamp(0.05, 5.0),
+          filterQuality: FilterQuality.high,
+          child: framed,
+        );
+      }
+      if (kf.x.abs() > 0.001 || kf.y.abs() > 0.001) {
+        framed = FractionalTranslation(
+          translation: Offset(kf.x * 0.5, kf.y * 0.5),
+          child: framed,
+        );
+      }
+    }
+
+    final opacity = kf.opacity.clamp(0.0, 1.0);
+    Widget masked = framed;
+    if (clip.mask.isActive) {
+      masked = LayoutBuilder(
+        builder: (context, constraints) {
+          final bounds = Offset.zero &
+              Size(
+                constraints.maxWidth.isFinite && constraints.maxWidth > 0
+                    ? constraints.maxWidth
+                    : size.width,
+                constraints.maxHeight.isFinite && constraints.maxHeight > 0
+                    ? constraints.maxHeight
+                    : size.height,
+              );
+          return ClipPath(
+            clipper: _ClipMaskClipper(clip.mask, bounds),
+            child: framed,
+          );
+        },
+      );
+    } else {
+      masked = ClipRect(child: framed);
+    }
     return Opacity(
       opacity: opacity,
-      child: ClipRect(child: framed),
+      child: masked,
     );
   }
+}
+
+class _ClipMaskClipper extends CustomClipper<Path> {
+  _ClipMaskClipper(this.shape, this.bounds);
+
+  final ClipMaskShape shape;
+  final Rect bounds;
+
+  @override
+  Path getClip(Size size) {
+    final rect = bounds.width > 0 && bounds.height > 0
+        ? bounds
+        : Offset.zero & size;
+    return clipMaskPath(shape, rect);
+  }
+
+  @override
+  bool shouldReclip(covariant _ClipMaskClipper oldClipper) =>
+      oldClipper.shape != shape || oldClipper.bounds != bounds;
 }
 
 class _LookPreview extends StatefulWidget {
   const _LookPreview({
     required this.look,
     required this.effectId,
+    required this.isPlaying,
     required this.child,
+    this.lutMatrix,
   });
 
   final PreviewLook look;
   final String? effectId;
+  final bool isPlaying;
   final Widget child;
+
+  /// Approx ColorFilter from imported `.cube` (null = no LUT preview).
+  final List<double>? lutMatrix;
 
   @override
   State<_LookPreview> createState() => _LookPreviewState();
@@ -1306,20 +1420,24 @@ class _LookPreviewState extends State<_LookPreview>
   @override
   void didUpdateWidget(covariant _LookPreview oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.effectId != widget.effectId) {
+    if (oldWidget.effectId != widget.effectId ||
+        oldWidget.isPlaying != widget.isPlaying) {
       _syncPulse();
     }
   }
 
   void _syncPulse() {
-    if (_isAnimatedEffect(widget.effectId)) {
+    if (widget.isPlaying && _isAnimatedEffect(widget.effectId)) {
       if (!_pulse.isAnimating) {
         _pulse.repeat(reverse: true);
       }
     } else {
-      _pulse
-        ..stop()
-        ..value = 0;
+      if (_pulse.isAnimating) {
+        _pulse.stop();
+      }
+      if (!_isAnimatedEffect(widget.effectId)) {
+        _pulse.value = 0;
+      }
     }
   }
 
@@ -1347,6 +1465,13 @@ class _LookPreviewState extends State<_LookPreview>
                 colorFilter: ColorFilter.matrix(gradeMatrix),
                 child: widget.child,
               );
+        final lut = widget.lutMatrix;
+        if (lut != null && lut.length >= 20) {
+          framed = ColorFiltered(
+            colorFilter: ColorFilter.matrix(lut),
+            child: framed,
+          );
+        }
         if (vig > 0.01) {
           framed = Stack(
             fit: StackFit.passthrough,
@@ -1552,6 +1677,7 @@ class _LookPreviewState extends State<_LookPreview>
         );
       case 'noise':
       case 'grain':
+        if (!widget.isPlaying) return framed;
         return Stack(
           fit: StackFit.passthrough,
           children: [
@@ -1878,7 +2004,7 @@ class _MeshPainter extends CustomPainter {
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
-class _TextOverlay extends ConsumerWidget {
+class _TextOverlay extends ConsumerStatefulWidget {
   const _TextOverlay({
     required this.project,
     required this.clip,
@@ -1898,7 +2024,21 @@ class _TextOverlay extends ConsumerWidget {
   final TextLayer? liveTextLayer;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_TextOverlay> createState() => _TextOverlayState();
+}
+
+class _TextOverlayState extends ConsumerState<_TextOverlay> {
+  final GlobalKey _stackKey = GlobalKey();
+
+  @override
+  Widget build(BuildContext context) {
+    final project = widget.project;
+    final clip = widget.clip;
+    final selectedTextLayerId = widget.selectedTextLayerId;
+    final selectedStickerLayerId = widget.selectedStickerLayerId;
+    final selectedPipLayerId = widget.selectedPipLayerId;
+    final liveStickerLayer = widget.liveStickerLayer;
+    final liveTextLayer = widget.liveTextLayer;
     final isPlaying = ref.watch(
       editorPlaybackProvider.select((s) => s.isPlaying),
     );
@@ -1951,11 +2091,30 @@ class _TextOverlay extends ConsumerWidget {
                     playbackPositionMs >= layerEnd)) {
               continue;
             }
+            final tracked = resolveTrackedLayerTransform(
+              baseX: display.x,
+              baseY: display.y,
+              baseScale: display.scale,
+              baseRotationDeg: display.rotation.toDouble(),
+              trackClipId: display.trackClipId,
+              clips: project.videoClips,
+              timelineMs: playbackPositionMs,
+              motionTrackPoints: display.motionTrackPoints,
+            );
+            final trackedDisplay = display.isMotionTracked
+                ? display.copyWith(
+                    x: tracked.x,
+                    y: tracked.y,
+                    scale: tracked.scale,
+                    rotation: tracked.rotationDeg.round(),
+                  )
+                : display;
             children.add(
               TransformableTextLayer(
                 key: ValueKey('overlay-text-$id'),
-                layer: display,
+                layer: trackedDisplay,
                 canvasSize: canvasSize,
+                canvasKey: _stackKey,
                 isSelected: selectedTextLayerId == text.id,
                 onTap: () {
                   ref
@@ -1972,11 +2131,31 @@ class _TextOverlay extends ConsumerWidget {
                       false;
                   ref.read(audioLanesExpandedProvider.notifier).state = false;
                   ref
+                          .read(
+                            selectedStickerLayerIdProvider(project.id).notifier,
+                          )
+                          .state =
+                      null;
+                  ref
+                          .read(selectedPipLayerIdProvider(project.id).notifier)
+                          .state =
+                      null;
+                  ref
                       .read(selectedTextLayerIdProvider(project.id).notifier)
                       .state = text
                       .id;
                   ref.read(selectedEditorToolProvider.notifier).state =
                       EditorTool.text;
+                },
+                onDelete: () {
+                  unawaited(
+                    ref
+                        .read(editorActionProvider.notifier)
+                        .deleteTextLayer(
+                          projectId: project.id,
+                          layerId: text.id,
+                        ),
+                  );
                 },
                 onUpdateLayer: (updatedLayer) {
                   final live = ref.read(liveTextLayerProvider);
@@ -2019,10 +2198,28 @@ class _TextOverlay extends ConsumerWidget {
                 )) {
               continue;
             }
+            final stickerTracked = resolveTrackedLayerTransform(
+              baseX: display.x,
+              baseY: display.y,
+              baseScale: display.scale,
+              baseRotationDeg: display.rotation.toDouble(),
+              trackClipId: display.trackClipId,
+              clips: project.videoClips,
+              timelineMs: playbackPositionMs,
+              motionTrackPoints: display.motionTrackPoints,
+            );
+            final trackedSticker = display.isMotionTracked
+                ? display.copyWith(
+                    x: stickerTracked.x,
+                    y: stickerTracked.y,
+                    scale: stickerTracked.scale,
+                    rotation: stickerTracked.rotationDeg.round(),
+                  )
+                : display;
             children.add(
               TransformableStickerLayer(
                 key: ValueKey('overlay-sticker-$id'),
-                layer: display,
+                layer: trackedSticker,
                 canvasSize: canvasSize,
                 isSelected: selectedStickerLayerId == sticker.id,
                 onTap: () {
@@ -2105,7 +2302,11 @@ class _TextOverlay extends ConsumerWidget {
 
         if (children.isEmpty) return const SizedBox.shrink();
 
-        return Stack(fit: StackFit.expand, children: children);
+        return Stack(
+          key: _stackKey,
+          fit: StackFit.expand,
+          children: children,
+        );
       },
     );
   }
@@ -2156,11 +2357,21 @@ bool _pipFileExists(String path) {
   return exists;
 }
 
+/// Maximum concurrent PiP video decoders to avoid exhausting hardware codecs
+/// on 4K / multi-layer timelines.
+const int _kMaxConcurrentPipVideoDecoders = 3;
+
 class _TransformablePipLayerState extends State<_TransformablePipLayer> {
+  static final Set<int> _activePipDecoders = <int>{};
+
   VideoPlayerController? _controller;
   Offset _dragStart = Offset.zero;
   Offset _origin = Offset.zero;
   PipLayer? _dragLayer;
+  bool _syncing = false;
+  bool _resyncPending = false;
+
+  int get _decoderToken => identityHashCode(this);
 
   @override
   void initState() {
@@ -2177,40 +2388,64 @@ class _TransformablePipLayerState extends State<_TransformablePipLayer> {
   Future<void> _initPlayer() async {
     if (widget.layer.isImage) return;
     final path = widget.layer.sourcePath;
-    if (!File(path).existsSync()) return;
+    if (!_pipFileExists(path)) return;
+    if (!_activePipDecoders.contains(_decoderToken) &&
+        _activePipDecoders.length >= _kMaxConcurrentPipVideoDecoders) {
+      return;
+    }
+    _activePipDecoders.add(_decoderToken);
     final gen = ++_initGen;
-    final controller = VideoPlayerController.file(File(path));
+    final controller = VideoPlayerController.file(
+      File(path),
+      videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
+    );
     try {
       await controller.initialize();
       await controller.setVolume(0);
       await controller.setLooping(false);
       if (!mounted || gen != _initGen) {
+        _activePipDecoders.remove(_decoderToken);
         await controller.dispose();
         return;
       }
       setState(() => _controller = controller);
       await _syncToPlayhead();
     } catch (_) {
+      _activePipDecoders.remove(_decoderToken);
       await controller.dispose();
     }
   }
 
   Future<void> _syncToPlayhead() async {
-    final controller = _controller;
-    if (controller == null || !controller.value.isInitialized) return;
-    final sourceMs = pipSourceMsAtTimeline(
-      layer: widget.layer,
-      timelineMs: widget.playbackPositionMs,
-    );
-    final target = Duration(milliseconds: sourceMs);
-    final current = controller.value.position;
-    if ((current.inMilliseconds - sourceMs).abs() > 120) {
-      await controller.seekTo(target);
+    if (_syncing) {
+      _resyncPending = true;
+      return;
     }
-    if (widget.isPlaying) {
-      if (!controller.value.isPlaying) await controller.play();
-    } else {
-      if (controller.value.isPlaying) await controller.pause();
+    _syncing = true;
+    try {
+      do {
+        _resyncPending = false;
+        final controller = _controller;
+        if (!mounted || controller == null || !controller.value.isInitialized) {
+          return;
+        }
+        final sourceMs = pipSourceMsAtTimeline(
+          layer: widget.layer,
+          timelineMs: widget.playbackPositionMs,
+        );
+        final current = controller.value.position;
+        if ((current.inMilliseconds - sourceMs).abs() > 180) {
+          await controller.seekTo(Duration(milliseconds: sourceMs));
+        }
+        if (!mounted || _controller != controller) return;
+        if (widget.isPlaying) {
+          if (!controller.value.isPlaying) await controller.play();
+        } else {
+          if (controller.value.isPlaying) await controller.pause();
+        }
+      } while (_resyncPending && mounted);
+    } finally {
+      _syncing = false;
     }
   }
 
@@ -2220,6 +2455,7 @@ class _TransformablePipLayerState extends State<_TransformablePipLayer> {
     if (oldWidget.layer.isImage != widget.layer.isImage ||
         oldWidget.layer.sourcePath != widget.layer.sourcePath) {
       _initGen++; // cancel any in-flight init for the old source
+      _activePipDecoders.remove(_decoderToken);
       _controller?.dispose();
       _controller = null;
       if (!widget.layer.isImage) {
@@ -2242,13 +2478,18 @@ class _TransformablePipLayerState extends State<_TransformablePipLayer> {
 
   @override
   void dispose() {
+    _initGen++;
+    _activePipDecoders.remove(_decoderToken);
     _controller?.dispose();
     super.dispose();
   }
 
   Widget _maskClip({required Widget child, required PipLayer layer}) {
-    return switch (layer.mask) {
-      PipMask.circle => ClipOval(child: child),
+    final soft = layer.mask == PipMask.soft
+        ? (layer.maskSoftness < 0.08 ? 0.45 : layer.maskSoftness)
+        : layer.maskSoftness;
+    Widget shaped = switch (layer.mask) {
+      PipMask.circle || PipMask.soft || PipMask.brush => ClipOval(child: child),
       PipMask.rounded => ClipRRect(
         borderRadius: BorderRadius.circular(16),
         child: child,
@@ -2258,6 +2499,16 @@ class _TransformablePipLayerState extends State<_TransformablePipLayer> {
         child: child,
       ),
     };
+    if (soft > 0.04 && layer.mask != PipMask.none) {
+      shaped = ImageFiltered(
+        imageFilter: ImageFilter.blur(
+          sigmaX: 0.6 + soft * 4.5,
+          sigmaY: 0.6 + soft * 4.5,
+        ),
+        child: shaped,
+      );
+    }
+    return shaped;
   }
 
   Widget _mediaChild(

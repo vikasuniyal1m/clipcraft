@@ -17,7 +17,9 @@ import '../../projects/providers/projects_provider.dart';
 import '../data/ffmpeg_export_repository.dart';
 import '../data/i_export_repository.dart';
 import '../models/export_settings.dart';
-import '../utils/export_honesty.dart';
+import '../../../core/constants/paid_feature_flags.dart';
+import '../utils/c2pa_export.dart';
+import '../utils/cloud_render.dart';
 import '../utils/pve_render_mapper.dart';
 import '../utils/srt_exporter.dart';
 import 'export_provider.dart';
@@ -127,8 +129,9 @@ class ExportActionNotifier extends Notifier<ExportUiState> {
       return false;
     }
 
-    // PVE cannot apply .cube LUTs — force FFmpeg so export matches the grade.
-    final repo = (isPveExportSupported() && projectHasCubeLut(bakedProject))
+    // Route to FFmpeg whenever the project uses features PVE cannot render
+    // faithfully so nothing is silently dropped on export.
+    final repo = (isPveExportSupported() && projectNeedsFfmpegExport(bakedProject))
         ? FfmpegExportRepository()
         : _repository;
     _activeExport = repo;
@@ -163,6 +166,20 @@ class ExportActionNotifier extends Notifier<ExportUiState> {
             videoPath: data,
             textLayers: bakedProject.textLayers,
           );
+        }
+        // Paid cloud path gated — local MP4 export never depends on these.
+        if (kPaidCloudFeaturesEnabled && settings.c2paEnabled) {
+          await writeC2paSidecar(
+            videoPath: data,
+            enabled: true,
+            brandName: settings.watermarkText,
+          );
+        }
+        if (kPaidCloudFeaturesEnabled && settings.preferCloudRender) {
+          final ticket = CloudRenderClient.enqueue(
+            projectId: projectId,
+          );
+          CloudRenderClient.failToLocal(ticket.id);
         }
         state = ExportUiDone(outputPath: data);
         await saveToGallery();

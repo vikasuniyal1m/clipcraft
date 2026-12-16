@@ -157,28 +157,34 @@ class EditorHomeTheme extends ThemeExtension<EditorHomeTheme> {
   static const List<EditorHomeWhatsNewCard> whatsNewCards = [
     EditorHomeWhatsNewCard(
       title: 'BLUEMOJI',
+      packId: 'blueEmoji',
       imageUrl:
           'https://images.unsplash.com/photo-1620917659427-a086e722ee30?auto=format&fit=crop&w=600&q=80',
-      overlayGradient: [Color(0x00000000), Color(0x1A000000)],
+      overlayGradient: [Color(0x00000000), Color(0x33000000)],
       fallbackGradient: [Color(0xFF93C5FD), Color(0xFF818CF8)],
       fallbackIcon: Icons.emoji_emotions_outlined,
+      previewGlyphs: ['😎', '🥶', '💙', '✨'],
     ),
     EditorHomeWhatsNewCard(
       title: 'SWEET COOKIES',
+      packId: 'sweetCookies',
       imageUrl:
           'https://images.unsplash.com/photo-1558961363-fa8fdf82db35?auto=format&fit=crop&w=600&q=80',
-      overlayGradient: [Color(0x00000000), Color(0x1A000000)],
+      overlayGradient: [Color(0x00000000), Color(0x33000000)],
       fallbackGradient: [Color(0xFFFBCFE8), Color(0xFFF9A8D4)],
       fallbackIcon: Icons.cookie_outlined,
+      previewGlyphs: ['🍪', '🍩', '🧁', '🍰'],
     ),
     EditorHomeWhatsNewCard(
       title: 'NEW & FEATURED',
+      packId: 'newFeatured',
       imageUrl:
           'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=600&q=80',
-      overlayGradient: [Color(0x00000000), Color(0x26000000)],
+      overlayGradient: [Color(0x00000000), Color(0x40000000)],
       fallbackGradient: [Color(0xFFFDBA74), Color(0xFFFB923C)],
       fallbackIcon: Icons.auto_awesome,
       badge: 'New',
+      previewGlyphs: ['✨', '🔥', '🎉', '⭐'],
     ),
   ];
 
@@ -413,8 +419,10 @@ class EditorHomeWhatsNewCard {
     required this.imageUrl,
     required this.overlayGradient,
     required this.fallbackGradient,
+    this.packId,
     this.fallbackIcon,
     this.badge,
+    this.previewGlyphs = const [],
   });
 
   /// Display title under the card image.
@@ -434,4 +442,10 @@ class EditorHomeWhatsNewCard {
 
   /// Optional badge (e.g. "New").
   final String? badge;
+
+  /// Maps to [WhatsNewPackId] name (`blueEmoji`, `sweetCookies`, …).
+  final String? packId;
+
+  /// Emoji previews overlaid on the card (InShot-style).
+  final List<String> previewGlyphs;
 }

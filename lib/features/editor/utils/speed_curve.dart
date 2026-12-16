@@ -14,6 +14,10 @@ abstract final class SpeedCurveId {
   static const bullet = 'bullet';
   static const jumpCut = 'jumpCut';
   static const hero = 'hero';
+  static const rampUp = 'rampUp';
+  static const rampDown = 'rampDown';
+  static const easeInOut = 'easeInOut';
+  static const whip = 'whip';
   static const custom = 'custom';
 }
 
@@ -54,6 +58,26 @@ const speedCurveCatalog = <SpeedCurveSpec>[
     hint: 'Cinematic slow-mo mid',
   ),
   SpeedCurveSpec(
+    id: SpeedCurveId.rampUp,
+    label: 'Ramp Up',
+    hint: 'Slow start → fast finish',
+  ),
+  SpeedCurveSpec(
+    id: SpeedCurveId.rampDown,
+    label: 'Ramp Down',
+    hint: 'Fast start → slow finish',
+  ),
+  SpeedCurveSpec(
+    id: SpeedCurveId.easeInOut,
+    label: 'Ease',
+    hint: 'Gentle ease in / out',
+  ),
+  SpeedCurveSpec(
+    id: SpeedCurveId.whip,
+    label: 'Whip',
+    hint: 'Hard accelerate mid-clip',
+  ),
+  SpeedCurveSpec(
     id: SpeedCurveId.custom,
     label: 'Custom',
     hint: 'Tune the mid peak',
@@ -78,6 +102,18 @@ double speedCurveShape(
       return 0.95;
     case SpeedCurveId.hero:
       return 1.35 - 0.95 * math.sin(p * math.pi);
+    case SpeedCurveId.rampUp:
+      return 0.45 + 1.35 * p;
+    case SpeedCurveId.rampDown:
+      return 1.8 - 1.35 * p;
+    case SpeedCurveId.easeInOut:
+      // Smoothstep around 1.0 — slower ends, slightly faster middle.
+      final s = p * p * (3 - 2 * p);
+      return 0.7 + 0.7 * math.sin(s * math.pi);
+    case SpeedCurveId.whip:
+      if (p < 0.4) return 0.55;
+      if (p < 0.55) return 2.4;
+      return 1.05;
     case SpeedCurveId.custom:
       final mid = customMid.clamp(0.25, 1.6);
       return 1.0 + (mid - 1.0) * math.sin(p * math.pi);

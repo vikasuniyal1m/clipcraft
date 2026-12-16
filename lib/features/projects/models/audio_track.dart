@@ -18,8 +18,12 @@ class AudioTrack {
     this.fadeOutMs = 0,
     this.speed = 1.0,
     this.denoise = false,
+    this.voiceEnhance = false,
     this.pitchSemitones = 0,
     this.bassBoost = 0,
+    this.midBoost = 0,
+    this.trebleBoost = 0,
+    this.loudnessNormalize = false,
     this.loop = false,
     this.lane = 0,
     this.originalFileName,
@@ -42,8 +46,12 @@ class AudioTrack {
       fadeOutMs: json['fadeOutMs'] as int? ?? 0,
       speed: (json['speed'] as num?)?.toDouble() ?? 1.0,
       denoise: json['denoise'] as bool? ?? false,
+      voiceEnhance: json['voiceEnhance'] as bool? ?? false,
       pitchSemitones: (json['pitchSemitones'] as num?)?.toDouble() ?? 0,
       bassBoost: (json['bassBoost'] as num?)?.toDouble() ?? 0,
+      midBoost: (json['midBoost'] as num?)?.toDouble() ?? 0,
+      trebleBoost: (json['trebleBoost'] as num?)?.toDouble() ?? 0,
+      loudnessNormalize: json['loudnessNormalize'] as bool? ?? false,
       loop: json['loop'] as bool? ?? false,
       lane: json['lane'] as int? ?? 0,
       originalFileName: json['originalFileName'] as String?,
@@ -87,11 +95,24 @@ class AudioTrack {
   /// Hum / room-noise cleanup (baked into preview + export).
   final bool denoise;
 
+  /// Pro Voice Enhance (presence EQ + stronger denoise + loudness). Takes
+  /// priority over [denoise] so the highpass stage is never applied twice.
+  final bool voiceEnhance;
+
   /// Independent pitch shift in semitones (−12…+12). Does not change speed.
   final double pitchSemitones;
 
   /// Low-shelf boost (0…1).
   final double bassBoost;
+
+  /// Mid peaking EQ (0…1 → 0…8 dB @ ~1 kHz).
+  final double midBoost;
+
+  /// High-shelf / treble boost (0…1 → 0…10 dB @ ~6 kHz).
+  final double trebleBoost;
+
+  /// When true, apply `dynaudnorm` for even loudness (skipped if Voice Enhance).
+  final bool loudnessNormalize;
 
   /// When true, the trimmed cycle repeats until the video lane ends.
   final bool loop;
@@ -146,8 +167,12 @@ class AudioTrack {
       'fadeOutMs': fadeOutMs,
       'speed': speed,
       'denoise': denoise,
+      'voiceEnhance': voiceEnhance,
       'pitchSemitones': pitchSemitones,
       'bassBoost': bassBoost,
+      'midBoost': midBoost,
+      'trebleBoost': trebleBoost,
+      'loudnessNormalize': loudnessNormalize,
       'loop': loop,
       'lane': lane,
       if (originalFileName != null) 'originalFileName': originalFileName,
@@ -169,8 +194,12 @@ class AudioTrack {
     int? fadeOutMs,
     double? speed,
     bool? denoise,
+    bool? voiceEnhance,
     double? pitchSemitones,
     double? bassBoost,
+    double? midBoost,
+    double? trebleBoost,
+    bool? loudnessNormalize,
     bool? loop,
     int? lane,
     String? originalFileName,
@@ -189,8 +218,12 @@ class AudioTrack {
       fadeOutMs: fadeOutMs ?? this.fadeOutMs,
       speed: speed ?? this.speed,
       denoise: denoise ?? this.denoise,
+      voiceEnhance: voiceEnhance ?? this.voiceEnhance,
       pitchSemitones: pitchSemitones ?? this.pitchSemitones,
       bassBoost: bassBoost ?? this.bassBoost,
+      midBoost: midBoost ?? this.midBoost,
+      trebleBoost: trebleBoost ?? this.trebleBoost,
+      loudnessNormalize: loudnessNormalize ?? this.loudnessNormalize,
       loop: loop ?? this.loop,
       lane: lane ?? this.lane,
       originalFileName: originalFileName ?? this.originalFileName,

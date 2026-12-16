@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../../../core/api/api_result.dart';
 import '../models/sticker.dart' as sticker_model;
+import '../models/whats_new_pack.dart';
 import 'emoji_catalog.dart';
 import 'gif_catalog.dart';
 import 'i_sticker_repository.dart';
@@ -251,6 +252,8 @@ class StickerRepository implements IStickerRepository {
     ...kGifStickers,
     // Lottie (bundled vector animations)
     ...kLottieStickers,
+    // What's New illustrated PNG packs only (GIF/Lottie already listed above)
+    ...WhatsNewCatalog.allStickers.where((s) => s.id.startsWith('wn_')),
     // Arrows
     _glyphSticker(id: 'arrow_001', name: 'Arrow Up', glyph: '⬆️', category: sticker_model.StickerCategory.arrows),
     _glyphSticker(id: 'arrow_002', name: 'Arrow Down', glyph: '⬇️', category: sticker_model.StickerCategory.arrows),

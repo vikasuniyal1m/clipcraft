@@ -13,9 +13,7 @@ import '../../../core/ai/caption_share_pack.dart';
 import '../../../core/api/api_result.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/providers/core_providers.dart';
-import '../../../core/theme/editor_home_theme.dart';
 import '../../../core/utils/adaptive_layout.dart';
-import '../../../core/widgets/custom_button.dart';
 import '../../../core/widgets/custom_dialog.dart';
 import '../../../core/widgets/error_state_widget.dart';
 import '../../../core/widgets/loading_indicator.dart';
@@ -26,13 +24,15 @@ import '../../projects/models/clip_filter_state.dart';
 import '../../projects/models/clip_transition.dart';
 import '../../projects/models/editor_project.dart';
 import '../../projects/models/overlay_stack.dart';
+import '../../projects/models/pip_layer.dart';
 import '../../projects/models/sticker.dart' as sticker_model;
 import '../../projects/models/sticker_layer.dart';
 import '../../projects/models/text_layer.dart';
-import '../../projects/widgets/editor_home_background.dart';
 import '../providers/beat_provider.dart';
+import '../providers/ai_credits_provider.dart';
 import '../providers/editor_action_provider.dart';
 import '../providers/editor_history_provider.dart';
+import '../utils/auto_color_grade.dart';
 import '../utils/beat_detect.dart';
 import '../utils/editor_ui_scale.dart';
 
@@ -46,10 +46,19 @@ import '../widgets/editor_audio_clip_fade_panel.dart';
 import '../widgets/editor_audio_clip_panel.dart';
 import '../widgets/editor_audio_clip_speed_panel.dart';
 import '../widgets/editor_video_clip_panel.dart';
+import '../widgets/editor_magic_erase_panel.dart';
 import '../widgets/editor_chroma_panel.dart';
+import '../ml/video_magic_erase_processor.dart';
 import '../widgets/editor_video_clip_keyframe_panel.dart';
 import '../widgets/editor_video_clip_rotate_panel.dart';
+import '../widgets/editor_video_clip_stabilize_panel.dart';
+import '../widgets/editor_video_clip_opacity_panel.dart';
+import '../widgets/editor_video_clip_mask_panel.dart';
+import '../widgets/editor_precut_panel.dart';
+import '../widgets/editor_voice_effect_panel.dart';
+import '../widgets/editor_background_panel.dart';
 import '../widgets/editor_video_speed_panel.dart';
+import '../utils/stabilize_clip_bake.dart';
 import '../widgets/editor_audio_clip_tone_panel.dart';
 import '../widgets/editor_audio_clip_trim_panel.dart';
 import '../widgets/editor_audio_clip_volume_panel.dart';
@@ -59,6 +68,8 @@ import '../widgets/editor_sticker_transform_panel.dart';
 import '../widgets/editor_filter_panel.dart';
 import '../widgets/editor_text_animation_panel.dart';
 import '../models/caption_cue.dart';
+import '../models/viral_edit_template.dart';
+import '../widgets/editor_intro_outro_panel.dart';
 import '../widgets/editor_ai_panel.dart';
 import '../widgets/editor_audio_panel.dart';
 import '../widgets/editor_audio_record_panel.dart';
@@ -70,7 +81,9 @@ import '../widgets/editor_crop_panel.dart';
 import '../widgets/editor_music_playback_binder.dart';
 import '../widgets/editor_pip_panel.dart';
 import '../widgets/editor_playback_bar.dart';
+import '../widgets/editor_studio_chrome.dart';
 import '../widgets/editor_text_input_dialog.dart';
+import '../../projects/providers/pending_sticker_provider.dart';
 import '../../projects/providers/projects_provider.dart';
 import '../widgets/editor_text_panel.dart';
 import '../widgets/editor_text_style_panel.dart';
@@ -124,8 +137,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
   EditorTextAction _textSelected = EditorTextAction.addText;
   bool _textStyleOpen = false;
   bool _textTransformOpen = false;
+  bool _poseTrackBusy = false;
   bool _textTimelineTrimMode = false;
   bool _textAnimationOpen = false;
+  bool _introOutroOpen = false;
   bool _stickerOpen = false;
   EditorStickerAction _stickerSelected = EditorStickerAction.addSticker;
   bool _stickerTransformOpen = false;
@@ -137,6 +152,12 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
   bool _effectOpen = false;
   bool _transitionOpen = false;
   bool _videoSpeedOpen = false;
+  bool _videoOpacityOpen = false;
+  bool _videoMaskOpen = false;
+  bool _videoPrecutOpen = false;
+  bool _voiceEffectOpen = false;
+  bool _voiceEffectApplyAll = false;
+  bool _backgroundOpen = false;
   bool _pipOpen = false;
   bool _videoClipActionsOpen = false;
   bool _aiOpen = false;
@@ -146,6 +167,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
   double _aiProgress = 0;
   String? _aiStatus;
   String? _aiError;
+  int _aiSilenceDepth = 1;
   EditorVideoClipAction? _videoClipSubpanel;
   double _keyframeOpacityDraft = 1;
 
@@ -157,6 +179,13 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
   bool _freezeBusy = false;
   bool _reframeBusy = false;
   bool _privacyBlurBusy = false;
+  bool _personCutoutBusy = false;
+  bool _magicEraseBusy = false;
+  bool _magicEraseBrushOpen = false;
+  String? _magicEraseFramePath;
+  String? _magicEraseClipId;
+  bool _stabilizeBusy = false;
+  bool _autoColorGradeBusy = false;
   bool _immersivePreview = false;
   double _pinchBaseScale = 0;
   Timer? _mixDebounce;
@@ -179,7 +208,26 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
     _container = ProviderScope.containerOf(context, listen: false);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       ref.read(analyticsServiceProvider).logScreenView('editor');
+      unawaited(_applyPendingWhatsNewSticker());
     });
+  }
+
+  /// Places a sticker chosen from home What's New once the project is ready.
+  Future<void> _applyPendingWhatsNewSticker() async {
+    final stickerId = ref.read(pendingStickerIdProvider);
+    if (stickerId == null) return;
+    try {
+      await ref.read(editorProjectProvider(widget.projectId).future);
+    } catch (_) {
+      return;
+    }
+    if (!mounted) return;
+    ref.read(pendingStickerIdProvider.notifier).state = null;
+    await _onStickerPicked(stickerId);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Sticker added — drag to place')),
+    );
   }
 
   @override
@@ -210,6 +258,84 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
     if (_textDebounce?.isActive ?? false) {
       _textDebounce?.cancel();
       _flushText?.call();
+    }
+
+    // Persist any active, unconfirmed tool drafts so backgrounding or OS
+    // termination never silently discards in-progress adjustments.
+    final project =
+        _container.read(editorProjectProvider(widget.projectId)).asData?.value;
+    if (project == null) return;
+    final actions = _container.read(editorActionProvider.notifier);
+
+    final canvasDraft = _canvasDraft;
+    if (canvasDraft != null) {
+      final saved = project.canvas;
+      if (canvasDraft.preset != saved.preset ||
+          canvasDraft.contentScale != saved.contentScale ||
+          canvasDraft.contentOffsetX != saved.contentOffsetX ||
+          canvasDraft.contentOffsetY != saved.contentOffsetY) {
+        unawaited(
+          actions.updateCanvas(
+            projectId: widget.projectId,
+            canvas: canvasDraft,
+          ),
+        );
+      }
+    }
+
+    final clips = project.videoClips;
+    if (clips.isEmpty) return;
+    final selectedIndex = _container
+        .read(selectedClipIndexProvider(project.id))
+        .clamp(0, clips.length - 1);
+    final selectedClip = clips[selectedIndex];
+
+    final cropDraft = _cropDraft;
+    if (cropDraft != null &&
+        (cropDraft.zoom != selectedClip.cropZoom ||
+            cropDraft.offsetX != selectedClip.cropOffsetX ||
+            cropDraft.offsetY != selectedClip.cropOffsetY ||
+            cropDraft.aspect.name != selectedClip.cropAspectKey ||
+            cropDraft.rotationDegrees != 0)) {
+      final extraRotation = cropDraft.rotationDegrees;
+      // Zero the relative rotation delta so resuming and tapping Confirm won't
+      // apply the same rotation twice.
+      if (extraRotation != 0) {
+        _cropDraft = cropDraft.copyWith(rotationDegrees: 0);
+      }
+      unawaited(
+        actions.updateClipCrop(
+          projectId: widget.projectId,
+          clipId: selectedClip.id,
+          cropZoom: cropDraft.zoom,
+          cropOffsetX: cropDraft.offsetX,
+          cropOffsetY: cropDraft.offsetY,
+          cropAspectKey: cropDraft.aspect.name,
+          extraRotationDegrees: extraRotation,
+        ),
+      );
+    }
+
+    final chromaDraft = _chromaDraft;
+    if (chromaDraft != null && chromaDraft != selectedClip.chromaKey) {
+      unawaited(
+        actions.updateClipChromaKey(
+          projectId: widget.projectId,
+          clipId: selectedClip.id,
+          chromaKey: chromaDraft,
+        ),
+      );
+    }
+
+    final filterDraft = _container.read(draftClipFilterProvider);
+    if (filterDraft != null && filterDraft != selectedClip.filter) {
+      unawaited(
+        actions.updateClipFilterState(
+          projectId: widget.projectId,
+          clipId: selectedClip.id,
+          filter: filterDraft,
+        ),
+      );
     }
   }
 
@@ -323,6 +449,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
       _textStyleOpen = false;
       _textTransformOpen = false;
       _textAnimationOpen = false;
+      _introOutroOpen = false;
       _textTimelineTrimMode = false;
       _stickerOpen = false;
       _stickerSelected = EditorStickerAction.addSticker;
@@ -335,6 +462,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
       _effectOpen = false;
       _transitionOpen = false;
       _videoSpeedOpen = false;
+      _videoOpacityOpen = false;
+      _videoMaskOpen = false;
+      _videoPrecutOpen = false;
+      _voiceEffectOpen = false;
+      _backgroundOpen = false;
       _pipOpen = false;
       _videoClipActionsOpen = false;
       _videoClipSubpanel = null;
@@ -514,6 +646,19 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
     );
   }
 
+  int _aiJobToken = 0;
+
+  void _cancelActiveAiJob() {
+    if (_aiBusy == null) return;
+    _aiJobToken++;
+    setState(() {
+      _aiBusy = null;
+      _aiProgress = 0;
+      _aiError = null;
+      _aiStatus = 'AI task cancelled';
+    });
+  }
+
   /// Ask AI entry: prompt dialog first (no busy / "Listening…" on tap).
   Future<void> _runAskAiAssistant(EditorProject project) async {
     final message = await showDialog<String>(
@@ -523,6 +668,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
     if (!mounted) return;
     if (message == null || message.trim().isEmpty) return;
 
+    final jobToken = ++_aiJobToken;
     setState(() {
       _aiBusy = EditorAiAction.assistantChat;
       _aiProgress = 0;
@@ -532,7 +678,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
     try {
       final result =
           await ref.read(llmRepositoryProvider).suggestEditorAction(message);
-      if (!mounted) return;
+      if (!mounted || jobToken != _aiJobToken) return;
       switch (result) {
         case Failure(:final message):
           setState(() {
@@ -573,6 +719,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
             EditorAiAction.translateCaptions => 'Translate',
             EditorAiAction.aiVoice => 'AI Voice',
             EditorAiAction.assistantChat => 'Ask AI',
+            EditorAiAction.viralTemplate => 'Templates',
+            EditorAiAction.shotSuggestions => 'Shot Ideas',
+            EditorAiAction.scriptToTimeline => 'Script',
+            EditorAiAction.regenerateVariant => 'Variants',
           };
           final detail = data.detail.trim();
           final confirmed = await showDialog<bool>(
@@ -616,6 +766,183 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
     }
   }
 
+  Future<void> _pickAndApplyViralTemplate(EditorProject project) async {
+    final picked = await showModalBottomSheet<ViralEditTemplate>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) {
+        return SafeArea(
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              const ListTile(
+                title: Text(
+                  'AutoCut / Viral templates',
+                  style: TextStyle(fontWeight: FontWeight.w800),
+                ),
+              ),
+              for (final template in kViralEditTemplates)
+                ListTile(
+                  title: Text(template.label),
+                  subtitle: Text(template.subtitle),
+                  onTap: () => Navigator.pop(ctx, template),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+    if (!mounted || picked == null) return;
+    final depth = _aiSilenceDepth.clamp(0, 2);
+    setState(() {
+      _aiBusy = EditorAiAction.viralTemplate;
+      _aiStatus = 'Applying ${picked.label}…';
+      _aiError = null;
+    });
+    final result =
+        await ref.read(editorActionProvider.notifier).applyViralTemplate(
+              projectId: widget.projectId,
+              template: picked,
+              noiseDb: switch (depth) {
+                0 => -40,
+                2 => -26,
+                _ => -32,
+              },
+              minSilenceMs: switch (depth) {
+                0 => 900,
+                2 => 350,
+                _ => 600,
+              },
+              silencePaddingMs: switch (depth) {
+                0 => 200,
+                2 => 40,
+                _ => 120,
+              },
+            );
+    if (!mounted) return;
+    setState(() {
+      _aiBusy = null;
+      _aiStatus = result.summary;
+      _aiError = result.errorMessage;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(result.summary)),
+    );
+  }
+
+  Future<bool> _consumeAiCreditOrToast() async {
+    final allowed = await ref.read(aiCreditsProvider.notifier).consume();
+    if (!mounted) return false;
+    if (!allowed) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Daily AI credits used up — unlock Pro or try tomorrow'),
+        ),
+      );
+    }
+    return allowed;
+  }
+
+  Future<void> _runScriptToTimeline() async {
+    final controller = TextEditingController();
+    final script = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Script → timeline'),
+        content: TextField(
+          controller: controller,
+          maxLines: 8,
+          decoration: const InputDecoration(
+            hintText: 'Paste a script or topic beats…',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, controller.text),
+            child: const Text('Apply'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || script == null || script.trim().isEmpty) return;
+    setState(() {
+      _aiBusy = EditorAiAction.scriptToTimeline;
+      _aiStatus = 'Laying script on timeline…';
+      _aiError = null;
+    });
+    final result =
+        await ref.read(editorActionProvider.notifier).applyScriptToTimeline(
+              projectId: widget.projectId,
+              script: script,
+            );
+    if (!mounted) return;
+    setState(() {
+      _aiBusy = null;
+      _aiStatus = result.errorMessage == null
+          ? 'Added ${result.beatCount} beats'
+          : null;
+      _aiError = result.errorMessage;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          result.errorMessage ?? 'Script · ${result.beatCount} beats',
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showShotSuggestions(EditorProject project) async {
+    final durationSec = (project.timelineDurationMs / 1000).round();
+    final clipCount = project.videoClips.length;
+    final hasCaptions = project.textLayers.any((l) => l.isCaption);
+    final hasMusic = project.audioTracks.any((t) => t.lane == 0);
+    final tips = <String>[
+      if (clipCount >= 2)
+        'Run Highlights to keep the strongest ~30s'
+      else
+        'Import 2+ clips so Highlights / Beat Sync have options',
+      if (!hasCaptions) 'Add Auto Captions for Reels retention',
+      if (!hasMusic) 'Drop a Hot / Cinematic track under Audio → Music',
+      if (durationSec > 60) 'AI Cut (Deep) to tighten long talking takes',
+      if (project.textLayers.isEmpty)
+        'Text → Intro → Reels Hook for a cold open',
+      'Export → Cover Capture a punchy mid-frame thumbnail',
+      'Filter → Beauty for talking-head polish',
+    ];
+    if (!mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) {
+        return SafeArea(
+          child: ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.only(bottom: 16),
+            children: [
+              const ListTile(
+                title: Text(
+                  'Shot suggestions',
+                  style: TextStyle(fontWeight: FontWeight.w800),
+                ),
+                subtitle: Text('Quick next moves for this timeline'),
+              ),
+              for (final tip in tips)
+                ListTile(
+                  leading: const Icon(Icons.lightbulb_outline_rounded),
+                  title: Text(tip),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   Future<void> _onAiAction(
     EditorAiAction action,
     EditorProject project, {
@@ -624,7 +951,60 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
     // Ask AI: show the prompt FIRST — never flash "Listening…" on tap.
     if (action == EditorAiAction.assistantChat && !continueFromAskAi) {
       if (_aiBusy != null) return;
+      final allowed = await ref.read(aiCreditsProvider.notifier).consume();
+      if (!mounted) return;
+      if (!allowed) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Daily AI credits used up — unlock Pro or try tomorrow'),
+          ),
+        );
+        return;
+      }
       await _runAskAiAssistant(project);
+      return;
+    }
+
+    if (action == EditorAiAction.viralTemplate) {
+      if (_aiBusy != null) return;
+      if (!await _consumeAiCreditOrToast()) return;
+      await _pickAndApplyViralTemplate(project);
+      return;
+    }
+
+    if (action == EditorAiAction.shotSuggestions) {
+      if (_aiBusy != null) return;
+      await _showShotSuggestions(project);
+      return;
+    }
+
+    if (action == EditorAiAction.scriptToTimeline) {
+      if (_aiBusy != null) return;
+      if (!await _consumeAiCreditOrToast()) return;
+      await _runScriptToTimeline();
+      return;
+    }
+
+    if (action == EditorAiAction.regenerateVariant) {
+      if (_aiBusy != null) return;
+      if (!await _consumeAiCreditOrToast()) return;
+      setState(() {
+        _aiBusy = EditorAiAction.regenerateVariant;
+        _aiStatus = 'Regenerating variant…';
+        _aiError = null;
+      });
+      final result = await ref
+          .read(editorActionProvider.notifier)
+          .regenerateEditVariant(projectId: widget.projectId);
+      if (!mounted) return;
+      setState(() {
+        _aiBusy = null;
+        _aiStatus = result.summary;
+        _aiError = result.errorMessage;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(result.summary)),
+      );
       return;
     }
 
@@ -645,6 +1025,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
         EditorAiAction.translateCaptions => 'Translating captions…',
         EditorAiAction.aiVoice => 'Generating AI voice…',
         EditorAiAction.assistantChat => 'Ask AI…',
+        EditorAiAction.viralTemplate => 'Applying template…',
+        EditorAiAction.shotSuggestions => 'Suggesting shots…',
+        EditorAiAction.scriptToTimeline => 'Laying script on timeline…',
+        EditorAiAction.regenerateVariant => 'Regenerating variant…',
       };
     });
 
@@ -838,9 +1222,25 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
         return;
       }
 
+      final depth = _aiSilenceDepth.clamp(0, 2);
       final result = await actions.aiCutSilence(
         projectId: widget.projectId,
         clipId: clips[index].id,
+        noiseDb: switch (depth) {
+          0 => -40,
+          2 => -26,
+          _ => -32,
+        },
+        minSilenceMs: switch (depth) {
+          0 => 900,
+          2 => 350,
+          _ => 600,
+        },
+        silencePaddingMs: switch (depth) {
+          0 => 200,
+          2 => 40,
+          _ => 120,
+        },
       );
       if (!mounted) return;
       setState(() {
@@ -1024,6 +1424,21 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
   }
 
   void _onToolTap(EditorTool tool, bool available, EditorProject project) {
+    if (tool == EditorTool.clip) {
+      if (_videoClipActionsOpen) {
+        _deselectVideoClip();
+        ref.read(selectedEditorToolProvider.notifier).state = null;
+      } else if (project.videoClips.isNotEmpty) {
+        _openVideoClipActions(project);
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Add a video clip first')),
+        );
+        ref.read(selectedEditorToolProvider.notifier).state = null;
+      }
+      return;
+    }
+
     if (tool == EditorTool.canvas) {
       if (_canvasDraft != null) {
         _clearToolDrafts();
@@ -1076,6 +1491,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
           _audioOpen = true;
           _audioClipSubpanel = EditorAudioClipAction.speed;
           _videoSpeedOpen = false;
+          _videoOpacityOpen = false;
         });
         ref.read(selectedEditorToolProvider.notifier).state = EditorTool.audio;
         return;
@@ -1083,10 +1499,135 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
       if (project.videoClips.isEmpty) return;
       setState(() {
         _videoSpeedOpen = true;
+        _videoOpacityOpen = false;
+        _videoMaskOpen = false;
+        _videoPrecutOpen = false;
         _audioOpen = false;
         _audioClipSubpanel = null;
       });
       ref.read(selectedEditorToolProvider.notifier).state = EditorTool.speed;
+      return;
+    }
+
+    if (tool == EditorTool.opacity) {
+      if (project.videoClips.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Add a video clip first')),
+        );
+        ref.read(selectedEditorToolProvider.notifier).state = null;
+        return;
+      }
+      setState(() {
+        _videoOpacityOpen = true;
+        _videoSpeedOpen = false;
+        _videoMaskOpen = false;
+        _videoPrecutOpen = false;
+        _audioOpen = false;
+        _audioClipSubpanel = null;
+      });
+      ref.read(selectedEditorToolProvider.notifier).state = EditorTool.opacity;
+      return;
+    }
+
+    if (tool == EditorTool.capture) {
+      ref.read(selectedEditorToolProvider.notifier).state = null;
+      if (project.videoClips.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Add a video clip first')),
+        );
+        return;
+      }
+      unawaited(_onCapturePlayhead(project));
+      return;
+    }
+
+    if (tool == EditorTool.switchFocus) {
+      ref.read(selectedEditorToolProvider.notifier).state = null;
+      _onSwitchFocus(project);
+      return;
+    }
+
+    if (tool == EditorTool.mask) {
+      if (project.videoClips.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Add a video clip first')),
+        );
+        ref.read(selectedEditorToolProvider.notifier).state = null;
+        return;
+      }
+      setState(() {
+        _videoMaskOpen = true;
+        _videoSpeedOpen = false;
+        _videoOpacityOpen = false;
+        _videoPrecutOpen = false;
+        _audioOpen = false;
+        _audioClipSubpanel = null;
+      });
+      ref.read(selectedEditorToolProvider.notifier).state = EditorTool.mask;
+      return;
+    }
+
+    if (tool == EditorTool.precut) {
+      if (project.videoClips.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Add a video clip first')),
+        );
+        ref.read(selectedEditorToolProvider.notifier).state = null;
+        return;
+      }
+      setState(() {
+        _videoPrecutOpen = true;
+        _videoMaskOpen = false;
+        _videoSpeedOpen = false;
+        _videoOpacityOpen = false;
+        _audioOpen = false;
+        _audioClipSubpanel = null;
+      });
+      ref.read(selectedEditorToolProvider.notifier).state = EditorTool.precut;
+      return;
+    }
+
+    if (tool == EditorTool.replace) {
+      ref.read(selectedEditorToolProvider.notifier).state = null;
+      if (project.videoClips.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Add a video clip first')),
+        );
+        return;
+      }
+      unawaited(_onReplaceClip(project));
+      return;
+    }
+
+    if (tool == EditorTool.voiceEffect) {
+      setState(() {
+        _voiceEffectOpen = true;
+        _backgroundOpen = false;
+        _videoPrecutOpen = false;
+        _videoMaskOpen = false;
+        _videoSpeedOpen = false;
+        _videoOpacityOpen = false;
+        _audioOpen = false;
+        _audioClipSubpanel = null;
+      });
+      ref.read(selectedEditorToolProvider.notifier).state =
+          EditorTool.voiceEffect;
+      return;
+    }
+
+    if (tool == EditorTool.background) {
+      setState(() {
+        _backgroundOpen = true;
+        _voiceEffectOpen = false;
+        _videoPrecutOpen = false;
+        _videoMaskOpen = false;
+        _videoSpeedOpen = false;
+        _videoOpacityOpen = false;
+        _audioOpen = false;
+        _canvasDraft = project.canvas;
+      });
+      ref.read(selectedEditorToolProvider.notifier).state =
+          EditorTool.background;
       return;
     }
 
@@ -1132,6 +1673,40 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
       } else {
         _openCrop(project);
       }
+      return;
+    }
+
+    if (tool == EditorTool.volume) {
+      _onSelectOriginalAudio();
+      return;
+    }
+
+    if (tool == EditorTool.rotate ||
+        tool == EditorTool.reverse ||
+        tool == EditorTool.freeze ||
+        tool == EditorTool.duplicate ||
+        tool == EditorTool.stabilize) {
+      if (project.videoClips.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Add a video clip first')),
+        );
+        ref.read(selectedEditorToolProvider.notifier).state = null;
+        return;
+      }
+      if (!_videoClipActionsOpen) {
+        _openVideoClipActions(project);
+      }
+      final action = switch (tool) {
+        EditorTool.rotate => EditorVideoClipAction.rotate,
+        EditorTool.reverse => EditorVideoClipAction.reverse,
+        EditorTool.freeze => EditorVideoClipAction.freeze,
+        EditorTool.duplicate => EditorVideoClipAction.duplicate,
+        EditorTool.stabilize => EditorVideoClipAction.stabilize,
+        _ => EditorVideoClipAction.rotate,
+      };
+      unawaited(
+        _onVideoClipAction(action: action, project: project),
+      );
       return;
     }
 
@@ -1369,6 +1944,21 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
     ref.read(selectedClipIndexProvider(widget.projectId).notifier).state =
         index;
     setState(() => _videoClipActionsOpen = true);
+    ref.read(selectedEditorToolProvider.notifier).state = EditorTool.clip;
+  }
+
+  void _openVideoClipActions(EditorProject project) {
+    _clearToolDrafts();
+    if (!mounted) return;
+    final clips = project.videoClips;
+    if (clips.isEmpty) return;
+    final index = ref
+        .read(selectedClipIndexProvider(widget.projectId))
+        .clamp(0, clips.length - 1);
+    ref.read(selectedClipIndexProvider(widget.projectId).notifier).state =
+        index;
+    setState(() => _videoClipActionsOpen = true);
+    ref.read(selectedEditorToolProvider.notifier).state = EditorTool.clip;
   }
 
   void _deselectVideoClip() {
@@ -1377,6 +1967,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
       _videoClipSubpanel = null;
       _chromaDraft = null;
     });
+    if (ref.read(selectedEditorToolProvider) == EditorTool.clip) {
+      ref.read(selectedEditorToolProvider.notifier).state = null;
+    }
   }
 
   Future<void> _commitClipChromaKey({
@@ -1392,6 +1985,157 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
     if (mounted) setState(() => _chromaDraft = null);
   }
 
+
+  void _onSwitchFocus(EditorProject project) {
+    final pipId = ref.read(selectedPipLayerIdProvider(widget.projectId));
+    final messenger = ScaffoldMessenger.of(context);
+
+    if (pipId != null) {
+      ref.read(selectedPipLayerIdProvider(widget.projectId).notifier).state =
+          null;
+      _clearToolDrafts();
+      if (project.videoClips.isNotEmpty) {
+        _openVideoClipActions(project);
+      }
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text('Switched to Main'),
+          duration: Duration(seconds: 1),
+        ),
+      );
+      return;
+    }
+
+    if (project.pipLayers.isEmpty) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('Add a PIP first')),
+      );
+      return;
+    }
+
+    final playhead = _playheadTimelineMs(project);
+    PipLayer? underPlayhead;
+    for (final layer in project.pipLayers) {
+      final start = layer.timelineStartMs;
+      final end = start + layer.visibleDurationMs;
+      if (playhead >= start && playhead <= end) {
+        underPlayhead = layer;
+        break;
+      }
+    }
+    final target = underPlayhead ?? project.pipLayers.first;
+    ref.read(selectedPipLayerIdProvider(widget.projectId).notifier).state =
+        target.id;
+    ref.read(selectedAudioTrackIdProvider(widget.projectId).notifier).state =
+        null;
+    ref.read(selectedTextLayerIdProvider(widget.projectId).notifier).state =
+        null;
+    ref.read(selectedStickerLayerIdProvider(widget.projectId).notifier).state =
+        null;
+    _openPip();
+    messenger.showSnackBar(
+      const SnackBar(
+        content: Text('Switched to PIP'),
+        duration: Duration(seconds: 1),
+      ),
+    );
+  }
+
+  Future<void> _onReplaceClip(EditorProject project) async {
+    final clips = project.videoClips;
+    if (clips.isEmpty) return;
+    final index = ref
+        .read(selectedClipIndexProvider(project.id))
+        .clamp(0, clips.length - 1);
+    final messenger = ScaffoldMessenger.of(context);
+    final ok = await ref.read(editorActionProvider.notifier).replaceVideoClipSource(
+          projectId: widget.projectId,
+          clipId: clips[index].id,
+          context: context,
+        );
+    if (!mounted) return;
+    if (ok) {
+      try {
+        ref.read(editorPlaybackProvider.notifier).recoverPlayback();
+      } catch (_) {}
+    }
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(ok ? 'Clip replaced' : 'Could not replace clip'),
+      ),
+    );
+  }
+
+  Future<void> _onCapturePlayhead(EditorProject project) async {
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.showSnackBar(
+      const SnackBar(
+        content: Text('Capturing frame…'),
+        duration: Duration(seconds: 1),
+      ),
+    );
+    final ok = await ref.read(editorActionProvider.notifier).capturePlayheadToAlbum(
+          projectId: widget.projectId,
+          timelineMs: _playheadTimelineMs(project),
+        );
+    if (!mounted) return;
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          ok
+              ? 'Captured and saved to album'
+              : 'Could not capture this frame',
+        ),
+      ),
+    );
+  }
+
+  Future<void> _onVideoClipStabilizeLevel({
+    required StabilizeLevel level,
+    required EditorProject project,
+  }) async {
+    final clips = project.videoClips;
+    if (clips.isEmpty || _stabilizeBusy) return;
+    final index = ref
+        .read(selectedClipIndexProvider(project.id))
+        .clamp(0, clips.length - 1);
+    final clip = clips[index];
+    final current = clip.stabilize
+        ? StabilizeLevelX.fromName(clip.stabilizeLevel)
+        : StabilizeLevel.original;
+    if (current == level &&
+        (!level.isOn || clip.hasActiveStabilize)) {
+      return;
+    }
+
+    setState(() => _stabilizeBusy = true);
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          level.isOn ? 'Stabilizing · ${level.label}…' : 'Turning stabilize off…',
+        ),
+        duration: const Duration(seconds: 3),
+      ),
+    );
+    final ok = await ref.read(editorActionProvider.notifier).setVideoClipStabilizeLevel(
+          projectId: widget.projectId,
+          clipId: clip.id,
+          level: level,
+        );
+    if (mounted) {
+      setState(() => _stabilizeBusy = false);
+      try {
+        ref.read(editorPlaybackProvider.notifier).recoverPlayback();
+      } catch (_) {}
+    }
+    if (!mounted) return;
+    if (!ok) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('Could not stabilize this clip.')),
+      );
+    }
+  }
 
   Future<void> _onVideoClipRotateAction({
     required EditorVideoClipRotateAction action,
@@ -1440,6 +2184,88 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
           _videoClipSubpanel = EditorVideoClipAction.cutout;
           _chromaDraft = null;
         });
+      case EditorVideoClipAction.personCutout:
+        final enabled = !clip.personCutout;
+        setState(() => _personCutoutBusy = true);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              enabled ? 'Removing person background…' : 'Turning Person BG off…',
+            ),
+          ),
+        );
+        final result = await actions.setPersonCutout(
+          projectId: widget.projectId,
+          clipId: clip.id,
+          enabled: enabled,
+        );
+        if (!mounted) return;
+        setState(() => _personCutoutBusy = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              result.success
+                  ? (enabled
+                      ? 'Person BG removed (ML bake ready)'
+                      : 'Person BG remove off')
+                  : (result.errorMessage ?? 'Could not toggle person cutout'),
+            ),
+          ),
+        );
+      case EditorVideoClipAction.magicErase:
+        if (clip.magicErase) {
+          final off = await actions.clearMagicErase(
+            projectId: widget.projectId,
+            clipId: clip.id,
+          );
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                off.success
+                    ? 'Magic Erase off'
+                    : (off.errorMessage ?? 'Could not turn erase off'),
+              ),
+            ),
+          );
+          break;
+        }
+        final existing = clip.magicEraseCachePath?.trim();
+        if (existing != null && existing.isNotEmpty) {
+          final on = await actions.reenableMagicErase(
+            projectId: widget.projectId,
+            clipId: clip.id,
+          );
+          if (!mounted) return;
+          if (on.success) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Magic Erase on')),
+            );
+            break;
+          }
+        }
+        setState(() => _magicEraseBusy = true);
+        try {
+          final frame = await VideoMagicEraseProcessor.extractBrushFrame(
+            sourcePath: clip.sourcePath,
+            trimStartMs: clip.trimStartMs,
+            trimEndMs: clip.effectiveTrimEndMs,
+          );
+          if (!mounted) return;
+          setState(() {
+            _magicEraseBusy = false;
+            _magicEraseBrushOpen = true;
+            _magicEraseFramePath = frame;
+            _magicEraseClipId = clip.id;
+            _videoClipSubpanel = EditorVideoClipAction.magicErase;
+          });
+        } catch (_) {
+          if (!mounted) return;
+          setState(() => _magicEraseBusy = false);
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Could not open Magic Erase brush')),
+          );
+        }
       case EditorVideoClipAction.reverse:
         setState(() => _reverseBusy = true);
         final messenger = ScaffoldMessenger.of(context);
@@ -1519,6 +2345,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
             const SnackBar(content: Text('Could not apply privacy blur.')),
           );
         }
+      case EditorVideoClipAction.stabilize:
+        setState(() => _videoClipSubpanel = EditorVideoClipAction.stabilize);
       case EditorVideoClipAction.split:
         final ok = await actions.splitVideoClip(
           projectId: widget.projectId,
@@ -1662,6 +2490,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
     required bool recordMode,
     required bool filterMode,
     required bool effectMode,
+    required bool aiMode,
     required bool hasPipSelection,
   }) {
     final h = constraints.maxHeight;
@@ -1669,6 +2498,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
     // Compact chrome — match scaled panel design height (no timeline under).
     if (_textStyleOpen) return editorScaled(context, 162);
     if (_textTransformOpen) return editorScaled(context, 176);
+    if (_introOutroOpen) return editorScaled(context, 248);
 
     // Catalogs: ~half the editor column (preview keeps the rest).
     if (_textAnimationOpen) return editorFracHeight(h, 0.48, minFrac: 0.38, maxFrac: 0.55);
@@ -1686,6 +2516,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
     if (effectMode) {
       // Compact: header + pills + square thumbs (~1/3 of editor column).
       return editorFracHeight(h, 0.30, minFrac: 0.24, maxFrac: 0.36);
+    }
+    if (aiMode) {
+      // AI panel scrolls internally and needs comfortable room on compact phones.
+      return editorFracHeight(h, 0.44, minFrac: 0.36, maxFrac: 0.52);
     }
     if (pipMode && hasPipSelection) {
       // Panel fills + scrolls; timeline keeps a share — screen fraction only.
@@ -1732,7 +2566,13 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
         .toInt();
     final selected = clips.isEmpty ? null : clips[index];
     final rotateOpen = _videoClipSubpanel == EditorVideoClipAction.rotate;
+    final stabilizeOpen =
+        _videoClipSubpanel == EditorVideoClipAction.stabilize;
     final cutoutOpen = _videoClipSubpanel == EditorVideoClipAction.cutout;
+    final magicEraseOpen =
+        _videoClipSubpanel == EditorVideoClipAction.magicErase &&
+            _magicEraseBrushOpen &&
+            _magicEraseFramePath != null;
     final keyframeOpen =
         _videoClipSubpanel == EditorVideoClipAction.addKeyframe;
     final Widget clipPanel;
@@ -1744,6 +2584,19 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
         onBack: () => setState(() => _videoClipSubpanel = null),
         onAction: (action) => unawaited(
           _onVideoClipRotateAction(action: action, project: project),
+        ),
+      );
+    } else if (stabilizeOpen && selected != null) {
+      final level = selected.stabilize
+          ? StabilizeLevelX.fromName(selected.stabilizeLevel)
+          : StabilizeLevel.original;
+      clipPanel = EditorVideoClipStabilizePanel(
+        level: level,
+        busy: _stabilizeBusy,
+        onConfirm: _deselectVideoClip,
+        onBack: () => setState(() => _videoClipSubpanel = null),
+        onLevelSelected: (next) => unawaited(
+          _onVideoClipStabilizeLevel(level: next, project: project),
         ),
       );
     } else if (cutoutOpen && selected != null) {
@@ -1759,6 +2612,51 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
           _videoClipSubpanel = null;
           _chromaDraft = null;
         }),
+      );
+    } else if (magicEraseOpen) {
+      final framePath = _magicEraseFramePath!;
+      final eraseClipId = _magicEraseClipId ?? selected?.id;
+      clipPanel = EditorMagicErasePanel(
+        framePath: framePath,
+        busy: _magicEraseBusy,
+        onBack: () {
+          if (_magicEraseBusy) return;
+          setState(() {
+            _magicEraseBrushOpen = false;
+            _magicEraseFramePath = null;
+            _magicEraseClipId = null;
+            _videoClipSubpanel = null;
+          });
+        },
+        onConfirm: (strokes) async {
+          if (eraseClipId == null || strokes.isEmpty) return;
+          setState(() => _magicEraseBusy = true);
+          final result =
+              await ref.read(editorActionProvider.notifier).bakeMagicErase(
+                    projectId: widget.projectId,
+                    clipId: eraseClipId,
+                    strokes: strokes,
+                  );
+          if (!mounted) return;
+          setState(() {
+            _magicEraseBusy = false;
+            if (result.success) {
+              _magicEraseBrushOpen = false;
+              _magicEraseFramePath = null;
+              _magicEraseClipId = null;
+              _videoClipSubpanel = null;
+            }
+          });
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                result.success
+                    ? 'Magic Erase baked — play to preview'
+                    : (result.errorMessage ?? 'Magic Erase failed'),
+              ),
+            ),
+          );
+        },
       );
     } else if (keyframeOpen && selected != null) {
       clipPanel = EditorVideoClipKeyframePanel(
@@ -1807,10 +2705,16 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
         rotateSelected: rotateOpen,
         cutoutSelected: cutoutOpen,
         cutoutActive: selected?.chromaKey.isActive ?? false,
+        personCutout: selected?.personCutout ?? false,
+        personCutoutBusy: _personCutoutBusy,
+        magicErase: selected?.magicErase ?? false,
+        magicEraseBusy: _magicEraseBusy,
         freezeBusy: _freezeBusy,
         reframeBusy: _reframeBusy,
         privacyBlur: selected?.privacyBlur ?? false,
         privacyBlurBusy: _privacyBlurBusy,
+        stabilize: selected?.stabilize ?? false,
+        stabilizeBusy: _stabilizeBusy,
         isBroll: selected?.isBroll ?? false,
         keyframeCount: selected?.keyframes.length ?? 0,
         onAction: (action) => unawaited(
@@ -1956,6 +2860,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
       _textStyleOpen = false;
       _textTransformOpen = false;
       _textAnimationOpen = false;
+      _introOutroOpen = false;
       _textTimelineTrimMode = false;
       _audioClipSubpanel = null;
     });
@@ -2007,6 +2912,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
       _effectOpen = false;
       _transitionOpen = false;
       _videoSpeedOpen = false;
+      _videoOpacityOpen = false;
+      _videoMaskOpen = false;
+      _videoPrecutOpen = false;
+      _voiceEffectOpen = false;
+      _backgroundOpen = false;
       _pipOpen = true;
     });
     ref.read(selectedEditorToolProvider.notifier).state = EditorTool.pip;
@@ -2195,6 +3105,15 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
       final snap = await showEditorTextTemplatesSheet(context);
       if (!mounted || snap == null) return;
       _applyTextStyleSnapshot(snap);
+    }
+
+    if (action == EditorTextAction.introOutro) {
+      setState(() {
+        _introOutroOpen = true;
+        _textStyleOpen = false;
+        _textTransformOpen = false;
+        _textAnimationOpen = false;
+      });
     }
   }
 
@@ -2839,8 +3758,117 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
           onScale: (value) => _updateTextTransform(scale: value),
           onRotation: (value) => _updateTextTransform(rotation: value),
           onOpacity: (value) => _updateTextTransform(opacity: value),
+          trackClipOptions: [
+            for (var i = 0; i < project.videoClips.length; i++)
+              (
+                id: project.videoClips[i].id,
+                label: 'Clip ${i + 1}',
+              ),
+          ],
+          onTrackClip: (clipId) {
+            unawaited(
+              ref.read(editorActionProvider.notifier).setTextLayerMotionTrack(
+                    projectId: widget.projectId,
+                    layerId: layer.id,
+                    trackClipId: clipId,
+                  ),
+            );
+          },
+          poseTrackBusy: _poseTrackBusy,
+          onPoseTrackTarget: (target) {
+            unawaited(_applyTextPoseTrack(layerId: layer.id, target: target));
+          },
         ),
       ],
+    );
+  }
+
+  Future<void> _applyTextPoseTrack({
+    required String layerId,
+    required String? target,
+  }) async {
+    if (_poseTrackBusy) return;
+    if (target == null) {
+      await ref.read(editorActionProvider.notifier).setTextLayerMotionTrack(
+            projectId: widget.projectId,
+            layerId: layerId,
+            trackClipId: null,
+          );
+      return;
+    }
+    setState(() => _poseTrackBusy = true);
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    messenger?.showSnackBar(
+      SnackBar(content: Text('Tracking $target…')),
+    );
+    final result =
+        await ref.read(editorActionProvider.notifier).bakeTextLayerPoseTrack(
+              projectId: widget.projectId,
+              layerId: layerId,
+              target: target,
+            );
+    if (!mounted) return;
+    setState(() => _poseTrackBusy = false);
+    if (result.success) {
+      final live = ref.read(liveTextLayerProvider);
+      if (live?.id == layerId) {
+        ref.read(liveTextLayerProvider.notifier).state = null;
+      }
+    }
+    messenger?.hideCurrentSnackBar();
+    messenger?.showSnackBar(
+      SnackBar(
+        content: Text(
+          result.success
+              ? 'Motion track ready — play to preview.'
+              : (result.errorMessage ?? 'Motion track failed.'),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _applyStickerPoseTrack({
+    required String layerId,
+    required String? target,
+  }) async {
+    if (_poseTrackBusy) return;
+    if (target == null) {
+      await ref.read(editorActionProvider.notifier).setStickerLayerMotionTrack(
+            projectId: widget.projectId,
+            layerId: layerId,
+            trackClipId: null,
+          );
+      return;
+    }
+    setState(() => _poseTrackBusy = true);
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    messenger?.showSnackBar(
+      SnackBar(content: Text('Tracking $target…')),
+    );
+    final result = await ref
+        .read(editorActionProvider.notifier)
+        .bakeStickerLayerPoseTrack(
+          projectId: widget.projectId,
+          layerId: layerId,
+          target: target,
+        );
+    if (!mounted) return;
+    setState(() => _poseTrackBusy = false);
+    if (result.success) {
+      final live = ref.read(liveStickerTimelineLayerProvider);
+      if (live?.id == layerId) {
+        ref.read(liveStickerTimelineLayerProvider.notifier).state = null;
+      }
+    }
+    messenger?.hideCurrentSnackBar();
+    messenger?.showSnackBar(
+      SnackBar(
+        content: Text(
+          result.success
+              ? 'Motion track ready — play to preview.'
+              : (result.errorMessage ?? 'Motion track failed.'),
+        ),
+      ),
     );
   }
 
@@ -3280,6 +4308,15 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
               ),
             );
           },
+          onVoiceEnhance: (enabled) {
+            unawaited(
+              actions.updateAudioTrack(
+                projectId: widget.projectId,
+                trackId: track.id,
+                voiceEnhance: enabled,
+              ),
+            );
+          },
           onLoop: (enabled) {
             unawaited(
               actions.updateAudioTrack(
@@ -3402,6 +4439,58 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
               ),
             );
           },
+          onMidPreview: (v) {
+            _scheduleMixUpdate(() {
+              unawaited(
+                actions.updateAudioTrack(
+                  projectId: widget.projectId,
+                  trackId: track.id,
+                  midBoost: v,
+                ),
+              );
+            });
+          },
+          onMidCommit: (v) {
+            _mixDebounce?.cancel();
+            unawaited(
+              actions.updateAudioTrack(
+                projectId: widget.projectId,
+                trackId: track.id,
+                midBoost: v,
+              ),
+            );
+          },
+          onTreblePreview: (v) {
+            _scheduleMixUpdate(() {
+              unawaited(
+                actions.updateAudioTrack(
+                  projectId: widget.projectId,
+                  trackId: track.id,
+                  trebleBoost: v,
+                ),
+              );
+            });
+          },
+          onTrebleCommit: (v) {
+            _mixDebounce?.cancel();
+            unawaited(
+              actions.updateAudioTrack(
+                projectId: widget.projectId,
+                trackId: track.id,
+                trebleBoost: v,
+              ),
+            );
+          },
+          onLoudness: (v) {
+            _mixDebounce?.cancel();
+            unawaited(
+              actions.updateAudioTrack(
+                projectId: widget.projectId,
+                trackId: track.id,
+                loudnessNormalize: v,
+              ),
+            );
+          },
           onVoicePreset: (preset) {
             _mixDebounce?.cancel();
             unawaited(
@@ -3452,6 +4541,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
   String _toolLabel(EditorTool tool) {
     return switch (tool) {
       EditorTool.edit => 'Crop',
+      EditorTool.clip => 'Clip',
       EditorTool.canvas => 'Canvas',
       EditorTool.audio => 'Audio',
       EditorTool.sticker => 'Sticker',
@@ -3460,6 +4550,20 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
       EditorTool.filter => 'Filter',
       EditorTool.pip => 'PIP',
       EditorTool.speed => 'Speed',
+      EditorTool.volume => 'Volume',
+      EditorTool.rotate => 'Rotate',
+      EditorTool.reverse => 'Reverse',
+      EditorTool.freeze => 'Freeze',
+      EditorTool.duplicate => 'Duplicate',
+      EditorTool.stabilize => 'Stabilizer',
+      EditorTool.opacity => 'Opacity',
+      EditorTool.capture => 'Capture',
+      EditorTool.switchFocus => 'Switch',
+      EditorTool.mask => 'Mask',
+      EditorTool.precut => 'Precut',
+      EditorTool.replace => 'Replace',
+      EditorTool.voiceEffect => 'Voice Effect',
+      EditorTool.background => 'Background',
       EditorTool.transition => 'Transition',
       EditorTool.ai => 'AI',
       EditorTool.more => 'More',
@@ -3528,7 +4632,6 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
 
   @override
   Widget build(BuildContext context) {
-    final home = context.editorHomeTheme;
     final projectAsync = ref.watch(editorProjectProvider(widget.projectId));
     final isImporting = ref.watch(
       editorActionProvider.select((s) => s.isLoading),
@@ -3549,9 +4652,19 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
     final transitionMode =
         selectedTool == EditorTool.transition && _transitionOpen;
     final speedMode = selectedTool == EditorTool.speed && _videoSpeedOpen;
+    final opacityMode =
+        selectedTool == EditorTool.opacity && _videoOpacityOpen;
+    final maskMode = selectedTool == EditorTool.mask && _videoMaskOpen;
+    final precutMode = selectedTool == EditorTool.precut && _videoPrecutOpen;
+    final voiceEffectMode =
+        selectedTool == EditorTool.voiceEffect && _voiceEffectOpen;
+    final backgroundMode =
+        selectedTool == EditorTool.background && _backgroundOpen;
     final aiMode = selectedTool == EditorTool.ai && _aiOpen;
-    final textSubPanelOpen =
-        _textStyleOpen || _textTransformOpen || _textAnimationOpen;
+    final textSubPanelOpen = _textStyleOpen ||
+        _textTransformOpen ||
+        _textAnimationOpen ||
+        _introOutroOpen;
     final toolMode = canvasMode ||
         cropMode ||
         audioMode ||
@@ -3562,6 +4675,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
         effectMode ||
         transitionMode ||
         speedMode ||
+        opacityMode ||
+        maskMode ||
+        precutMode ||
+        voiceEffectMode ||
+        backgroundMode ||
         aiMode;
     final gestureMode = canvasMode || cropMode;
 
@@ -3589,6 +4707,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
           _textStyleOpen = false;
           _textTransformOpen = false;
           _textAnimationOpen = false;
+          _introOutroOpen = false;
           _stickerOpen = false;
           _stickerBrowserOpen = false;
           _pipOpen = false;
@@ -3652,6 +4771,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
           _effectOpen = false;
           _transitionOpen = false;
           _videoSpeedOpen = false;
+          _videoOpacityOpen = false;
+          _videoMaskOpen = false;
+          _videoPrecutOpen = false;
+          _voiceEffectOpen = false;
+          _backgroundOpen = false;
           _videoClipActionsOpen = false;
           _videoClipSubpanel = null;
           _audioClipSubpanel = null;
@@ -3668,19 +4792,15 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
     });
 
     return Scaffold(
-      backgroundColor: home.pageBackgroundGradientEnd,
+      backgroundColor: kEditorStudioBackground,
       // The text composer is a bottom sheet that already pads itself above
       // the keyboard (see showEditorTextInputDialog) — letting the Scaffold
       // also resize would squeeze the whole canvas/preview upward.
       resizeToAvoidBottomInset: false,
-      body: Stack(
-        fit: StackFit.expand,
-        children: [
-          const Positioned.fill(child: EditorHomeBackground()),
-          projectAsync.when(
+      body: projectAsync.when(
         skipLoadingOnReload: true,
         skipLoadingOnRefresh: true,
-        loading: () => const LoadingIndicator(),
+        loading: () => const SafeArea(child: LoadingIndicator()),
         error: (error, _) {
           final failure = error is FailureException
               ? error.toFailure<EditorProject>()
@@ -3688,10 +4808,12 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
                   message: error.toString(),
                   code: 'UNKNOWN',
                 );
-          return ErrorStateWidget<EditorProject>(
-            failure: failure,
-            onRetry: () =>
-                ref.invalidate(editorProjectProvider(widget.projectId)),
+          return SafeArea(
+            child: ErrorStateWidget<EditorProject>(
+              failure: failure,
+              onRetry: () =>
+                  ref.invalidate(editorProjectProvider(widget.projectId)),
+            ),
           );
         },
         data: (project) {
@@ -3764,8 +4886,6 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
             child: LayoutBuilder(
               builder: (context, constraints) {
                 final bottomInset = MediaQuery.paddingOf(context).bottom;
-                const dockGap = 10.0;
-                final dockBottomPad = bottomInset + dockGap;
                 final maxDockHeight = _dockMaxHeight(
                   context: context,
                   constraints: constraints,
@@ -3779,6 +4899,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
                   recordMode: recordMode,
                   filterMode: filterMode,
                   effectMode: effectMode,
+                  aiMode: aiMode,
                   hasPipSelection: selectedPipId != null,
                 );
                 final fillDock = _dockFillsHeight(
@@ -3791,33 +4912,36 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
                 return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                EditorTopBar(
-                  projectName: project.name,
-                  canExport: clips.isNotEmpty,
-                  canUndo: editHistory.canUndo,
-                  canRedo: editHistory.canRedo,
-                  onUndo: () => unawaited(_undoEdit()),
-                  onRedo: () => unawaited(_redoEdit()),
-                  immersivePreview: _immersivePreview,
-                  onToggleImmersivePreview: _toggleImmersivePreview,
-                  onBack: () => unawaited(_handleBack()),
-                  onSave: () => unawaited(_saveDraftNow()),
-                  onExport: () {
-                    _flushPendingEdits();
-                    showEditorExportSheet(
-                      context: context,
-                      ref: ref,
-                      project: project,
-                    );
-                  },
-                ),
+                if (!_immersivePreview)
+                  EditorTopBar(
+                    projectName: project.name,
+                    canExport: clips.isNotEmpty,
+                    canUndo: editHistory.canUndo,
+                    canRedo: editHistory.canRedo,
+                    onUndo: () => unawaited(_undoEdit()),
+                    onRedo: () => unawaited(_redoEdit()),
+                    immersivePreview: _immersivePreview,
+                    onToggleImmersivePreview: _toggleImmersivePreview,
+                    onBack: () => unawaited(_handleBack()),
+                    onSave: () => unawaited(_saveDraftNow()),
+                    onExport: () {
+                      _flushPendingEdits();
+                      showEditorExportSheet(
+                        context: context,
+                        ref: ref,
+                        project: project,
+                      );
+                    },
+                  ),
                 Expanded(
                   child: Padding(
                     padding: EdgeInsets.symmetric(
-                      horizontal: AdaptiveLayout.s(
-                        context,
-                        AdaptiveLayout.isTablet(context) ? 24 : 8,
-                      ),
+                      horizontal: _immersivePreview
+                          ? 0
+                          : AdaptiveLayout.s(
+                              context,
+                              AdaptiveLayout.isTablet(context) ? 24 : 8,
+                            ),
                     ),
                     child: Stack(
                       alignment: Alignment.center,
@@ -3830,7 +4954,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
                               showPinchHint: canvasMode,
                               showFrameBorder: canvasMode,
                               child: clips.isEmpty
-                                  ? _EmptyPreview(onImport: _importVideos)
+                                  ? EditorEmptyPreview(onImport: _importVideos)
                                   : EditorVideoPreview(
                                       key: _previewKey,
                                       project: project,
@@ -3844,16 +4968,26 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
                             );
                             // Only claim scale gestures in canvas/crop mode so
                             // sticker/text/PIP drag is not blocked.
-                            if (!gestureMode) return frame;
-                            return GestureDetector(
-                              onScaleStart: (_) =>
-                                  _onPreviewScaleStart(canvas: canvasMode),
-                              onScaleUpdate: (d) => _onPreviewScaleUpdate(
-                                d,
-                                canvas: canvasMode,
-                              ),
-                              child: frame,
-                            );
+                            if (gestureMode) {
+                              return GestureDetector(
+                                onScaleStart: (_) =>
+                                    _onPreviewScaleStart(canvas: canvasMode),
+                                onScaleUpdate: (d) => _onPreviewScaleUpdate(
+                                  d,
+                                  canvas: canvasMode,
+                                ),
+                                child: frame,
+                              );
+                            }
+                            if (clips.isNotEmpty &&
+                                (_immersivePreview || !overlayEditing)) {
+                              return GestureDetector(
+                                behavior: HitTestBehavior.translucent,
+                                onTap: _toggleImmersivePreview,
+                                child: frame,
+                              );
+                            }
+                            return frame;
                           },
                         ),
                         if (toolMode && clips.isNotEmpty && !overlayEditing)
@@ -3867,28 +5001,38 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
                   ),
                 ),
                 if (_immersivePreview)
-                  SafeArea(
-                    top: false,
-                    minimum: const EdgeInsets.only(bottom: 8),
-                    child: EditorPlaybackBar(
-                      immersivePreview: true,
-                      onToggleImmersivePreview: _toggleImmersivePreview,
+                  ColoredBox(
+                    color: kEditorStudioSurface.withValues(alpha: 0.86),
+                    child: SafeArea(
+                      top: false,
+                      minimum: const EdgeInsets.only(bottom: 4),
+                      child: EditorPlaybackBar(
+                        immersivePreview: true,
+                        onToggleImmersivePreview: _toggleImmersivePreview,
+                      ),
                     ),
                   ),
                 if (!_immersivePreview) ...[
                   const SizedBox(height: 4),
-                  Padding(
-                    padding: EdgeInsets.only(bottom: dockBottomPad),
-                    child: Align(
-                      alignment: Alignment.bottomCenter,
-                      child: ConstrainedBox(
-                        constraints: BoxConstraints(
-                          maxWidth:
-                              AdaptiveLayout.editorChromeMaxWidth(context),
-                        ),
-                        child: _wrapDockHeight(
-                      fill: fillDock,
-                      height: maxDockHeight,
+                  DecoratedBox(
+                    decoration: const BoxDecoration(
+                      color: kEditorStudioSurface,
+                      border: Border(
+                        top: BorderSide(color: kEditorStudioDivider, width: 1),
+                      ),
+                    ),
+                    child: Padding(
+                      padding: EdgeInsets.only(bottom: bottomInset),
+                      child: Align(
+                        alignment: Alignment.bottomCenter,
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth:
+                                AdaptiveLayout.editorChromeMaxWidth(context),
+                          ),
+                          child: _wrapDockHeight(
+                            fill: fillDock,
+                            height: maxDockHeight,
                       child: ClipRect(
                     child: AnimatedSwitcher(
                   duration: AppConstants.mediumAnimation,
@@ -3937,6 +5081,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
                                           project.originalAudioVolume,
                                       originalDenoise:
                                           project.originalAudioDenoise,
+                                      originalVoiceEnhance: project
+                                          .originalAudioVoiceEnhance,
                                       autoDuckMusic: project.autoDuckMusic,
                                       musicTrack: () {
                                         final selectedId = ref.watch(
@@ -4021,6 +5167,19 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
                                               .updateOriginalAudio(
                                                 projectId: widget.projectId,
                                                 denoise: enabled,
+                                              ),
+                                        );
+                                      },
+                                      onVoiceEnhance: (enabled) {
+                                        unawaited(
+                                          ref
+                                              .read(
+                                                editorActionProvider
+                                                    .notifier,
+                                              )
+                                              .updateOriginalAudio(
+                                                projectId: widget.projectId,
+                                                voiceEnhance: enabled,
                                               ),
                                         );
                                       },
@@ -4232,6 +5391,47 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
                                                       _updateStickerTransform(
                                                     opacity: v,
                                                   ),
+                                                  trackClipOptions: [
+                                                    for (var i = 0;
+                                                        i <
+                                                            project.videoClips
+                                                                .length;
+                                                        i++)
+                                                      (
+                                                        id: project
+                                                            .videoClips[i].id,
+                                                        label: 'Clip ${i + 1}',
+                                                      ),
+                                                  ],
+                                                  onTrackClip: (clipId) {
+                                                    unawaited(
+                                                      ref
+                                                          .read(
+                                                            editorActionProvider
+                                                                .notifier,
+                                                          )
+                                                          .setStickerLayerMotionTrack(
+                                                            projectId: widget
+                                                                .projectId,
+                                                            layerId:
+                                                                selectedLayer
+                                                                    .id,
+                                                            trackClipId:
+                                                                clipId,
+                                                          ),
+                                                    );
+                                                  },
+                                                  poseTrackBusy:
+                                                      _poseTrackBusy,
+                                                  onPoseTrackTarget: (target) {
+                                                    unawaited(
+                                                      _applyStickerPoseTrack(
+                                                        layerId:
+                                                            selectedLayer.id,
+                                                        target: target,
+                                                      ),
+                                                    );
+                                                  },
                                                 );
                                               },
                                             )
@@ -4517,6 +5717,35 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
                                           project: project,
                                         ),
                                       )
+                                    else if (_introOutroOpen)
+                                      EditorIntroOutroPanel(
+                                        onConfirm: () {
+                                          setState(() => _introOutroOpen = false);
+                                        },
+                                        onBack: () {
+                                          setState(() => _introOutroOpen = false);
+                                        },
+                                        onApply: (pack) async {
+                                          final ok = await ref
+                                              .read(editorActionProvider.notifier)
+                                              .applyIntroOutroPack(
+                                                projectId: widget.projectId,
+                                                pack: pack,
+                                              );
+                                          if (!mounted) return;
+                                          ScaffoldMessenger.of(context)
+                                            ..hideCurrentSnackBar()
+                                            ..showSnackBar(
+                                              SnackBar(
+                                                content: Text(
+                                                  ok
+                                                      ? '${pack.label} added'
+                                                      : 'Could not apply pack',
+                                                ),
+                                              ),
+                                            );
+                                        },
+                                      )
                                     else
                                       EditorTextPanel(
                                         onConfirm: _clearToolDrafts,
@@ -4529,6 +5758,22 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
                                             project.id,
                                           ),
                                         ),
+                                        isCaptionSelected: project.textLayers
+                                            .any(
+                                              (l) =>
+                                                  l.isCaption &&
+                                                  l.id ==
+                                                      ref.watch(
+                                                        selectedTextLayerIdProvider(
+                                                          project.id,
+                                                        ),
+                                                      ),
+                                            ),
+                                        captionCount: project.textLayers
+                                            .where((l) => l.isCaption)
+                                            .length,
+                                        onClearCaptions: () =>
+                                            unawaited(_onClearCaptions()),
                                         onEditText: ref.watch(
                                                       selectedTextLayerIdProvider(
                                                         project.id,
@@ -4584,6 +5829,103 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
                                       (clips.isEmpty
                                           ? const ClipFilterState()
                                           : clips[safeIndex].filter),
+                                  autoColorGradeBusy: _autoColorGradeBusy,
+                                  onAutoColorGrade: (presetId) {
+                                    if (clips.isEmpty) return;
+                                    final targetId = clips[safeIndex].id;
+                                    final preset = switch (presetId) {
+                                      'cinematic' =>
+                                        AutoColorGradePreset.cinematic,
+                                      'vibrant' => AutoColorGradePreset.vibrant,
+                                      'soft' => AutoColorGradePreset.soft,
+                                      'cool' => AutoColorGradePreset.cool,
+                                      'warm' => AutoColorGradePreset.warm,
+                                      _ => AutoColorGradePreset.auto,
+                                    };
+                                    setState(() => _autoColorGradeBusy = true);
+                                    unawaited(() async {
+                                      final grade = await ref
+                                          .read(
+                                            editorActionProvider.notifier,
+                                          )
+                                          .autoColorGradeClip(
+                                            projectId: widget.projectId,
+                                            clipId: targetId,
+                                            preset: preset,
+                                          );
+                                      if (!mounted) return;
+                                      setState(
+                                        () => _autoColorGradeBusy = false,
+                                      );
+                                      if (grade != null) {
+                                        ref
+                                            .read(
+                                              draftClipFilterProvider.notifier,
+                                            )
+                                            .state = grade;
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(
+                                          SnackBar(
+                                            content: Text(
+                                              '${preset.label} grade applied',
+                                            ),
+                                          ),
+                                        );
+                                      }
+                                    }());
+                                  },
+                                  matchColorSources: [
+                                    for (var i = 0; i < clips.length; i++)
+                                      if (i != safeIndex)
+                                        (
+                                          id: clips[i].id,
+                                          label: 'Clip ${i + 1}'
+                                              '${clips[i].originalFileName != null ? ' · ${clips[i].originalFileName}' : ''}',
+                                        ),
+                                  ],
+                                  onMatchColor: (sourceId) {
+                                    if (clips.isEmpty) return;
+                                    final targetId = clips[safeIndex].id;
+                                    unawaited(() async {
+                                      final ok = await ref
+                                          .read(
+                                            editorActionProvider.notifier,
+                                          )
+                                          .matchClipColor(
+                                            projectId: widget.projectId,
+                                            targetClipId: targetId,
+                                            sourceClipId: sourceId,
+                                          );
+                                      if (!mounted) return;
+                                      if (ok) {
+                                        final project = ref
+                                            .read(
+                                              editorProjectProvider(
+                                                widget.projectId,
+                                              ),
+                                            )
+                                            .valueOrNull;
+                                        final matched = project?.videoClips
+                                            .where((c) => c.id == targetId)
+                                            .firstOrNull
+                                            ?.filter;
+                                        if (matched != null) {
+                                          ref
+                                              .read(
+                                                draftClipFilterProvider
+                                                    .notifier,
+                                              )
+                                              .state = matched;
+                                        }
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(
+                                          const SnackBar(
+                                            content: Text('Color matched'),
+                                          ),
+                                        );
+                                      }
+                                    }());
+                                  },
                                   onChanged: (next) {
                                     ref
                                         .read(
@@ -4622,6 +5964,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
                                   child: EditorEffectsPanel(
                                   key: const ValueKey('effect-panel'),
                                   committedId: project.look.visualEffect,
+                                  committedIntensity:
+                                      project.look.visualEffectIntensity,
                                   onPreview: (id) {
                                     ref
                                         .read(
@@ -4629,8 +5973,20 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
                                         )
                                         .state = id;
                                   },
+                                  onIntensityPreview: (intensity) {
+                                    unawaited(
+                                      ref
+                                          .read(editorActionProvider.notifier)
+                                          .updatePreviewLook(
+                                            projectId: widget.projectId,
+                                            look: project.look.copyWith(
+                                              visualEffectIntensity: intensity,
+                                            ),
+                                          ),
+                                    );
+                                  },
                                   onCancel: _clearToolDrafts,
-                                  onConfirm: (id) {
+                                  onConfirm: (id, intensity) {
                                     unawaited(
                                       ref
                                           .read(editorActionProvider.notifier)
@@ -4639,6 +5995,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
                                             look: project.look.copyWith(
                                               visualEffect:
                                                   id == 'none' ? null : id,
+                                              visualEffectIntensity: intensity,
                                               clearEffect: id == 'none',
                                             ),
                                           ),
@@ -4734,6 +6091,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
                                     speed,
                                     speedCurve,
                                     speedCurveMid,
+                                    smoothSlowMo,
                                   }) {
                                     unawaited(
                                       ref
@@ -4744,6 +6102,187 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
                                             speed: speed,
                                             speedCurve: speedCurve,
                                             speedCurveMid: speedCurveMid,
+                                            smoothSlowMo: smoothSlowMo,
+                                          ),
+                                    );
+                                  },
+                                )
+                          : opacityMode && clips.isNotEmpty
+                              ? EditorVideoClipOpacityPanel(
+                                  key: const ValueKey('video-opacity-panel'),
+                                  opacity: clips[safeIndex].opacity,
+                                  onConfirm: _clearToolDrafts,
+                                  onBack: _clearToolDrafts,
+                                  onChanged: (value) {
+                                    unawaited(
+                                      ref
+                                          .read(editorActionProvider.notifier)
+                                          .updateClipOpacity(
+                                            projectId: widget.projectId,
+                                            clipId: clips[safeIndex].id,
+                                            opacity: value,
+                                          ),
+                                    );
+                                  },
+                                )
+                          : maskMode && clips.isNotEmpty
+                              ? EditorVideoClipMaskPanel(
+                                  key: const ValueKey('video-mask-panel'),
+                                  shape: clips[safeIndex].mask,
+                                  onConfirm: _clearToolDrafts,
+                                  onBack: _clearToolDrafts,
+                                  onChanged: (shape) {
+                                    unawaited(
+                                      ref
+                                          .read(editorActionProvider.notifier)
+                                          .updateClipMaskShape(
+                                            projectId: widget.projectId,
+                                            clipId: clips[safeIndex].id,
+                                            maskShape: shape.name,
+                                          ),
+                                    );
+                                  },
+                                )
+                          : precutMode && clips.isNotEmpty
+                              ? EditorPrecutPanel(
+                                  key: ValueKey(
+                                    'video-precut-${clips[safeIndex].id}',
+                                  ),
+                                  clip: clips[safeIndex],
+                                  onConfirm: _clearToolDrafts,
+                                  onBack: _clearToolDrafts,
+                                  onApplyTrim: (startMs, endMs) async {
+                                    final ok = await ref
+                                        .read(editorActionProvider.notifier)
+                                        .applyTrim(
+                                          projectId: widget.projectId,
+                                          clipId: clips[safeIndex].id,
+                                          trimStartMs: startMs,
+                                          trimEndMs: endMs,
+                                        );
+                                    if (mounted && !ok) {
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(
+                                        const SnackBar(
+                                          content: Text('Could not trim clip'),
+                                        ),
+                                      );
+                                    }
+                                    return ok;
+                                  },
+                                  onApplyCut: (cutStart, cutEnd) async {
+                                    final ok = await ref
+                                        .read(editorActionProvider.notifier)
+                                        .cutOutVideoClipRange(
+                                          projectId: widget.projectId,
+                                          clipId: clips[safeIndex].id,
+                                          cutStartSourceMs: cutStart,
+                                          cutEndSourceMs: cutEnd,
+                                        );
+                                    if (mounted) {
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                            ok
+                                                ? 'Middle section removed'
+                                                : 'Cut needs enough left & right',
+                                          ),
+                                        ),
+                                      );
+                                    }
+                                    return ok;
+                                  },
+                                  onSplit: () async {
+                                    final ok = await ref
+                                        .read(editorActionProvider.notifier)
+                                        .splitVideoClip(
+                                          projectId: widget.projectId,
+                                          clipId: clips[safeIndex].id,
+                                          playheadTimelineMs:
+                                              _playheadTimelineMs(project),
+                                        );
+                                    if (mounted) {
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                            ok
+                                                ? 'Split at playhead'
+                                                : 'Move playhead over the clip',
+                                          ),
+                                        ),
+                                      );
+                                    }
+                                    return ok;
+                                  },
+                                  onStepFrame: (deltaMs) {
+                                    final next =
+                                        _playheadTimelineMs(project) + deltaMs;
+                                    unawaited(
+                                      ref
+                                          .read(editorPlaybackProvider.notifier)
+                                          .seekPlayheadToTimelineMs(
+                                            clips: clips,
+                                            timelineMs: next.clamp(
+                                              0,
+                                              project.timelineDurationMs,
+                                            ),
+                                          ),
+                                    );
+                                  },
+                                )
+                          : voiceEffectMode
+                              ? EditorVoiceEffectPanel(
+                                  key: const ValueKey('voice-effect-panel'),
+                                  selectedId: project.originalAudioVoiceEffect,
+                                  applyToAll: _voiceEffectApplyAll,
+                                  onApplyToAllChanged: (v) =>
+                                      setState(() => _voiceEffectApplyAll = v),
+                                  onConfirm: _clearToolDrafts,
+                                  onBack: _clearToolDrafts,
+                                  onPresetSelected: (preset) {
+                                    unawaited(
+                                      ref
+                                          .read(editorActionProvider.notifier)
+                                          .applyVoiceEffect(
+                                            projectId: widget.projectId,
+                                            voiceEffect: preset.id,
+                                            pitchSemitones:
+                                                preset.pitchSemitones,
+                                            applyToAllClips:
+                                                _voiceEffectApplyAll,
+                                          ),
+                                    );
+                                  },
+                                )
+                          : backgroundMode
+                              ? EditorBackgroundPanel(
+                                  key: const ValueKey('background-panel'),
+                                  canvas: _canvasDraft ?? project.canvas,
+                                  onConfirm: () {
+                                    final draft = _canvasDraft;
+                                    if (draft != null) {
+                                      unawaited(
+                                        ref
+                                            .read(editorActionProvider.notifier)
+                                            .updateCanvas(
+                                              projectId: widget.projectId,
+                                              canvas: draft,
+                                            ),
+                                      );
+                                    }
+                                    _clearToolDrafts();
+                                  },
+                                  onBack: _clearToolDrafts,
+                                  onChanged: (next) {
+                                    setState(() => _canvasDraft = next);
+                                    unawaited(
+                                      ref
+                                          .read(editorActionProvider.notifier)
+                                          .updateCanvas(
+                                            projectId: widget.projectId,
+                                            canvas: next,
                                           ),
                                     );
                                   },
@@ -4773,7 +6312,12 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
                                       .isConfigured,
                                   canLlm: AiEnv.isLlmConfigured,
                                   canTts: AiEnv.isTtsConfigured,
+                                  silenceDepth: _aiSilenceDepth,
+                                  onSilenceDepthChanged: (v) =>
+                                      setState(() => _aiSilenceDepth = v),
+                                  onViralTemplate: (_) {},
                                   onConfirm: _clearToolDrafts,
+                                  onCancel: _cancelActiveAiJob,
                                   onAction: (action) => unawaited(
                                     _onAiAction(action, project),
                                   ),
@@ -4827,6 +6371,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
                       ),
                     ),
                   ),
+                  ),
                 ],
               ],
             );
@@ -4835,51 +6380,6 @@ class _EditorScreenState extends ConsumerState<EditorScreen>
           ),
           );
         },
-      ),
-        ],
-      ),
-    );
-  }
-}
-
-class _EmptyPreview extends StatelessWidget {
-  const _EmptyPreview({required this.onImport});
-
-  final VoidCallback onImport;
-
-  @override
-  Widget build(BuildContext context) {
-    final home = context.editorHomeTheme;
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(AppConstants.defaultPadding),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.video_library_outlined,
-              size: 48,
-              color: home.actionLabelColor.withValues(alpha: 0.7),
-            ),
-            const SizedBox(height: 12),
-            Text(
-              'Add media to start editing',
-              style: TextStyle(
-                color: home.brandTextColor,
-                fontSize: 16,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-            const SizedBox(height: 16),
-            SizedBox(
-              width: 180,
-              child: CustomButton(
-                label: 'Import videos',
-                onPressed: onImport,
-              ),
-            ),
-          ],
-        ),
       ),
     );
   }

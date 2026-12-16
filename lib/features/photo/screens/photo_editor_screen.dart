@@ -51,6 +51,7 @@ import '../providers/photo_editor_provider.dart';
 import '../utils/photo_compositor.dart';
 import '../utils/photo_exporter.dart';
 import '../../projects/models/clip_filter_state.dart';
+import '../../../core/utils/adaptive_layout.dart';
 
 enum _SaveChoice { gallery, draft }
 
@@ -61,6 +62,7 @@ enum _PhotoTool {
   sticker,
   crop,
   canvas,
+  background,
   frame,
   doodle,
   magicErase,
@@ -73,7 +75,15 @@ enum _PhotoTool {
   pose,
   creative,
   aiAssist,
+  enhance,
+  rotate,
 }
+
+/// InShot-style Enhance sub-modes.
+enum _EnhanceMode { original, enhance, compare }
+
+/// InShot-style Rotate sub-modes.
+enum _RotateMode { flip, rotate, angle, zoom }
 
 const _kCropRatios = <(String, double?)>[
   ('Free', null),
@@ -91,6 +101,8 @@ const _kCanvasRatios = <(String, double?)>[
   ('1:1', 1.0),
   ('4:5', 4 / 5),
   ('9:16', 9 / 16),
+  // Phone wallpaper — tall portrait near modern 9:19.5 screens.
+  ('Wallpaper', 9 / 19.5),
   ('3:4', 3 / 4),
   ('4:3', 4 / 3),
   ('2:3', 2 / 3),
@@ -180,6 +192,11 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
   bool _doodleEraser = false;
   int _effectCategoryIndex = 0;
   int _backgroundCategoryIndex = 0;
+  _EnhanceMode _enhanceMode = _EnhanceMode.original;
+  ClipFilterState? _enhanceBaseline;
+  ClipFilterState? _enhanceResult;
+  bool _enhanceBusy = false;
+  _RotateMode _rotateMode = _RotateMode.rotate;
   CollageCellTransform? _shapeGestureBase;
   Offset _shapePanAccum = Offset.zero;
   CollageCellTransform? _cropGestureBase;
@@ -464,6 +481,17 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
       // small so it doesn't eat preview space; still draggable to expand.
       if (opening && tool == _PhotoTool.crop) {
         _panelHeightFraction = 0.16;
+      }
+      if (opening && tool == _PhotoTool.enhance) {
+        _panelHeightFraction = 0.20;
+        final project = ref.read(photoEditorProvider);
+        _enhanceBaseline = project?.filter;
+        _enhanceResult = null;
+        _enhanceMode = _EnhanceMode.original;
+      }
+      if (opening && tool == _PhotoTool.rotate) {
+        _panelHeightFraction = 0.22;
+        _rotateMode = _RotateMode.rotate;
       }
     });
   }
@@ -785,31 +813,66 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
     );
   }
 
-  /// One-tap auto enhance: samples the photo's own pixels and nudges
-  /// brightness/contrast/saturation toward a well-exposed default — pure
-  /// image statistics, no ML model.
-  Future<void> _autoEnhance() async {
+  /// Applies Auto Enhance into the project filter (and caches the result for
+  /// the Enhance panel's Original / Enhance / Compare chips).
+  Future<void> _autoEnhance({bool fromPanel = false}) async {
     final image = _sourceImage;
     final project = ref.read(photoEditorProvider);
     if (image == null || project == null) return;
+    _enhanceBaseline ??= project.filter;
+    setState(() => _enhanceBusy = true);
     final adjustments = await computeAutoEnhance(image);
     if (!mounted) return;
+    setState(() => _enhanceBusy = false);
     if (adjustments.isNoOp) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('This photo already looks balanced.')),
       );
+      if (fromPanel) {
+        setState(() => _enhanceMode = _EnhanceMode.original);
+      }
       return;
     }
-    ref.read(photoEditorProvider.notifier).updateFilter(
-      project.filter.copyWith(
-        brightness: adjustments.brightness,
-        contrast: adjustments.contrast,
-        saturation: adjustments.saturation,
-      ),
+    final next = (_enhanceBaseline ?? project.filter).copyWith(
+      brightness: adjustments.brightness,
+      contrast: adjustments.contrast,
+      saturation: adjustments.saturation,
     );
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Photo enhanced.')),
-    );
+    _enhanceResult = next;
+    ref.read(photoEditorProvider.notifier).updateFilter(next);
+    if (fromPanel) {
+      setState(() => _enhanceMode = _EnhanceMode.enhance);
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Photo enhanced.')),
+      );
+    }
+  }
+
+  void _applyEnhanceOriginal() {
+    final baseline = _enhanceBaseline;
+    if (baseline == null) return;
+    ref.read(photoEditorProvider.notifier).updateFilter(baseline);
+    setState(() => _enhanceMode = _EnhanceMode.original);
+  }
+
+  Future<void> _applyEnhanceHd() async {
+    if (_enhanceResult != null) {
+      ref.read(photoEditorProvider.notifier).updateFilter(_enhanceResult!);
+      setState(() => _enhanceMode = _EnhanceMode.enhance);
+      return;
+    }
+    await _autoEnhance(fromPanel: true);
+  }
+
+  void _applyEnhanceCompare() {
+    setState(() => _enhanceMode = _EnhanceMode.compare);
+    // Ensure enhanced side exists so the split has something to show.
+    if (_enhanceResult == null) {
+      unawaited(_applyEnhanceHd());
+    } else {
+      ref.read(photoEditorProvider.notifier).updateFilter(_enhanceResult!);
+    }
   }
 
   /// ML-Kit object detection, reused: finds the main subject's own aspect
@@ -1299,13 +1362,16 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
               // Effect/etc. — give them a smaller floor so they don't
               // reserve preview space they don't need; still draggable up
               // via the handle if wanted.
-              final panelFloor = showTextPanel
-                  ? _kTextStylePanelMinHeight
-                  : showStickerPanel
-                  ? _kStickerStylePanelMinHeight
-                  : _tool == _PhotoTool.crop
-                  ? _kCropPanelMinHeight
-                  : _kMinPanelHeight;
+              final panelFloor = AdaptiveLayout.s(
+                context,
+                showTextPanel
+                    ? _kTextStylePanelMinHeight
+                    : showStickerPanel
+                    ? _kStickerStylePanelMinHeight
+                    : _tool == _PhotoTool.crop
+                    ? _kCropPanelMinHeight
+                    : _kMinPanelHeight,
+              );
               final panelCeiling = math.max(panelFloor, maxPanelHeight);
               final panelHeight = (_panelHeightFraction * constraints.maxHeight)
                   .clamp(panelFloor, panelCeiling)
@@ -1668,6 +1734,42 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
                         );
                       },
                     ),
+                    if (_tool == _PhotoTool.enhance &&
+                        _enhanceMode == _EnhanceMode.compare &&
+                        _enhanceBaseline != null)
+                      Positioned.fill(
+                        child: IgnorePointer(
+                          child: ClipRect(
+                            clipper: const _LeftHalfClipper(),
+                            child: CustomPaint(
+                              painter: _PhotoPreviewPainter(
+                                image: image,
+                                project: project,
+                                layout: layout,
+                                filterPaint: Paint()
+                                  ..colorFilter = ColorFilter.matrix(
+                                    _enhanceBaseline!
+                                        .toPreviewLook(
+                                          filterPresetName:
+                                              FilterCatalog.presetNameForId(
+                                            _enhanceBaseline!.filterId,
+                                          ),
+                                        )
+                                        .colorMatrix(),
+                                  ),
+                                customBackground: _customBgImage,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    if (_tool == _PhotoTool.enhance &&
+                        _enhanceMode == _EnhanceMode.compare)
+                      const Positioned.fill(
+                        child: IgnorePointer(
+                          child: CustomPaint(painter: _CompareDividerPainter()),
+                        ),
+                      ),
                     if (cropBoxEditing)
                       Positioned.fill(
                         child: _CropBoxOverlay(
@@ -1879,6 +1981,21 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
         return SizedBox(height: panelHeight, child: _buildCropPanel(project));
       case _PhotoTool.canvas:
         return SizedBox(height: panelHeight, child: _buildCanvasPanel(project));
+      case _PhotoTool.background:
+        return SizedBox(
+          height: panelHeight,
+          child: _buildBackgroundPanel(project),
+        );
+      case _PhotoTool.enhance:
+        return SizedBox(
+          height: panelHeight,
+          child: _buildEnhancePanel(project),
+        );
+      case _PhotoTool.rotate:
+        return SizedBox(
+          height: panelHeight,
+          child: _buildRotatePanel(project),
+        );
       case _PhotoTool.frame:
         return SizedBox(height: panelHeight, child: _buildFramePanel(project));
       case _PhotoTool.doodle:
@@ -1918,9 +2035,10 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
   }
 
   Widget _buildPhotoAiPanel(PhotoProject project) {
-    return Padding(
+    return SingleChildScrollView(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           _buildPanelHeader('AI Assist'),
@@ -2677,15 +2795,242 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
               ),
             ],
           ),
-          const SizedBox(height: 4),
           Text(
-            'Background',
+            'Use Background tool for Blur / Color / Gradient fills',
             style: TextStyle(
-              color: Colors.white.withValues(alpha: 0.7),
-              fontSize: 12,
+              color: Colors.white.withValues(alpha: 0.45),
+              fontSize: 11,
             ),
           ),
-          const SizedBox(height: 6),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRotatePanel(PhotoProject project) {
+    Widget modeChip(_RotateMode mode, IconData icon, String label) {
+      final selected = _rotateMode == mode;
+      return GestureDetector(
+        onTap: () {
+          setState(() => _rotateMode = mode);
+          if (mode == _RotateMode.flip) {
+            ref.read(photoEditorProvider.notifier).toggleFlipH();
+          } else if (mode == _RotateMode.rotate) {
+            ref.read(photoEditorProvider.notifier).rotateClockwise();
+          }
+        },
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 48,
+              height: 48,
+              decoration: BoxDecoration(
+                color: selected ? Colors.white : const Color(0xFF1C1C1E),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: selected ? Colors.white : Colors.white24,
+                ),
+              ),
+              child: Icon(
+                icon,
+                color: selected ? Colors.black : Colors.white70,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              label,
+              style: TextStyle(
+                color: selected ? Colors.white : Colors.white70,
+                fontSize: 11,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final zoom = project.cropImageTransform.scale.clamp(1.0, 4.0);
+    final angleTurns = project.rotationQuarterTurns % 4;
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _buildPanelHeader('Rotate'),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+            children: [
+              modeChip(_RotateMode.flip, Icons.flip, 'Flip'),
+              modeChip(
+                _RotateMode.rotate,
+                Icons.rotate_90_degrees_cw,
+                'Rotate',
+              ),
+              modeChip(_RotateMode.angle, Icons.architecture, 'Angle'),
+              modeChip(_RotateMode.zoom, Icons.zoom_in, 'Zoom'),
+            ],
+          ),
+          const SizedBox(height: 12),
+          if (_rotateMode == _RotateMode.angle) ...[
+            Text(
+              'Angle  ${angleTurns * 90}°',
+              style: const TextStyle(color: Colors.white70, fontSize: 12),
+            ),
+            Slider(
+              value: angleTurns.toDouble(),
+              min: 0,
+              max: 3,
+              divisions: 3,
+              label: '${angleTurns * 90}°',
+              onChanged: (v) => ref
+                  .read(photoEditorProvider.notifier)
+                  .setRotationQuarterTurns(v.round()),
+            ),
+          ] else if (_rotateMode == _RotateMode.zoom) ...[
+            Text(
+              'Zoom  ${zoom.toStringAsFixed(1)}x',
+              style: const TextStyle(color: Colors.white70, fontSize: 12),
+            ),
+            Slider(
+              value: zoom,
+              min: 1,
+              max: 4,
+              onChanged: (v) {
+                final n = ref.read(photoEditorProvider.notifier);
+                // Zoom needs a fixed crop window — use native aspect if none.
+                if (project.cropRatio == null && _sourceImage != null) {
+                  final img = _sourceImage!;
+                  n.setCropRatio(img.width / img.height);
+                }
+                n.setCropImageTransform(
+                  project.cropImageTransform.copyWith(scale: v),
+                );
+              },
+            ),
+          ] else
+            Text(
+              _rotateMode == _RotateMode.flip
+                  ? 'Tap Flip again to mirror horizontally'
+                  : 'Tap Rotate again for another 90° turn',
+              style: TextStyle(
+                color: Colors.white.withValues(alpha: 0.55),
+                fontSize: 11,
+              ),
+              textAlign: TextAlign.center,
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildEnhancePanel(PhotoProject project) {
+    Widget chip({
+      required IconData icon,
+      required String label,
+      required bool selected,
+      required VoidCallback onTap,
+    }) {
+      return GestureDetector(
+        onTap: _enhanceBusy ? null : onTap,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 52,
+              height: 52,
+              decoration: BoxDecoration(
+                color: selected ? Colors.white : const Color(0xFF1C1C1E),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: selected ? Colors.white : Colors.white24,
+                ),
+              ),
+              child: Icon(
+                icon,
+                color: selected ? Colors.black : Colors.white70,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              label,
+              style: TextStyle(
+                color: selected ? Colors.white : Colors.white70,
+                fontSize: 12,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _buildPanelHeader('Enhance'),
+          if (_enhanceBusy)
+            const Padding(
+              padding: EdgeInsets.only(bottom: 12),
+              child: LinearProgressIndicator(minHeight: 2),
+            ),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+            children: [
+              chip(
+                icon: Icons.block,
+                label: 'Original',
+                selected: _enhanceMode == _EnhanceMode.original,
+                onTap: _applyEnhanceOriginal,
+              ),
+              chip(
+                icon: Icons.hd,
+                label: 'Enhance',
+                selected: _enhanceMode == _EnhanceMode.enhance,
+                onTap: () => unawaited(_applyEnhanceHd()),
+              ),
+              chip(
+                icon: Icons.compare,
+                label: 'Compare',
+                selected: _enhanceMode == _EnhanceMode.compare,
+                onTap: _applyEnhanceCompare,
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            _enhanceMode == _EnhanceMode.compare
+                ? 'Left = Original · Right = Enhance'
+                : 'Auto balance brightness, contrast, and saturation',
+            style: TextStyle(
+              color: Colors.white.withValues(alpha: 0.55),
+              fontSize: 11,
+            ),
+            textAlign: TextAlign.center,
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// InShot-style Background hub — Blur · Colors · Gradient (+ Aesthetic /
+  /// Pattern / Texture) · Gallery import · None.
+  Widget _buildBackgroundPanel(PhotoProject project) {
+    // "None" = no preset / gallery fill (solid color alone still counts as Colors).
+    final noneSelected = project.backgroundFillId == null &&
+        project.backgroundImagePath == null &&
+        project.canvasPadding <= 0;
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _buildPanelHeader('Background'),
           _hScrollHint(
             height: 28,
             child: ListView.separated(
@@ -2714,9 +3059,8 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
                       style: TextStyle(
                         color: selected ? Colors.black : Colors.white70,
                         fontSize: 12,
-                        fontWeight: selected
-                            ? FontWeight.w700
-                            : FontWeight.w400,
+                        fontWeight:
+                            selected ? FontWeight.w700 : FontWeight.w400,
                       ),
                     ),
                   ),
@@ -2724,43 +3068,72 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
               },
             ),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 10),
           _hScrollHint(
-            height: _backgroundCategoryIndex == 0 ? 32 : 64,
+            height: _backgroundCategoryIndex == 0 ? 40 : 72,
             child: _backgroundCategoryIndex == 0
                 ? ListView.separated(
                     scrollDirection: Axis.horizontal,
-                    itemCount: kBackgroundColorSwatches.length + 1,
+                    itemCount: kBackgroundColorSwatches.length + 2,
                     separatorBuilder: (_, _) => const SizedBox(width: 8),
                     itemBuilder: (context, index) {
                       if (index == 0) {
-                        final selected =
-                            project.backgroundImagePath != null;
+                        return GestureDetector(
+                          onTap: () {
+                            final n = ref.read(photoEditorProvider.notifier);
+                            n.setBackgroundFill(null);
+                            n.setBackgroundImage(null);
+                            n.setCanvasBackgroundColor(0xFF000000);
+                            n.setCanvasPadding(0);
+                          },
+                          child: Container(
+                            width: 32,
+                            height: 32,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: const Color(0xFF1C1C1E),
+                              border: Border.all(
+                                color: noneSelected
+                                    ? Colors.white
+                                    : Colors.white24,
+                                width: noneSelected ? 2 : 1,
+                              ),
+                            ),
+                            child: Icon(
+                              Icons.block,
+                              size: 16,
+                              color: noneSelected
+                                  ? Colors.white
+                                  : Colors.white54,
+                            ),
+                          ),
+                        );
+                      }
+                      if (index == 1) {
+                        final selected = project.backgroundImagePath != null;
                         return GestureDetector(
                           onTap: () => unawaited(_pickCustomBackground()),
                           child: Container(
-                            width: 28,
-                            height: 28,
+                            width: 32,
+                            height: 32,
                             decoration: BoxDecoration(
                               shape: BoxShape.circle,
                               border: Border.all(
-                                color: selected
-                                    ? Colors.white
-                                    : Colors.white24,
+                                color:
+                                    selected ? Colors.white : Colors.white24,
                                 width: selected ? 2 : 1,
                               ),
                             ),
                             child: const Icon(
                               Icons.image_outlined,
-                              size: 14,
+                              size: 16,
                               color: Colors.white70,
                             ),
                           ),
                         );
                       }
-                      final argb = kBackgroundColorSwatches[index - 1];
-                      final selected =
-                          project.backgroundImagePath == null &&
+                      final argb = kBackgroundColorSwatches[index - 2];
+                      final selected = project.backgroundImagePath == null &&
                           project.backgroundFillId == null &&
                           argb == project.canvasBackgroundColor;
                       return GestureDetector(
@@ -2768,8 +3141,8 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
                             .read(photoEditorProvider.notifier)
                             .setCanvasBackgroundColor(argb),
                         child: Container(
-                          width: 28,
-                          height: 28,
+                          width: 32,
+                          height: 32,
                           decoration: BoxDecoration(
                             color: Color(argb),
                             shape: BoxShape.circle,
@@ -2784,10 +3157,9 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
                   )
                 : ListView.separated(
                     scrollDirection: Axis.horizontal,
-                    itemCount:
-                        kBackgroundCategories[_backgroundCategoryIndex - 1]
-                            .presets
-                            .length,
+                    itemCount: kBackgroundCategories[_backgroundCategoryIndex - 1]
+                        .presets
+                        .length,
                     separatorBuilder: (_, _) => const SizedBox(width: 8),
                     itemBuilder: (context, index) {
                       final preset =
@@ -2802,8 +3174,8 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Container(
-                              width: 44,
-                              height: 44,
+                              width: 48,
+                              height: 48,
                               clipBehavior: Clip.antiAlias,
                               decoration: BoxDecoration(
                                 borderRadius: BorderRadius.circular(8),
@@ -2836,6 +3208,26 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
                       );
                     },
                   ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              const Icon(
+                Icons.photo_size_select_actual_outlined,
+                color: Colors.white54,
+                size: 16,
+              ),
+              Expanded(
+                child: Slider(
+                  value: project.canvasPadding,
+                  min: 0,
+                  max: 0.4,
+                  onChanged: (v) => ref
+                      .read(photoEditorProvider.notifier)
+                      .setCanvasPadding(v),
+                ),
+              ),
+            ],
           ),
         ],
       ),
@@ -3012,9 +3404,10 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
 
   Widget _buildMagicErasePanel(PhotoProject _) {
     final busy = ref.watch(photoMagicEraseBusyProvider);
-    return Padding(
+    return SingleChildScrollView(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           _buildPanelHeader('Magic Erase'),
@@ -3067,9 +3460,10 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
   }
 
   Widget _buildDoodlePanel(PhotoProject project) {
-    return Padding(
+    return SingleChildScrollView(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           _buildPanelHeader('Doodle'),
@@ -3232,250 +3626,297 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen>
 
   Widget _buildEffectPanel(PhotoProject project) {
     final category = kEffectCategories[_effectCategoryIndex];
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: _buildPanelHeader('Effect'),
-        ),
-        SizedBox(
-          height: 30,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            itemCount: kEffectCategories.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 8),
-            itemBuilder: (context, index) {
-              final selected = index == _effectCategoryIndex;
-              return GestureDetector(
-                onTap: () => setState(() => _effectCategoryIndex = index),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 4,
-                  ),
-                  decoration: BoxDecoration(
-                    color: selected ? Colors.white : const Color(0xFF1C1C1E),
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  alignment: Alignment.center,
-                  child: Text(
-                    kEffectCategories[index].label,
-                    style: TextStyle(
-                      color: selected ? Colors.black : Colors.white70,
-                      fontSize: 12,
-                      fontWeight: selected ? FontWeight.w700 : FontWeight.w400,
-                    ),
-                  ),
-                ),
-              );
-            },
-          ),
-        ),
-        const SizedBox(height: 8),
-        Expanded(
-          child: ListView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            children: [
-              _EffectThumb(
-                label: 'None',
-                selected: project.effectId == null,
-                image: _sourceImage,
-                previewProject: _effectPreviewProject(project, null),
-                onTap: () =>
-                    ref.read(photoEditorProvider.notifier).setEffect(null),
-              ),
-              for (final effect in category.effects)
-                _EffectThumb(
-                  label: effect.label,
-                  selected: project.effectId == effect.id,
-                  image: _sourceImage,
-                  previewProject: _effectPreviewProject(project, effect.id),
-                  onTap: () => ref
-                      .read(photoEditorProvider.notifier)
-                      .setEffect(effect.id),
-                ),
-            ],
-          ),
-        ),
-        if (project.effectId != null)
+    return SingleChildScrollView(
+      physics: const ClampingScrollPhysics(),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Row(
-              children: [
-                const Icon(Icons.opacity, color: Colors.white54, size: 16),
-                Expanded(
-                  child: Slider(
-                    value: project.effectIntensity,
-                    onChanged: (v) => ref
-                        .read(photoEditorProvider.notifier)
-                        .setEffectIntensity(v),
+            child: _buildPanelHeader('Effect'),
+          ),
+          SizedBox(
+            height: 30,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              itemCount: kEffectCategories.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 8),
+              itemBuilder: (context, index) {
+                final selected = index == _effectCategoryIndex;
+                return GestureDetector(
+                  onTap: () => setState(() => _effectCategoryIndex = index),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: selected ? Colors.white : const Color(0xFF1C1C1E),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    alignment: Alignment.center,
+                    child: Text(
+                      kEffectCategories[index].label,
+                      style: TextStyle(
+                        color: selected ? Colors.black : Colors.white70,
+                        fontSize: 12,
+                        fontWeight:
+                            selected ? FontWeight.w700 : FontWeight.w400,
+                      ),
+                    ),
                   ),
+                );
+              },
+            ),
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            height: 82,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              children: [
+                _EffectThumb(
+                  label: 'None',
+                  selected: project.effectId == null,
+                  image: _sourceImage,
+                  previewProject: _effectPreviewProject(project, null),
+                  onTap: () =>
+                      ref.read(photoEditorProvider.notifier).setEffect(null),
                 ),
+                for (final effect in category.effects)
+                  _EffectThumb(
+                    label: effect.label,
+                    selected: project.effectId == effect.id,
+                    image: _sourceImage,
+                    previewProject: _effectPreviewProject(project, effect.id),
+                    onTap: () => ref
+                        .read(photoEditorProvider.notifier)
+                        .setEffect(effect.id),
+                  ),
               ],
             ),
           ),
-      ],
+          if (project.effectId != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Row(
+                children: [
+                  const Icon(Icons.opacity, color: Colors.white54, size: 16),
+                  Expanded(
+                    child: Slider(
+                      value: project.effectIntensity,
+                      onChanged: (v) => ref
+                          .read(photoEditorProvider.notifier)
+                          .setEffectIntensity(v),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
     );
   }
 
   Widget _buildToolBar() {
+    final barHeight = AdaptiveLayout.s(context, 76);
+    final padV = AdaptiveLayout.s(context, 6);
+    final gap = AdaptiveLayout.s(context, 2);
     return Container(
       color: Colors.black,
-      padding: const EdgeInsets.symmetric(vertical: 10),
-      child: SingleChildScrollView(
+      height: barHeight,
+      padding: EdgeInsets.symmetric(vertical: padV),
+      child: ListView(
         scrollDirection: Axis.horizontal,
-        child: Row(
-          children: [
-            _ToolBarButton(
-              icon: Icons.tune,
-              label: 'Filter',
-              active: _tool == _PhotoTool.filter,
-              onTap: () => _setTool(_PhotoTool.filter),
-            ),
-            _ToolBarButton(
-              icon: Icons.auto_fix_high,
-              label: 'Auto Enhance',
-              active: false,
-              onTap: () => unawaited(_autoEnhance()),
-            ),
-            _ToolBarButton(
-              icon: Icons.smart_toy_outlined,
-              label: 'AI',
-              active: _tool == _PhotoTool.aiAssist,
-              onTap: () => _setTool(_PhotoTool.aiAssist),
-            ),
-            _ToolBarButton(
-              icon: Icons.open_in_full,
-              label: 'Expand',
-              active: false,
-              onTap: () => unawaited(() async {
-                final baked =
-                    await ref.read(photoEditorProvider.notifier).expandCanvas();
-                if (!mounted) return;
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(
-                      baked
-                          ? 'Outpaint expand baked'
-                          : 'Expand applied as soft padding (bake failed)',
-                    ),
-                  ),
-                );
-              }()),
-            ),
-            _ToolBarButton(
-              icon: Icons.crop,
-              label: 'Crop',
-              active: _tool == _PhotoTool.crop,
-              onTap: () => _setTool(_PhotoTool.crop),
-            ),
-            _ToolBarButton(
-              icon: Icons.aspect_ratio,
-              label: 'Canvas',
-              active: _tool == _PhotoTool.canvas,
-              onTap: () => _setTool(_PhotoTool.canvas),
-            ),
-            _ToolBarButton(
-              icon: Icons.filter_frames_outlined,
-              label: 'Frame',
-              active: _tool == _PhotoTool.frame,
-              onTap: () => _setTool(_PhotoTool.frame),
-            ),
-            _ToolBarButton(
-              icon: Icons.auto_awesome,
-              label: 'Effect',
-              active: _tool == _PhotoTool.effect,
-              onTap: () => _setTool(_PhotoTool.effect),
-            ),
-            _ToolBarButton(
-              icon: Icons.auto_fix_off,
-              label: 'Erase',
-              active: _tool == _PhotoTool.magicErase,
-              onTap: () => _setTool(_PhotoTool.magicErase),
-            ),
-            _ToolBarButton(
-              icon: Icons.portrait,
-              label: 'Cutout',
-              active: _tool == _PhotoTool.cutout,
-              onTap: () => _setTool(_PhotoTool.cutout),
-            ),
-            _ToolBarButton(
-              icon: Icons.face_retouching_natural,
-              label: 'Face',
-              active: _tool == _PhotoTool.faceBeauty,
-              onTap: () => _setTool(_PhotoTool.faceBeauty),
-            ),
-            _ToolBarButton(
-              icon: Icons.category_outlined,
-              label: 'Object',
-              active: _tool == _PhotoTool.object,
-              onTap: () => _setTool(_PhotoTool.object),
-            ),
-            _ToolBarButton(
-              icon: Icons.text_snippet_outlined,
-              label: 'Scan Text',
-              active: false,
-              onTap: () => unawaited(_scanTextFromPhoto()),
-            ),
-            _ToolBarButton(
-              icon: Icons.sell_outlined,
-              label: 'Tags',
-              active: false,
-              onTap: () => unawaited(_suggestHashtags()),
-            ),
-            _ToolBarButton(
-              icon: Icons.blur_on,
-              label: 'Sharpness',
-              active: false,
-              onTap: () => unawaited(_checkSharpness()),
-            ),
-            _ToolBarButton(
-              icon: Icons.accessibility_new,
-              label: 'Pose',
-              active: _tool == _PhotoTool.pose,
-              onTap: () => _setTool(_PhotoTool.pose),
-            ),
-            _ToolBarButton(
-              icon: Icons.auto_fix_normal,
-              label: 'Creative',
-              active: _tool == _PhotoTool.creative,
-              onTap: () => _setTool(_PhotoTool.creative),
-            ),
-            _ToolBarButton(
-              icon: Icons.brush_outlined,
-              label: 'Doodle',
-              active: _tool == _PhotoTool.doodle,
-              onTap: () => _setTool(_PhotoTool.doodle),
-            ),
-            _ToolBarButton(
-              icon: Icons.picture_in_picture_alt_outlined,
-              label: 'PIP',
-              active: false,
-              onTap: () => unawaited(_addPipImage()),
-            ),
-            _ToolBarButton(
-              icon: Icons.text_fields,
-              label: 'Text',
-              active: _tool == _PhotoTool.text,
-              onTap: _addText,
-            ),
-            _ToolBarButton(
-              icon: Icons.emoji_emotions_outlined,
-              label: 'Sticker',
-              active: _tool == _PhotoTool.sticker,
-              onTap: () => _setTool(_PhotoTool.sticker),
-            ),
-            _ToolBarButton(
-              icon: Icons.animation,
-              label: 'Lottie',
-              active: _tool == _PhotoTool.lottie,
-              onTap: () => _setTool(_PhotoTool.lottie),
-            ),
-          ],
+        physics: const BouncingScrollPhysics(),
+        padding: EdgeInsets.symmetric(
+          horizontal: AdaptiveLayout.s(context, 8),
         ),
+        children: [
+          _ToolBarButton(
+            icon: Icons.tune,
+            label: 'Filter',
+            active: _tool == _PhotoTool.filter,
+            onTap: () => _setTool(_PhotoTool.filter),
+          ),
+          SizedBox(width: gap),
+          _ToolBarButton(
+            icon: Icons.hd_outlined,
+            label: 'Enhance',
+            active: _tool == _PhotoTool.enhance,
+            onTap: () => _setTool(_PhotoTool.enhance),
+          ),
+          SizedBox(width: gap),
+          _ToolBarButton(
+            icon: Icons.smart_toy_outlined,
+            label: 'AI',
+            active: _tool == _PhotoTool.aiAssist,
+            onTap: () => _setTool(_PhotoTool.aiAssist),
+          ),
+          SizedBox(width: gap),
+          _ToolBarButton(
+            icon: Icons.open_in_full,
+            label: 'Expand',
+            active: false,
+            onTap: () => unawaited(() async {
+              final baked =
+                  await ref.read(photoEditorProvider.notifier).expandCanvas();
+              if (!mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    baked
+                        ? 'Outpaint expand baked'
+                        : 'Expand applied as soft padding (bake failed)',
+                  ),
+                ),
+              );
+            }()),
+          ),
+          SizedBox(width: gap),
+          _ToolBarButton(
+            icon: Icons.crop,
+            label: 'Crop',
+            active: _tool == _PhotoTool.crop,
+            onTap: () => _setTool(_PhotoTool.crop),
+          ),
+          SizedBox(width: gap),
+          _ToolBarButton(
+            icon: Icons.rotate_90_degrees_cw,
+            label: 'Rotate',
+            active: _tool == _PhotoTool.rotate,
+            onTap: () => _setTool(_PhotoTool.rotate),
+          ),
+          SizedBox(width: gap),
+          _ToolBarButton(
+            icon: Icons.aspect_ratio,
+            label: 'Canvas',
+            active: _tool == _PhotoTool.canvas,
+            onTap: () => _setTool(_PhotoTool.canvas),
+          ),
+          SizedBox(width: gap),
+          _ToolBarButton(
+            icon: Icons.wallpaper_outlined,
+            label: 'Background',
+            active: _tool == _PhotoTool.background,
+            onTap: () => _setTool(_PhotoTool.background),
+          ),
+          SizedBox(width: gap),
+          _ToolBarButton(
+            icon: Icons.filter_frames_outlined,
+            label: 'Frame',
+            active: _tool == _PhotoTool.frame,
+            onTap: () => _setTool(_PhotoTool.frame),
+          ),
+          SizedBox(width: gap),
+          _ToolBarButton(
+            icon: Icons.auto_awesome,
+            label: 'Effect',
+            active: _tool == _PhotoTool.effect,
+            onTap: () => _setTool(_PhotoTool.effect),
+          ),
+          SizedBox(width: gap),
+          _ToolBarButton(
+            icon: Icons.auto_fix_off,
+            label: 'Remove',
+            active: _tool == _PhotoTool.magicErase,
+            onTap: () => _setTool(_PhotoTool.magicErase),
+          ),
+          SizedBox(width: gap),
+          _ToolBarButton(
+            icon: Icons.portrait,
+            label: 'Cutout',
+            active: _tool == _PhotoTool.cutout,
+            onTap: () => _setTool(_PhotoTool.cutout),
+          ),
+          SizedBox(width: gap),
+          _ToolBarButton(
+            icon: Icons.face_retouching_natural,
+            label: 'Portrait',
+            active: _tool == _PhotoTool.faceBeauty,
+            onTap: () => _setTool(_PhotoTool.faceBeauty),
+          ),
+          SizedBox(width: gap),
+          _ToolBarButton(
+            icon: Icons.category_outlined,
+            label: 'Object',
+            active: _tool == _PhotoTool.object,
+            onTap: () => _setTool(_PhotoTool.object),
+          ),
+          SizedBox(width: gap),
+          _ToolBarButton(
+            icon: Icons.text_snippet_outlined,
+            label: 'Scan Text',
+            active: false,
+            onTap: () => unawaited(_scanTextFromPhoto()),
+          ),
+          SizedBox(width: gap),
+          _ToolBarButton(
+            icon: Icons.sell_outlined,
+            label: 'Tags',
+            active: false,
+            onTap: () => unawaited(_suggestHashtags()),
+          ),
+          SizedBox(width: gap),
+          _ToolBarButton(
+            icon: Icons.blur_on,
+            label: 'Sharpness',
+            active: false,
+            onTap: () => unawaited(_checkSharpness()),
+          ),
+          SizedBox(width: gap),
+          _ToolBarButton(
+            icon: Icons.accessibility_new,
+            label: 'Pose',
+            active: _tool == _PhotoTool.pose,
+            onTap: () => _setTool(_PhotoTool.pose),
+          ),
+          SizedBox(width: gap),
+          _ToolBarButton(
+            icon: Icons.auto_fix_normal,
+            label: 'Creative',
+            active: _tool == _PhotoTool.creative,
+            onTap: () => _setTool(_PhotoTool.creative),
+          ),
+          SizedBox(width: gap),
+          _ToolBarButton(
+            icon: Icons.brush_outlined,
+            label: 'Doodle',
+            active: _tool == _PhotoTool.doodle,
+            onTap: () => _setTool(_PhotoTool.doodle),
+          ),
+          SizedBox(width: gap),
+          _ToolBarButton(
+            icon: Icons.picture_in_picture_alt_outlined,
+            label: 'PIP',
+            active: false,
+            onTap: () => unawaited(_addPipImage()),
+          ),
+          SizedBox(width: gap),
+          _ToolBarButton(
+            icon: Icons.text_fields,
+            label: 'Text',
+            active: _tool == _PhotoTool.text,
+            onTap: _addText,
+          ),
+          SizedBox(width: gap),
+          _ToolBarButton(
+            icon: Icons.emoji_emotions_outlined,
+            label: 'Sticker',
+            active: _tool == _PhotoTool.sticker,
+            onTap: () => _setTool(_PhotoTool.sticker),
+          ),
+          SizedBox(width: gap),
+          _ToolBarButton(
+            icon: Icons.animation,
+            label: 'Lottie',
+            active: _tool == _PhotoTool.lottie,
+            onTap: () => _setTool(_PhotoTool.lottie),
+          ),
+        ],
       ),
     );
   }
@@ -3794,20 +4235,31 @@ class _ToolBarButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final color = active ? Colors.white : Colors.white70;
+    final tileW = AdaptiveLayout.toolTileWidth(context);
+    final iconSize = AdaptiveLayout.s(context, 24);
+    final fontSize = AdaptiveLayout.s(context, 11);
+    final gap = AdaptiveLayout.s(context, 4);
     return InkWell(
       onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+      borderRadius: BorderRadius.circular(AdaptiveLayout.s(context, 12)),
+      child: SizedBox(
+        width: tileW,
         child: Column(
-          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(icon, color: color),
-            const SizedBox(height: 4),
+            Icon(icon, color: color, size: iconSize),
+            SizedBox(height: gap),
             Text(
               label,
-              style: TextStyle(color: color, fontSize: 12),
+              style: TextStyle(
+                color: color,
+                fontSize: fontSize,
+                height: 1.1,
+                fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+              ),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
             ),
           ],
         ),
@@ -4054,4 +4506,37 @@ class _CropGridPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _CropGridPainter oldDelegate) => false;
+}
+
+/// Clips the Enhance Compare overlay to the left half of the preview.
+class _LeftHalfClipper extends CustomClipper<Rect> {
+  const _LeftHalfClipper();
+
+  @override
+  Rect getClip(Size size) => Rect.fromLTWH(0, 0, size.width / 2, size.height);
+
+  @override
+  bool shouldReclip(covariant _LeftHalfClipper oldClipper) => false;
+}
+
+class _CompareDividerPainter extends CustomPainter {
+  const _CompareDividerPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final x = size.width / 2;
+    final line = Paint()
+      ..color = Colors.white.withValues(alpha: 0.9)
+      ..strokeWidth = 2;
+    canvas.drawLine(Offset(x, 0), Offset(x, size.height), line);
+    canvas.drawCircle(Offset(x, size.height / 2), 10, Paint()..color = Colors.white);
+    canvas.drawCircle(
+      Offset(x, size.height / 2),
+      8,
+      Paint()..color = const Color(0xFF1C1C1E),
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _CompareDividerPainter oldDelegate) => false;
 }

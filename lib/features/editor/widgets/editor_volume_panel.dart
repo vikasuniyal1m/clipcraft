@@ -13,6 +13,7 @@ class EditorVolumePanel extends StatefulWidget {
     required this.originalMuted,
     required this.originalVolume,
     required this.originalDenoise,
+    required this.originalVoiceEnhance,
     required this.musicTrack,
     required this.onConfirm,
     required this.onBack,
@@ -22,6 +23,7 @@ class EditorVolumePanel extends StatefulWidget {
     required this.onMusicVolumePreview,
     required this.onMusicVolumeCommit,
     required this.onDenoise,
+    required this.onVoiceEnhance,
     this.autoDuckMusic = true,
     this.onAutoDuck,
   });
@@ -29,6 +31,7 @@ class EditorVolumePanel extends StatefulWidget {
   final bool originalMuted;
   final double originalVolume;
   final bool originalDenoise;
+  final bool originalVoiceEnhance;
   final AudioTrack? musicTrack;
   final VoidCallback onConfirm;
   final VoidCallback onBack;
@@ -38,6 +41,7 @@ class EditorVolumePanel extends StatefulWidget {
   final ValueChanged<double> onMusicVolumePreview;
   final ValueChanged<double> onMusicVolumeCommit;
   final ValueChanged<bool> onDenoise;
+  final ValueChanged<bool> onVoiceEnhance;
   final bool autoDuckMusic;
   final ValueChanged<bool>? onAutoDuck;
 
@@ -130,7 +134,7 @@ class _EditorVolumePanelState extends State<EditorVolumePanel> {
       title: 'Volume',
       onBack: widget.onBack,
       onConfirm: widget.onConfirm,
-      height: 260,
+      height: 320,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
         child: SingleChildScrollView(
@@ -181,87 +185,89 @@ class _EditorVolumePanelState extends State<EditorVolumePanel> {
                 onChangeEnd: music == null ? null : _onMusicEnd,
               ),
               const SizedBox(height: 4),
-              Material(
-                color: home.createCardColor,
-                borderRadius: BorderRadius.circular(12),
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(10, 4, 4, 4),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Denoise',
-                              style: TextStyle(
-                                color: home.brandTextColor,
-                                fontWeight: FontWeight.w700,
-                                fontSize: 13,
-                              ),
-                            ),
-                            Text(
-                              'Clear hums on original video audio',
-                              style: TextStyle(
-                                color: home.actionLabelColor,
-                                fontSize: 11,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      Switch.adaptive(
-                        value: widget.originalDenoise,
-                        activeThumbColor: home.actionIconColor,
-                        activeTrackColor: home.linkTextColor,
-                        onChanged: widget.onDenoise,
-                      ),
-                    ],
-                  ),
-                ),
+              _ToggleCard(
+                title: 'Voice Enhance',
+                subtitle: 'Clearer speech — EQ, denoise, loudness',
+                value: widget.originalVoiceEnhance,
+                onChanged: widget.onVoiceEnhance,
               ),
               const SizedBox(height: 6),
-              Material(
-                color: home.createCardColor,
-                borderRadius: BorderRadius.circular(12),
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(10, 4, 4, 4),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Duck music under voice',
-                              style: TextStyle(
-                                color: home.brandTextColor,
-                                fontWeight: FontWeight.w700,
-                                fontSize: 13,
-                              ),
-                            ),
-                            Text(
-                              'Music dips automatically while VO plays',
-                              style: TextStyle(
-                                color: home.actionLabelColor,
-                                fontSize: 11,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      Switch.adaptive(
-                        value: widget.autoDuckMusic,
-                        activeThumbColor: home.actionIconColor,
-                        activeTrackColor: home.linkTextColor,
-                        onChanged: widget.onAutoDuck,
-                      ),
-                    ],
-                  ),
-                ),
+              _ToggleCard(
+                title: 'Denoise',
+                subtitle: widget.originalVoiceEnhance
+                    ? 'Off while Voice Enhance is on'
+                    : 'Clear hums on original video audio',
+                value: widget.originalDenoise,
+                onChanged:
+                    widget.originalVoiceEnhance ? null : widget.onDenoise,
+              ),
+              const SizedBox(height: 6),
+              _ToggleCard(
+                title: 'Duck music under voice',
+                subtitle: 'Music dips automatically while VO plays',
+                value: widget.autoDuckMusic,
+                onChanged: widget.onAutoDuck,
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ToggleCard extends StatelessWidget {
+  const _ToggleCard({
+    required this.title,
+    required this.subtitle,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final String title;
+  final String subtitle;
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final home = context.editorHomeTheme;
+    return Material(
+      color: home.createCardColor,
+      borderRadius: BorderRadius.circular(12),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(10, 4, 4, 4),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: TextStyle(
+                      color: home.brandTextColor,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 13,
+                    ),
+                  ),
+                  Text(
+                    subtitle,
+                    style: TextStyle(
+                      color: home.actionLabelColor,
+                      fontSize: 11,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Switch.adaptive(
+              value: value,
+              activeThumbColor: home.actionIconColor,
+              activeTrackColor: home.linkTextColor,
+              onChanged: onChanged,
+            ),
+          ],
         ),
       ),
     );

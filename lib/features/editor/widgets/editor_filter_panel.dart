@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../../../core/theme/editor_home_theme.dart';
 import '../../projects/models/clip_filter_state.dart';
 import '../../projects/models/curve_point.dart';
+import '../../projects/models/hsl_bands.dart';
 import '../../projects/models/lut_cube.dart';
 import '../../projects/models/preview_look.dart';
 import '../models/filter_catalog.dart';
@@ -18,12 +19,28 @@ class EditorFilterPanel extends StatefulWidget {
     required this.onChanged,
     required this.onConfirm,
     this.onBack,
+    this.matchColorSources = const [],
+    this.onMatchColor,
+    this.onAutoColorGrade,
+    this.autoColorGradeBusy = false,
   });
 
   final ClipFilterState state;
   final ValueChanged<ClipFilterState> onChanged;
   final VoidCallback onConfirm;
   final VoidCallback? onBack;
+
+  /// Other clips available as Match Color sources (label + id).
+  final List<({String id, String label})> matchColorSources;
+
+  /// Called when user picks a source clip to copy grade from.
+  final ValueChanged<String>? onMatchColor;
+
+  /// One-tap Auto Color Grade (preset id string, e.g. `auto`, `cinematic`).
+  final ValueChanged<String>? onAutoColorGrade;
+
+  /// True while auto grade is sampling a frame.
+  final bool autoColorGradeBusy;
 
   @override
   State<EditorFilterPanel> createState() => _EditorFilterPanelState();
@@ -34,11 +51,12 @@ class _EditorFilterPanelState extends State<EditorFilterPanel>
   late TabController _tabs;
   late ClipFilterState _state;
   FilterStylePack? _packFilter;
+  HslBandId _hslBand = HslBandId.red;
 
   @override
   void initState() {
     super.initState();
-    _tabs = TabController(length: 3, vsync: this);
+    _tabs = TabController(length: 4, vsync: this);
     _state = widget.state;
   }
 
@@ -89,6 +107,7 @@ class _EditorFilterPanelState extends State<EditorFilterPanel>
             tabs: const [
               Tab(text: 'FILTER'),
               Tab(text: 'ADJUST'),
+              Tab(text: 'HSL'),
               Tab(text: 'CURVE'),
             ],
           ),
@@ -98,6 +117,7 @@ class _EditorFilterPanelState extends State<EditorFilterPanel>
               children: [
                 _filterTab(home),
                 _adjustTab(home),
+                _hslTab(home),
                 _curveTab(home),
               ],
             ),
@@ -136,7 +156,7 @@ class _EditorFilterPanelState extends State<EditorFilterPanel>
           height: 72,
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.fromLTRB(10, 8, 10, 4),
+            padding: const EdgeInsets.fromLTRB(10, 4, 10, 4),
             itemCount: filters.length,
             separatorBuilder: (_, _) => const SizedBox(width: 8),
             itemBuilder: (context, index) {
@@ -195,7 +215,7 @@ class _EditorFilterPanelState extends State<EditorFilterPanel>
                             ),
                           ),
                         ),
-                        const SizedBox(height: 4),
+                        const SizedBox(height: 2),
                         Text(
                           filter.name,
                           maxLines: 1,
@@ -262,16 +282,71 @@ class _EditorFilterPanelState extends State<EditorFilterPanel>
               ),
               if (_state.lutPath != null)
                 TextButton(
-                  onPressed: () =>
-                      _emit(_state.copyWith(clearLutPath: true)),
+                  onPressed: () {
+                    LutPreviewCache.invalidate(_state.lutPath);
+                    _emit(_state.copyWith(clearLutPath: true));
+                  },
                   child: const Text('Clear', style: TextStyle(fontSize: 11)),
                 ),
+              if (widget.matchColorSources.isNotEmpty &&
+                  widget.onMatchColor != null) ...[
+                const SizedBox(width: 4),
+                TextButton.icon(
+                  onPressed: () => _pickMatchColor(context),
+                  icon: const Icon(Icons.palette_outlined, size: 16),
+                  label: const Text(
+                    'Match Color',
+                    style: TextStyle(fontSize: 11),
+                  ),
+                ),
+              ],
             ],
           ),
         ),
       ],
       ),
     );
+  }
+
+  Future<void> _pickMatchColor(BuildContext context) async {
+    final sources = widget.matchColorSources;
+    final onMatch = widget.onMatchColor;
+    if (sources.isEmpty || onMatch == null) return;
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: context.editorHomeTheme.createCardColor,
+      builder: (ctx) {
+        final home = ctx.editorHomeTheme;
+        return SafeArea(
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                child: Text(
+                  'Match color from…',
+                  style: TextStyle(
+                    color: home.brandTextColor,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 14,
+                  ),
+                ),
+              ),
+              for (final source in sources)
+                ListTile(
+                  dense: true,
+                  title: Text(
+                    source.label,
+                    style: TextStyle(color: home.brandTextColor),
+                  ),
+                  onTap: () => Navigator.pop(ctx, source.id),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+    if (picked != null) onMatch(picked);
   }
 
   Future<void> _importLut() async {
@@ -327,6 +402,156 @@ class _EditorFilterPanelState extends State<EditorFilterPanel>
           ),
         ),
       ),
+    );
+  }
+
+  Widget _hslTab(EditorHomeTheme home) {
+    final adj = _state.hslBands.band(_hslBand);
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Select a color, then tune H / S / L',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w500,
+                  color: home.actionLabelColor,
+                ),
+              ),
+            ),
+            GestureDetector(
+              onTap: () => _emit(
+                _state.copyWith(hslBands: HslBandsState.identity),
+              ),
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                decoration: BoxDecoration(
+                  border: Border.all(color: home.actionLabelColor),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  'Reset',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: home.actionLabelColor,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        SizedBox(
+          height: 40,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: HslBandId.values.length,
+            separatorBuilder: (_, _) => const SizedBox(width: 8),
+            itemBuilder: (context, index) {
+              final id = HslBandId.values[index];
+              final selected = id == _hslBand;
+              final active = !_state.hslBands.band(id).isIdentity;
+              return GestureDetector(
+                onTap: () => setState(() => _hslBand = id),
+                child: Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: Color(id.swatchArgb),
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: selected
+                          ? home.linkTextColor
+                          : active
+                              ? Colors.white70
+                              : Colors.white24,
+                      width: selected ? 2.5 : 1,
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          _hslBand.label,
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w700,
+            color: home.brandTextColor,
+          ),
+        ),
+        const SizedBox(height: 8),
+        _adjSlider(
+          home,
+          label: 'Hue',
+          value: adj.hue,
+          onChanged: (v) => _emit(
+            _state.copyWith(
+              hslBands: _state.hslBands.copyWithBand(
+                _hslBand,
+                adj.copyWith(hue: v),
+              ),
+            ),
+          ),
+          onReset: () => _emit(
+            _state.copyWith(
+              hslBands: _state.hslBands.copyWithBand(
+                _hslBand,
+                adj.copyWith(hue: 0),
+              ),
+            ),
+          ),
+        ),
+        _adjSlider(
+          home,
+          label: 'Saturation',
+          value: adj.saturation,
+          onChanged: (v) => _emit(
+            _state.copyWith(
+              hslBands: _state.hslBands.copyWithBand(
+                _hslBand,
+                adj.copyWith(saturation: v),
+              ),
+            ),
+          ),
+          onReset: () => _emit(
+            _state.copyWith(
+              hslBands: _state.hslBands.copyWithBand(
+                _hslBand,
+                adj.copyWith(saturation: 0),
+              ),
+            ),
+          ),
+        ),
+        _adjSlider(
+          home,
+          label: 'Luminance',
+          value: adj.luminance,
+          onChanged: (v) => _emit(
+            _state.copyWith(
+              hslBands: _state.hslBands.copyWithBand(
+                _hslBand,
+                adj.copyWith(luminance: v),
+              ),
+            ),
+          ),
+          onReset: () => _emit(
+            _state.copyWith(
+              hslBands: _state.hslBands.copyWithBand(
+                _hslBand,
+                adj.copyWith(luminance: 0),
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -388,6 +613,39 @@ class _EditorFilterPanelState extends State<EditorFilterPanel>
     return ListView(
       padding: const EdgeInsets.symmetric(horizontal: 12),
       children: [
+        if (widget.onAutoColorGrade != null) ...[
+          SizedBox(
+            height: 36,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              children: [
+                for (final preset in const [
+                  ('auto', 'Auto'),
+                  ('cinematic', 'Cinema'),
+                  ('vibrant', 'Vibrant'),
+                  ('soft', 'Soft'),
+                  ('cool', 'Cool'),
+                  ('warm', 'Warm'),
+                ])
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: ActionChip(
+                      label: Text(
+                        widget.autoColorGradeBusy && preset.$1 == 'auto'
+                            ? '…'
+                            : preset.$2,
+                        style: const TextStyle(fontSize: 11),
+                      ),
+                      onPressed: widget.autoColorGradeBusy
+                          ? null
+                          : () => widget.onAutoColorGrade!(preset.$1),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 4),
+        ],
         Align(
           alignment: Alignment.centerRight,
           child: TextButton(
@@ -500,6 +758,15 @@ class _EditorFilterPanelState extends State<EditorFilterPanel>
           max: 1,
           onChanged: (v) => _emit(_state.copyWith(vignette: v)),
           onReset: () => _emit(_state.copyWith(vignette: 0)),
+        ),
+        _adjSlider(
+          home,
+          label: 'Beauty',
+          value: _state.beauty,
+          min: 0,
+          max: 1,
+          onChanged: (v) => _emit(_state.copyWith(beauty: v)),
+          onReset: () => _emit(_state.copyWith(beauty: 0)),
         ),
       ],
     );

@@ -27,14 +27,15 @@ class AnimatedDrawtextPosition {
 }
 
 const _slideAnimations = {'slideUp', 'slideDown', 'slideLeft', 'slideRight'};
-const _scaleAnimations = {'zoom', 'pop'};
+const _scaleAnimations = {'zoom', 'pop', 'flip', 'typewriter'};
 
 bool animatesPosition(String inAnimation, String outAnimation) =>
     _slideAnimations.contains(inAnimation) ||
     _slideAnimations.contains(outAnimation);
 
 bool animatesScale(String inAnimation, String outAnimation) =>
-    _scaleAnimations.contains(inAnimation) || outAnimation == 'zoom';
+    _scaleAnimations.contains(inAnimation) ||
+    _scaleAnimations.contains(outAnimation);
 
 /// [baseXPercent]/[baseYPercent] are the layer's resting position (0…100,
 /// same convention as the old static `x=NN%`/`y=NN%`). Times are clip-local
@@ -104,10 +105,14 @@ AnimatedDrawtextPosition buildAnimatedDrawtextPosition({
 
   String? fontSizeExpr;
   if (needsScale) {
-    // zoom/pop: grow from a fraction of baseFontSize up to full size during
-    // the in-animation window (matches preview's 0.15→1.0 / 0.5→1.0 curve,
-    // simplified to one shared ramp for export).
-    final startFrac = inAnimation == 'pop' ? 0.5 : 0.15;
+    // zoom/pop/flip/typewriter: grow from a fraction of baseFontSize up to
+    // full size during the in-animation window.
+    final startFrac = switch (inAnimation) {
+      'pop' => 0.5,
+      'typewriter' => 0.92,
+      'flip' => 0.2,
+      _ => 0.15,
+    };
     fontSizeExpr =
         "'$baseFontSize*($startFrac+${(1 - startFrac).toStringAsFixed(2)}*$inP)'";
   }

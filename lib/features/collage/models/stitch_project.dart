@@ -11,6 +11,9 @@ enum StitchDirection { vertical, horizontal }
 /// inter-item spacing) is filled.
 enum StitchBackgroundMode { solid, gradient, blur }
 
+/// InShot-style Stitch Blend looks — map to spacing / backdrop styling.
+enum StitchBlendPreset { basic, comic, rgb, heart, star01, star02 }
+
 /// A single stitch collage editing session (export-and-discard).
 class StitchProject {
   const StitchProject({
@@ -23,6 +26,8 @@ class StitchProject {
     this.gradientColors = const [0xFFFFFFFF, 0xFFD6D6D6],
     this.transforms = const [],
     this.filterIds = const [],
+    this.blendPreset = StitchBlendPreset.basic,
+    this.blendIntensity = 0.35,
   });
 
   factory StitchProject.empty() => const StitchProject(imagePaths: []);
@@ -53,6 +58,12 @@ class StitchProject {
   /// [imagePaths]; null means no filter.
   final List<String?> filterIds;
 
+  /// Active Blend look (InShot-style BASIC / COMIC / RGB…).
+  final StitchBlendPreset blendPreset;
+
+  /// 0..1 — how strong the blend look's gap / backdrop bias is.
+  final double blendIntensity;
+
   bool get isEmpty => imagePaths.isEmpty;
 
   StitchProject _copyWith({
@@ -65,6 +76,8 @@ class StitchProject {
     List<int>? gradientColors,
     List<CollageCellTransform>? transforms,
     List<String?>? filterIds,
+    StitchBlendPreset? blendPreset,
+    double? blendIntensity,
   }) {
     return StitchProject(
       imagePaths: imagePaths ?? this.imagePaths,
@@ -76,6 +89,8 @@ class StitchProject {
       gradientColors: gradientColors ?? this.gradientColors,
       transforms: transforms ?? this.transforms,
       filterIds: filterIds ?? this.filterIds,
+      blendPreset: blendPreset ?? this.blendPreset,
+      blendIntensity: blendIntensity ?? this.blendIntensity,
     );
   }
 
@@ -164,4 +179,71 @@ class StitchProject {
 
   StitchProject withGradientColors(int start, int end) =>
       _copyWith(gradientColors: [start, end], backgroundMode: StitchBackgroundMode.gradient);
+
+  StitchProject withBlendIntensity(double value) =>
+      _copyWith(blendIntensity: value.clamp(0.0, 1.0));
+
+  /// Applies an InShot-like Blend preset (gap + backdrop styling).
+  StitchProject withBlendPreset(StitchBlendPreset preset, {double? intensity}) {
+    final t = (intensity ?? blendIntensity).clamp(0.0, 1.0);
+    final gap = switch (preset) {
+      StitchBlendPreset.basic => 0.0 + 6 * t,
+      StitchBlendPreset.comic => 4.0 + 16 * t,
+      StitchBlendPreset.rgb => 2.0 + 12 * t,
+      StitchBlendPreset.heart => 6.0 + 14 * t,
+      StitchBlendPreset.star01 => 8.0 + 12 * t,
+      StitchBlendPreset.star02 => 10.0 + 18 * t,
+    };
+    final margin = 8.0 + 20 * t;
+    return switch (preset) {
+      StitchBlendPreset.basic => _copyWith(
+          blendPreset: preset,
+          blendIntensity: t,
+          spacing: gap,
+          outerMargin: margin,
+          backgroundMode: StitchBackgroundMode.solid,
+          backgroundColor: 0xFFFFFFFF,
+        ),
+      StitchBlendPreset.comic => _copyWith(
+          blendPreset: preset,
+          blendIntensity: t,
+          spacing: gap,
+          outerMargin: margin,
+          backgroundMode: StitchBackgroundMode.solid,
+          backgroundColor: 0xFF111111,
+        ),
+      StitchBlendPreset.rgb => _copyWith(
+          blendPreset: preset,
+          blendIntensity: t,
+          spacing: gap,
+          outerMargin: margin,
+          backgroundMode: StitchBackgroundMode.gradient,
+          gradientColors: const [0xFFFF0040, 0xFF00E5FF],
+        ),
+      StitchBlendPreset.heart => _copyWith(
+          blendPreset: preset,
+          blendIntensity: t,
+          spacing: gap,
+          outerMargin: margin,
+          backgroundMode: StitchBackgroundMode.gradient,
+          gradientColors: const [0xFFFF6B9D, 0xFFFFC2D1],
+        ),
+      StitchBlendPreset.star01 => _copyWith(
+          blendPreset: preset,
+          blendIntensity: t,
+          spacing: gap,
+          outerMargin: margin,
+          backgroundMode: StitchBackgroundMode.gradient,
+          gradientColors: const [0xFFFFD700, 0xFFFF8C00],
+        ),
+      StitchBlendPreset.star02 => _copyWith(
+          blendPreset: preset,
+          blendIntensity: t,
+          spacing: gap,
+          outerMargin: margin,
+          backgroundMode: StitchBackgroundMode.gradient,
+          gradientColors: const [0xFF7C3AED, 0xFF22D3EE],
+        ),
+    };
+  }
 }

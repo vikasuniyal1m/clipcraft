@@ -3,8 +3,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../core/theme/editor_home_theme.dart';
 import '../providers/editor_playback_provider.dart';
+import 'editor_studio_chrome.dart';
 
 /// Slim play control under the preview. Split / undo / redo / fullscreen
 /// live elsewhere (clip panels + top bar) so this row stays short.
@@ -31,7 +31,6 @@ class EditorPlaybackBar extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final home = context.editorHomeTheme;
     final flags = ref.watch(
       editorPlaybackProvider.select(
         (s) => (isReady: s.isReady, isPlaying: s.isPlaying),
@@ -40,7 +39,7 @@ class EditorPlaybackBar extends ConsumerWidget {
     final playActive = flags.isReady || flags.isPlaying;
 
     return SizedBox(
-      height: 36,
+      height: 44,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 8),
         child: Row(
@@ -49,9 +48,8 @@ class EditorPlaybackBar extends ConsumerWidget {
             const Spacer(),
             IconButton(
               tooltip: flags.isPlaying ? 'Pause' : 'Play',
-              visualDensity: VisualDensity.compact,
               padding: EdgeInsets.zero,
-              constraints: const BoxConstraints.tightFor(width: 36, height: 36),
+              constraints: const BoxConstraints.tightFor(width: 44, height: 44),
               onPressed: () =>
                   ref.read(editorPlaybackProvider.notifier).togglePlayPause(),
               icon: Icon(
@@ -60,23 +58,22 @@ class EditorPlaybackBar extends ConsumerWidget {
                     : Icons.play_arrow_rounded,
                 size: 28,
                 color: playActive
-                    ? home.brandTextColor
-                    : home.actionLabelColor.withValues(alpha: 0.55),
+                    ? kEditorStudioOnSurface
+                    : kEditorStudioMuted.withValues(alpha: 0.55),
               ),
             ),
             if (immersivePreview) ...[
               const SizedBox(width: 4),
               IconButton(
                 tooltip: 'Exit full preview',
-                visualDensity: VisualDensity.compact,
                 padding: EdgeInsets.zero,
                 constraints:
-                    const BoxConstraints.tightFor(width: 36, height: 36),
+                    const BoxConstraints.tightFor(width: 44, height: 44),
                 onPressed: onToggleImmersivePreview,
-                icon: Icon(
+                icon: const Icon(
                   Icons.fullscreen_exit_rounded,
-                  size: 22,
-                  color: home.actionLabelColor,
+                  size: 24,
+                  color: kEditorStudioOnSurface,
                 ),
               ),
             ],

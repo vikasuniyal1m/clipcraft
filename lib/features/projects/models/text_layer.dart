@@ -3,6 +3,7 @@
 import 'dart:math';
 
 import '../../editor/models/caption_word.dart';
+import 'motion_track_point.dart';
 
 /// A text overlay on the video timeline.
 class TextLayer {
@@ -45,6 +46,9 @@ class TextLayer {
     this.loopAnimationDurationMs = 1000,
     this.isCaption = false,
     this.words = const [],
+    this.trackClipId,
+    this.motionTrackTarget,
+    this.motionTrackPoints = const [],
   });
 
   /// Parses text layer JSON from a saved project file.
@@ -88,7 +92,18 @@ class TextLayer {
       loopAnimationDurationMs: json['loopAnimationDurationMs'] as int? ?? 1000,
       isCaption: json['isCaption'] as bool? ?? false,
       words: _wordsFromJson(json['words']),
+      trackClipId: json['trackClipId'] as String?,
+      motionTrackTarget: json['motionTrackTarget'] as String?,
+      motionTrackPoints: _motionPointsFromJson(json['motionTrackPoints']),
     );
+  }
+
+  static List<MotionTrackPoint> _motionPointsFromJson(Object? raw) {
+    if (raw is! List) return const [];
+    return [
+      for (final item in raw)
+        if (item is Map<String, dynamic>) MotionTrackPoint.fromJson(item),
+    ];
   }
 
   static List<CaptionWord> _wordsFromJson(Object? raw) {
@@ -214,8 +229,22 @@ class TextLayer {
   /// Empty for hand-typed text or captions from engines without word marks.
   final List<CaptionWord> words;
 
+  /// When set, layer position follows that video clip's keyframe / B-roll motion.
+  final String? trackClipId;
+
+  /// Baked pose target: `hand`, `body`, `face`, or null.
+  final String? motionTrackTarget;
+
+  /// Absolute-timeline pose samples (preferred over clip keyframe follow).
+  final List<MotionTrackPoint> motionTrackPoints;
+
   /// Whether karaoke word highlight can run for this layer.
   bool get hasKaraokeWords => isCaption && words.isNotEmpty;
+
+  /// Whether motion tracking is attached (pose path and/or clip follow).
+  bool get isMotionTracked =>
+      motionTrackPoints.isNotEmpty ||
+      (trackClipId != null && trackClipId!.trim().isNotEmpty);
 
   /// Effective trim end time (defaults to full duration if not set).
   int get effectiveTrimEndMs => trimEndMs ?? durationMs;
@@ -267,6 +296,12 @@ class TextLayer {
       if (isCaption) 'isCaption': true,
       if (words.isNotEmpty)
         'words': [for (final word in words) word.toJson()],
+      if (trackClipId != null) 'trackClipId': trackClipId,
+      if (motionTrackTarget != null) 'motionTrackTarget': motionTrackTarget,
+      if (motionTrackPoints.isNotEmpty)
+        'motionTrackPoints': [
+          for (final p in motionTrackPoints) p.toJson(),
+        ],
     };
   }
 
@@ -309,6 +344,12 @@ class TextLayer {
     int? loopAnimationDurationMs,
     bool? isCaption,
     List<CaptionWord>? words,
+    String? trackClipId,
+    bool clearTrackClipId = false,
+    String? motionTrackTarget,
+    bool clearMotionTrackTarget = false,
+    List<MotionTrackPoint>? motionTrackPoints,
+    bool clearMotionTrackPoints = false,
   }) {
     return TextLayer(
       id: id ?? this.id,
@@ -348,6 +389,13 @@ class TextLayer {
       loopAnimationDurationMs: loopAnimationDurationMs ?? this.loopAnimationDurationMs,
       isCaption: isCaption ?? this.isCaption,
       words: words ?? this.words,
+      trackClipId: clearTrackClipId ? null : (trackClipId ?? this.trackClipId),
+      motionTrackTarget: clearMotionTrackTarget
+          ? null
+          : (motionTrackTarget ?? this.motionTrackTarget),
+      motionTrackPoints: clearMotionTrackPoints
+          ? const []
+          : (motionTrackPoints ?? this.motionTrackPoints),
     );
   }
 

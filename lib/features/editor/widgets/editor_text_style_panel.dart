@@ -31,6 +31,8 @@ class EditorTextStylePanel extends StatefulWidget {
     required this.onShadowOpacity,
     required this.onShadowBlur,
     required this.onAlignment,
+    this.onEditText,
+    this.onDelete,
   });
 
   final TextLayer layer;
@@ -51,6 +53,8 @@ class EditorTextStylePanel extends StatefulWidget {
   final ValueChanged<double> onShadowOpacity;
   final ValueChanged<int> onShadowBlur;
   final ValueChanged<String> onAlignment;
+  final VoidCallback? onEditText;
+  final VoidCallback? onDelete;
 
   @override
   State<EditorTextStylePanel> createState() => _EditorTextStylePanelState();
@@ -66,9 +70,33 @@ class _EditorTextStylePanelState extends State<EditorTextStylePanel> {
     final home = context.editorHomeTheme;
 
     return EditorToolPanelShell(
-      title: 'Text Style',
+      title: layer.isCaption ? 'Caption Style' : 'Text Style',
       onBack: widget.onBack,
       onConfirm: widget.onConfirm,
+      trailingActions: [
+        if (widget.onEditText != null)
+          IconButton(
+            tooltip: 'Edit text',
+            visualDensity: VisualDensity.compact,
+            onPressed: widget.onEditText,
+            icon: Icon(
+              Icons.edit_rounded,
+              size: 19,
+              color: home.actionLabelColor,
+            ),
+          ),
+        if (widget.onDelete != null)
+          IconButton(
+            tooltip: layer.isCaption ? 'Delete caption' : 'Delete text',
+            visualDensity: VisualDensity.compact,
+            onPressed: widget.onDelete,
+            icon: const Icon(
+              Icons.delete_outline_rounded,
+              size: 20,
+              color: Color(0xFFEF4444),
+            ),
+          ),
+      ],
       height: 162,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,

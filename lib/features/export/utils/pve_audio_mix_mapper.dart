@@ -9,17 +9,21 @@ import '../../projects/models/editor_project.dart';
 import 'audio_fx.dart';
 import 'audio_track_bake.dart';
 
+/// True when original audio needs an FFmpeg bake (denoise or Voice Enhance).
+bool projectNeedsOriginalAudioBake(EditorProject project) {
+  return (project.originalAudioDenoise || project.originalAudioVoiceEnhance) &&
+      project.originalPlaybackVolume > 0.001;
+}
+
 /// Whether original clip audio should be kept in the export.
 ///
-/// When [replaceOriginal] is true (PVE bake dir available + denoise on),
-/// original is muted and replaced by baked denoised tracks.
+/// When [replaceOriginal] is true (PVE bake dir available + FX on),
+/// original is muted and replaced by baked cleaned tracks.
 bool pveEnableOriginalAudio(
   EditorProject project, {
   bool replaceOriginal = false,
 }) {
-  if (replaceOriginal &&
-      project.originalAudioDenoise &&
-      project.originalPlaybackVolume > 0.001) {
+  if (replaceOriginal && projectNeedsOriginalAudioBake(project)) {
     return false;
   }
   return project.originalPlaybackVolume > 0.001;
@@ -30,9 +34,7 @@ double? pveOriginalSegmentVolume(
   EditorProject project, {
   bool replaceOriginal = false,
 }) {
-  if (replaceOriginal &&
-      project.originalAudioDenoise &&
-      project.originalPlaybackVolume > 0.001) {
+  if (replaceOriginal && projectNeedsOriginalAudioBake(project)) {
     return 0.0;
   }
   final vol = project.originalPlaybackVolume.clamp(0.0, 1.0);
@@ -51,9 +53,7 @@ Future<List<pve.VideoAudioTrack>> mapProjectAudioTracks(
       : const <({int startMs, int endMs})>[];
 
   final result = <pve.VideoAudioTrack>[];
-  if (workDir != null &&
-      project.originalAudioDenoise &&
-      project.originalPlaybackVolume > 0.001) {
+  if (workDir != null && projectNeedsOriginalAudioBake(project)) {
     result.addAll(
       await mapOriginalDenoiseAudioTracks(
         project: project,
@@ -74,7 +74,7 @@ Future<List<pve.VideoAudioTrack>> mapProjectAudioTracks(
   return result;
 }
 
-/// Denoised original-video audio as custom PVE tracks (one per clip).
+/// Cleaned original-video audio as custom PVE tracks (one per clip).
 Future<List<pve.VideoAudioTrack>> mapOriginalDenoiseAudioTracks({
   required EditorProject project,
   required Directory workDir,
@@ -84,7 +84,12 @@ Future<List<pve.VideoAudioTrack>> mapOriginalDenoiseAudioTracks({
   for (final clip in project.videoClips) {
     if (clip.trimmedSourceDurationMs <= 0) continue;
     final path = originalDenoiseBakePath(workDir, clip.id);
-    final ok = await bakeOriginalClipAudio(clip: clip, outputPath: path);
+    final ok = await bakeOriginalClipAudio(
+      clip: clip,
+      outputPath: path,
+      denoise: project.originalAudioDenoise,
+      voiceEnhance: project.originalAudioVoiceEnhance,
+    );
     if (!ok) continue;
     final start = clip.timelineStartMs < 0 ? 0 : clip.timelineStartMs;
     final end = start + clip.visibleDurationMs;

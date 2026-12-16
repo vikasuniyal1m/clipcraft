@@ -1,5 +1,6 @@
 // Shared Genkit + Google AI client for ClipCraft LLM features.
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:genkit/genkit.dart';
@@ -33,18 +34,28 @@ class GenkitClient {
   /// Underlying Genkit for [defineFlow] / advanced use.
   Genkit get ai => _ai;
 
-  /// Preferred model then fallbacks (404 / retired / 503 → next).
-  ///
-  /// Order prefers currently available Flash SKUs; `-latest` aliases can 503
-  /// under load, and older 1.5 / 2.0 ids are often retired for new keys.
+  /// Strict per-request timeout so stalled AI calls never hang the editor.
+  static const Duration requestTimeout = Duration(seconds: 20);
+
+  /// Strips control characters, collapses runaway whitespace, and bounds prompt
+  /// length before sending user-supplied text to an LLM.
+  static String sanitizePromptInput(String raw, {int maxLength = 4000}) {
+    final stripped = raw
+        .replaceAll(RegExp(r'[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]'), ' ')
+        .replaceAll(RegExp(r'[ \t]{3,}'), '  ')
+        .trim();
+    if (stripped.length <= maxLength) return stripped;
+    return stripped.substring(0, maxLength);
+  }
+
+  /// Preferred model then production fallbacks (404 / retired / 503 → next).
   static List<String> get modelCandidates {
     final preferred = AiEnv.llmModel;
     const fallbacks = <String>[
       'gemini-2.5-flash',
-      'gemini-3.5-flash',
-      'gemini-flash-latest',
-      'gemini-2.5-flash-lite',
       'gemini-2.0-flash',
+      'gemini-2.5-flash-lite',
+      'gemini-flash-latest',
     ];
     return <String>[
       preferred,
@@ -91,15 +102,24 @@ class GenkitClient {
     required String model,
     double temperature = 0.7,
   }) async {
-    try {
-      final response = await _ai.generate(
-        model: googleAI.gemini(model),
-        prompt: prompt,
-        config: GeminiOptions(
-          temperature: temperature,
-          responseMimeType: 'application/json',
-        ),
+    final safePrompt = sanitizePromptInput(prompt, maxLength: 12000);
+    if (safePrompt.isEmpty) {
+      return const Failure(
+        message: 'Prompt cannot be empty.',
+        code: 'LLM_EMPTY_PROMPT',
       );
+    }
+    try {
+      final response = await _ai
+          .generate(
+            model: googleAI.gemini(model),
+            prompt: safePrompt,
+            config: GeminiOptions(
+              temperature: temperature,
+              responseMimeType: 'application/json',
+            ),
+          )
+          .timeout(requestTimeout);
 
       final err = response.error;
       if (err != null) {
@@ -135,6 +155,11 @@ class GenkitClient {
         );
       }
       return Success(decoded);
+    } on TimeoutException {
+      return const Failure(
+        message: 'AI request timed out. Check your connection and try again.',
+        code: 'LLM_TIMEOUT',
+      );
     } catch (error) {
       return _failureFromModelMessage(
         model: model,
