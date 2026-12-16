@@ -2,21 +2,24 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>ClipKit — Video & Collage Maker</title>
   <meta name="description" content="Video & photo editor with auto captions, extract audio, drafts & 20-photo grid. Multi-track timeline, stickers, music, and HD export — all in one lightweight app." />
+  <meta name="theme-color" content="#0c0b0a" />
   <link rel="canonical" href="https://clipcraft.vercel.app/" />
+  <link rel="icon" href="assets/clipkit-icon.png" type="image/png" />
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png" />
 
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://clipcraft.vercel.app/" />
   <meta property="og:title" content="ClipKit — Video & Collage Maker" />
   <meta property="og:description" content="Multi-track video editor, photo editor, and 20-photo collage maker with auto captions, music, drafts, and HD export." />
-  <meta property="og:image" content="https://clipcraft.vercel.app/assets/hero-cinema-workshop.jpg" />
+  <meta property="og:image" content="https://clipcraft.vercel.app/assets/clipkit-icon.png" />
 
-  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:card" content="summary" />
   <meta name="twitter:title" content="ClipKit — Video & Collage Maker" />
   <meta name="twitter:description" content="Multi-track video editor, photo editor, and 20-photo collage maker with auto captions, music, drafts, and HD export." />
-  <meta name="twitter:image" content="https://clipcraft.vercel.app/assets/hero-cinema-workshop.jpg" />
+  <meta name="twitter:image" content="https://clipcraft.vercel.app/assets/clipkit-icon.png" />
 
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -50,9 +53,11 @@
       line-height: 1.65;
       -webkit-font-smoothing: antialiased;
       overflow-x: hidden;
+      padding-left: env(safe-area-inset-left);
+      padding-right: env(safe-area-inset-right);
     }
 
-    img { max-width: 100%; display: block; }
+    img { max-width: 100%; height: auto; display: block; }
     a { color: inherit; text-decoration: none; }
     button { font: inherit; border: none; background: none; cursor: pointer; }
 
@@ -127,48 +132,78 @@
     .hero__nav-mark {
       display: inline-flex;
       align-items: center;
-      gap: 0.55rem;
+      gap: 0.65rem;
       font-family: var(--font-display);
       font-weight: 700;
-      font-size: 0.95rem;
-      letter-spacing: 0.04em;
-      opacity: 0.95;
+      font-size: 1rem;
+      letter-spacing: 0.02em;
+      color: var(--paper);
     }
 
-    .hero__nav-mark img {
-      width: 1.75rem;
-      height: 1.75rem;
-      border-radius: 0.4rem;
+    .hero__nav-mark img,
+    .logo-mark {
+      width: 2.25rem;
+      height: 2.25rem;
+      border-radius: 0.55rem;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+      flex-shrink: 0;
+      object-fit: cover;
+      background: #0b0e14;
     }
 
     .hero__nav a {
       font-family: var(--font-display);
-      font-size: 0.85rem;
-      font-weight: 600;
-      letter-spacing: 0.06em;
+      font-size: 0.8rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
       text-transform: uppercase;
-      color: var(--mist);
-      transition: color 0.25s var(--ease);
+      color: var(--ink);
+      background: var(--amber);
+      padding: 0.65rem 0.95rem;
+      border-radius: 4px;
+      white-space: nowrap;
+      transition: background 0.25s var(--ease), transform 0.25s var(--ease);
     }
     .hero__nav a:hover,
-    .hero__nav a:focus-visible { color: var(--amber); outline: none; }
+    .hero__nav a:focus-visible {
+      background: var(--amber-hot);
+      outline: none;
+      transform: translateY(-1px);
+    }
 
     .hero__content {
-      padding: clamp(2rem, 6vw, 5rem) clamp(1.25rem, 4vw, 3rem) clamp(3rem, 8vw, 5.5rem);
+      padding:
+        clamp(5.5rem, 12vw, 7rem)
+        clamp(1.1rem, 4vw, 3rem)
+        clamp(2.5rem, 7vw, 5rem);
       max-width: 52rem;
+      width: 100%;
+    }
+
+    .hero__brand-row {
+      display: flex;
+      align-items: center;
+      gap: clamp(0.75rem, 2.5vw, 1.35rem);
+      margin-bottom: 1.1rem;
+      opacity: 0;
+      transform: translateY(1.5rem);
+      animation: rise 0.9s var(--ease) 0.15s forwards;
+    }
+
+    .hero__brand-row .logo-mark {
+      width: clamp(3.25rem, 10vw, 5.5rem);
+      height: clamp(3.25rem, 10vw, 5.5rem);
+      border-radius: clamp(0.75rem, 2vw, 1.15rem);
     }
 
     .hero__brand {
       font-family: var(--font-display);
       font-weight: 800;
-      font-size: clamp(3.75rem, 14vw, 8.5rem);
-      line-height: 0.9;
+      font-size: clamp(2.75rem, 12vw, 7.5rem);
+      line-height: 0.92;
       letter-spacing: -0.035em;
       color: var(--paper);
-      margin-bottom: 1.25rem;
-      opacity: 0;
-      transform: translateY(1.5rem);
-      animation: rise 0.9s var(--ease) 0.15s forwards;
+      word-break: break-word;
     }
 
     .hero__brand span {
@@ -178,10 +213,10 @@
     .hero__headline {
       font-family: var(--font-display);
       font-weight: 600;
-      font-size: clamp(1.35rem, 3.2vw, 1.85rem);
-      line-height: 1.25;
+      font-size: clamp(1.2rem, 3.2vw, 1.85rem);
+      line-height: 1.3;
       letter-spacing: -0.02em;
-      max-width: 22ch;
+      max-width: 28ch;
       margin-bottom: 0.85rem;
       opacity: 0;
       transform: translateY(1.25rem);
@@ -189,10 +224,10 @@
     }
 
     .hero__support {
-      font-size: clamp(1.05rem, 2vw, 1.2rem);
+      font-size: clamp(1rem, 2vw, 1.2rem);
       color: var(--mist);
-      max-width: 36ch;
-      margin-bottom: 2rem;
+      max-width: 40ch;
+      margin-bottom: 1.75rem;
       opacity: 0;
       transform: translateY(1.25rem);
       animation: rise 0.9s var(--ease) 0.5s forwards;
@@ -251,6 +286,8 @@
       min-width: 11rem;
       background: var(--paper);
       color: var(--ink);
+      gap: 0.75rem;
+      padding: 0.7rem 1.2rem 0.7rem 0.95rem;
     }
     .btn--store:hover {
       background: var(--amber);
@@ -264,11 +301,39 @@
       text-transform: uppercase;
       opacity: 0.65;
       margin-bottom: 0.1rem;
+      text-align: left;
     }
     .btn--store strong {
-      font-size: 1rem;
+      display: block;
+      font-size: 1.05rem;
       font-weight: 700;
       letter-spacing: -0.01em;
+      text-align: left;
+      line-height: 1.1;
+    }
+    .btn--store svg {
+      width: 1.65rem;
+      height: 1.65rem;
+      flex-shrink: 0;
+    }
+
+    .play-badge {
+      display: inline-flex;
+      align-items: center;
+      max-width: 100%;
+      transition: transform 0.25s var(--ease), opacity 0.25s var(--ease);
+    }
+    .play-badge:hover,
+    .play-badge:focus-visible {
+      transform: translateY(-2px);
+      outline: none;
+      opacity: 0.95;
+    }
+    .play-badge img,
+    .play-badge svg {
+      height: clamp(3.1rem, 10vw, 3.6rem);
+      width: auto;
+      max-width: min(100%, 12.5rem);
     }
 
     @keyframes rise {
@@ -404,11 +469,34 @@
     .showcase:hover .device--center { transform: translateY(-0.35rem) scale(1.06); }
     .showcase:hover .device--right { transform: translateY(1.1rem) rotateY(-4deg) scale(0.94); }
 
-    @media (max-width: 720px) {
+    @media (max-width: 900px) and (min-width: 641px) {
+      .device--left,
+      .device--center,
+      .device--right {
+        transform: none;
+        scale: 1;
+      }
+      .device--left { transform: translateY(0.75rem) scale(0.96); }
+      .device--right { transform: translateY(0.75rem) scale(0.96); }
+      .device--center { transform: scale(1); }
+      .showcase:hover .device--left,
+      .showcase:hover .device--center,
+      .showcase:hover .device--right {
+        transform: none;
+      }
+      .showcase:hover .device--center { transform: translateY(-0.2rem); }
+    }
+
+    @media (max-width: 640px) {
+      .showcase {
+        padding-top: 0.5rem;
+        margin-bottom: 3rem;
+      }
       .showcase__stage {
         grid-template-columns: 1fr;
-        max-width: 15.5rem;
+        max-width: 14.5rem;
         margin-inline: auto;
+        gap: 0;
       }
       .device--left,
       .device--right { display: none; }
@@ -442,8 +530,26 @@
 
     .feature-row__media {
       position: relative;
-      max-width: 18rem;
+      max-width: min(18rem, 70vw);
+      width: 100%;
       margin-inline: auto;
+    }
+
+    .feature-row__copy {
+      text-align: left;
+      padding-inline: 0.15rem;
+    }
+
+    @media (max-width: 859px) {
+      .feature-row__copy {
+        text-align: center;
+      }
+      .feature-row__desc {
+        margin-inline: auto;
+      }
+      .feature-row__copy .section__label {
+        display: inline-block;
+      }
     }
 
     .feature-row__media::before {
@@ -580,12 +686,42 @@
       display: flex;
       flex-wrap: wrap;
       gap: 0.85rem;
+      align-items: center;
+    }
+
+    .cta__brand {
+      display: flex;
+      align-items: center;
+      gap: 0.85rem;
+      margin-bottom: 1.25rem;
+    }
+
+    .cta__brand img {
+      width: 3.25rem;
+      height: 3.25rem;
+      border-radius: 0.8rem;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+    }
+
+    .cta__brand-text {
+      font-family: var(--font-display);
+      font-weight: 700;
+      font-size: 1.05rem;
+      line-height: 1.25;
+    }
+    .cta__brand-text small {
+      display: block;
+      font-weight: 500;
+      font-size: 0.78rem;
+      color: var(--mist);
+      letter-spacing: 0.02em;
+      margin-top: 0.15rem;
     }
 
     /* ——— Footer ——— */
     .footer {
       border-top: 1px solid var(--line);
-      padding: 2.5rem clamp(1.25rem, 4vw, 3rem) 3rem;
+      padding: 2.5rem clamp(1.25rem, 4vw, 3rem) calc(3rem + env(safe-area-inset-bottom));
       display: flex;
       flex-wrap: wrap;
       gap: 1.5rem 3rem;
@@ -596,10 +732,19 @@
     }
 
     .footer__brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.55rem;
       font-family: var(--font-display);
       font-weight: 700;
       color: var(--paper);
-      margin-bottom: 0.35rem;
+      margin-bottom: 0.45rem;
+    }
+
+    .footer__brand img {
+      width: 1.75rem;
+      height: 1.75rem;
+      border-radius: 0.4rem;
     }
 
     .footer__links {
@@ -633,9 +778,79 @@
       outline: none;
     }
 
+    /* Mobile polish */
+    @media (max-width: 640px) {
+      body { font-size: 1.05rem; }
+
+      .hero {
+        min-height: 100svh;
+        min-height: 100dvh;
+      }
+
+      .hero__nav {
+        padding-top: calc(0.9rem + env(safe-area-inset-top));
+        gap: 0.75rem;
+      }
+
+      .hero__nav-mark span { font-size: 0.95rem; }
+
+      .hero__ctas {
+        width: 100%;
+        flex-direction: column;
+        align-items: stretch;
+      }
+
+      .hero__ctas .btn,
+      .hero__ctas .play-badge {
+        width: 100%;
+        justify-content: center;
+      }
+
+      .hero__ctas .play-badge svg {
+        height: 3.35rem;
+        max-width: 100%;
+      }
+
+      .section {
+        padding: 3.5rem 1.15rem;
+      }
+
+      .section__title {
+        max-width: 14ch;
+        font-size: clamp(1.75rem, 8vw, 2.25rem);
+      }
+
+      .section__lede {
+        font-size: 1.05rem;
+      }
+
+      .cta__stores {
+        width: 100%;
+      }
+
+      .cta__stores .play-badge {
+        width: 100%;
+        justify-content: flex-start;
+      }
+
+      .footer {
+        flex-direction: column;
+        gap: 1.25rem;
+      }
+
+      .footer__links {
+        flex-direction: column;
+        gap: 0.85rem;
+      }
+
+      .footer__email {
+        word-break: break-all;
+      }
+    }
+
     @media (prefers-reduced-motion: reduce) {
       html { scroll-behavior: auto; }
-      .hero__brand,
+      .hero__brand-row,
       .hero__headline,
       .hero__support,
       .hero__ctas {
@@ -648,7 +863,8 @@
         transform: none;
         transition: none;
       }
-      .btn:hover { transform: none; }
+      .btn:hover,
+      .play-badge:hover { transform: none; }
       .device--left,
       .device--center,
       .device--right,
@@ -676,19 +892,47 @@
     <div class="hero__veil" aria-hidden="true"></div>
 
     <nav class="hero__nav" aria-label="Primary">
-      <span class="hero__nav-mark">
-        <img src="assets/clipkit-icon.webp" alt="" width="28" height="28" />
-        ClipKit
-      </span>
-      <a href="https://play.google.com/store/apps/details?id=com.clipkit.editor" target="_blank" rel="noopener noreferrer">Get the app</a>
+      <a class="hero__nav-mark" href="#top">
+        <img class="logo-mark" src="assets/clipkit-icon.png" alt="ClipKit logo" width="36" height="36" />
+        <span>ClipKit</span>
+      </a>
+      <a
+        class="play-url"
+        href="https://play.google.com/store/apps/details?id=com.clipkit.editor"
+        target="_blank"
+        rel="noopener noreferrer"
+      >Get on Play</a>
     </nav>
 
     <div class="hero__content">
-      <h1 class="hero__brand">Clip<span>Kit</span></h1>
+      <div class="hero__brand-row">
+        <img class="logo-mark" src="assets/clipkit-icon.png" alt="" width="88" height="88" />
+        <h1 class="hero__brand">Clip<span>Kit</span></h1>
+      </div>
       <p class="hero__headline">Video &amp; collage maker — edit clips, captions, and photo grids in one app.</p>
       <p class="hero__support">Multi-track timeline, auto captions, extract audio, drafts, and a 20-photo collage maker — lightweight and ready for vertical or landscape export.</p>
       <div class="hero__ctas">
-        <a class="btn btn--primary" href="https://play.google.com/store/apps/details?id=com.clipkit.editor" target="_blank" rel="noopener noreferrer">Get on Google Play</a>
+        <a
+          class="play-badge play-url"
+          href="https://play.google.com/store/apps/details?id=com.clipkit.editor"
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="Get ClipKit on Google Play"
+        >
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 155 46" role="img" aria-hidden="true">
+            <title>Get it on Google Play</title>
+            <rect width="155" height="46" rx="6" fill="#000"/>
+            <rect x="0.5" y="0.5" width="154" height="45" rx="5.5" fill="none" stroke="#a6a6a6"/>
+            <path fill="#EA4335" d="M10.5 8.2 24.3 22 10.5 35.8c-.6-.4-1-1.1-1-2V10.2c0-.9.4-1.6 1-2z"/>
+            <path fill="#FBBC04" d="m10.5 35.8 13.8-13.8 5.3 5.3-17.4 9.7c-.7.4-1.5.1-1.7-1.2z"/>
+            <path fill="#4285F4" d="M33.4 19.7 29.6 16l-5.3 5.3 5.3 5.3 3.8-2.2c1.1-.6 1.1-1.9 0-2.7z"/>
+            <path fill="#34A853" d="m10.5 8.2 17.4 9.7-5.3 5.3L10.5 8.2z"/>
+            <g fill="#fff" font-family="Arial, Helvetica, sans-serif">
+              <text x="42" y="18" font-size="8" letter-spacing=".4">GET IT ON</text>
+              <text x="42" y="34" font-size="16" font-weight="700">Google Play</text>
+            </g>
+          </svg>
+        </a>
         <a class="btn btn--ghost" href="#features">Learn more</a>
       </div>
     </div>
@@ -850,21 +1094,36 @@
 
     <section class="section cta" id="download" aria-labelledby="download-title">
       <div class="cta__inner reveal">
+        <div class="cta__brand">
+          <img src="assets/clipkit-icon.png" alt="ClipKit app icon" width="52" height="52" />
+          <div class="cta__brand-text">
+            ClipKit
+            <small>Video &amp; Collage Maker</small>
+          </div>
+        </div>
         <p class="section__label">Download</p>
         <h2 class="cta__title" id="download-title">Get ClipKit on Google Play</h2>
         <p class="cta__lede">Video &amp; photo editor with auto captions, extract audio, drafts &amp; 20-photo grid. Free to download on Android.</p>
         <div class="cta__stores">
           <a
-            class="btn btn--store"
+            class="play-badge play-url"
             href="https://play.google.com/store/apps/details?id=com.clipkit.editor"
             target="_blank"
             rel="noopener noreferrer"
             aria-label="Get ClipKit on Google Play"
           >
-            <span>
-              <small>Get it on</small>
-              <strong>Google Play</strong>
-            </span>
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 155 46" role="img" aria-hidden="true">
+              <rect width="155" height="46" rx="6" fill="#000"/>
+              <rect x="0.5" y="0.5" width="154" height="45" rx="5.5" fill="none" stroke="#a6a6a6"/>
+              <path fill="#EA4335" d="M10.5 8.2 24.3 22 10.5 35.8c-.6-.4-1-1.1-1-2V10.2c0-.9.4-1.6 1-2z"/>
+              <path fill="#FBBC04" d="m10.5 35.8 13.8-13.8 5.3 5.3-17.4 9.7c-.7.4-1.5.1-1.7-1.2z"/>
+              <path fill="#4285F4" d="M33.4 19.7 29.6 16l-5.3 5.3 5.3 5.3 3.8-2.2c1.1-.6 1.1-1.9 0-2.7z"/>
+              <path fill="#34A853" d="m10.5 8.2 17.4 9.7-5.3 5.3L10.5 8.2z"/>
+              <g fill="#fff" font-family="Arial, Helvetica, sans-serif">
+                <text x="42" y="18" font-size="8" letter-spacing=".4">GET IT ON</text>
+                <text x="42" y="34" font-size="16" font-weight="700">Google Play</text>
+              </g>
+            </svg>
           </a>
         </div>
       </div>
@@ -873,8 +1132,20 @@
 
   <footer class="footer">
     <div>
-      <p class="footer__brand">ClipKit</p>
+      <p class="footer__brand">
+        <img src="assets/clipkit-icon.png" alt="" width="28" height="28" />
+        ClipKit
+      </p>
       <p>Video &amp; collage maker by DigitalWeb ITSolutions.</p>
+      <p style="margin-top:0.65rem">
+        <a
+          class="play-url"
+          href="https://play.google.com/store/apps/details?id=com.clipkit.editor"
+          target="_blank"
+          rel="noopener noreferrer"
+          style="color:var(--amber);font-family:var(--font-display);font-weight:600;font-size:0.9rem"
+        >Open on Google Play →</a>
+      </p>
     </div>
     <nav class="footer__links" aria-label="Legal">
       <a href="privacy.html">Privacy</a>
