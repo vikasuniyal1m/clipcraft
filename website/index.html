@@ -1,0 +1,917 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ClipKit — Video & Collage Maker</title>
+  <meta name="description" content="Video & photo editor with auto captions, extract audio, drafts & 20-photo grid. Multi-track timeline, stickers, music, and HD export — all in one lightweight app." />
+  <link rel="canonical" href="https://clipcraft.vercel.app/" />
+
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://clipcraft.vercel.app/" />
+  <meta property="og:title" content="ClipKit — Video & Collage Maker" />
+  <meta property="og:description" content="Multi-track video editor, photo editor, and 20-photo collage maker with auto captions, music, drafts, and HD export." />
+  <meta property="og:image" content="https://clipcraft.vercel.app/assets/hero-cinema-workshop.jpg" />
+
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="ClipKit — Video & Collage Maker" />
+  <meta name="twitter:description" content="Multi-track video editor, photo editor, and 20-photo collage maker with auto captions, music, drafts, and HD export." />
+  <meta name="twitter:image" content="https://clipcraft.vercel.app/assets/hero-cinema-workshop.jpg" />
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,700;12..96,800&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap" rel="stylesheet" />
+
+  <style>
+    :root {
+      --ink: #0c0b0a;
+      --charcoal: #161412;
+      --slate: #2a2622;
+      --mist: #c9c0b4;
+      --paper: #f3ece3;
+      --amber: #e89a3c;
+      --amber-hot: #f0a84a;
+      --coral: #e07045;
+      --line: rgba(243, 236, 227, 0.12);
+      --ease: cubic-bezier(0.22, 1, 0.36, 1);
+      --font-display: "Bricolage Grotesque", sans-serif;
+      --font-body: "Newsreader", Georgia, serif;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html { scroll-behavior: smooth; }
+
+    body {
+      background: var(--ink);
+      color: var(--paper);
+      font-family: var(--font-body);
+      font-size: 1.125rem;
+      line-height: 1.65;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+    }
+
+    img { max-width: 100%; display: block; }
+    a { color: inherit; text-decoration: none; }
+    button { font: inherit; border: none; background: none; cursor: pointer; }
+
+    /* Film grain overlay */
+    body::before {
+      content: "";
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 9999;
+      opacity: 0.045;
+      background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+      background-repeat: repeat;
+      background-size: 180px;
+    }
+
+    .skip {
+      position: absolute;
+      left: -9999px;
+      top: 0;
+      background: var(--amber);
+      color: var(--ink);
+      padding: 0.75rem 1rem;
+      z-index: 10000;
+    }
+    .skip:focus { left: 1rem; top: 1rem; }
+
+    /* ——— Hero ——— */
+    .hero {
+      position: relative;
+      min-height: 100svh;
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-end;
+      isolation: isolate;
+    }
+
+    .hero__media {
+      position: absolute;
+      inset: 0;
+      z-index: -2;
+    }
+
+    .hero__media img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: center 40%;
+    }
+
+    .hero__veil {
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      background:
+        linear-gradient(180deg, rgba(12, 11, 10, 0.35) 0%, rgba(12, 11, 10, 0.55) 45%, rgba(12, 11, 10, 0.92) 78%, var(--ink) 100%),
+        linear-gradient(90deg, rgba(12, 11, 10, 0.55) 0%, transparent 50%);
+    }
+
+    .hero__nav {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 1.25rem clamp(1.25rem, 4vw, 3rem);
+      z-index: 2;
+    }
+
+    .hero__nav-mark {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.55rem;
+      font-family: var(--font-display);
+      font-weight: 700;
+      font-size: 0.95rem;
+      letter-spacing: 0.04em;
+      opacity: 0.95;
+    }
+
+    .hero__nav-mark img {
+      width: 1.75rem;
+      height: 1.75rem;
+      border-radius: 0.4rem;
+    }
+
+    .hero__nav a {
+      font-family: var(--font-display);
+      font-size: 0.85rem;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--mist);
+      transition: color 0.25s var(--ease);
+    }
+    .hero__nav a:hover,
+    .hero__nav a:focus-visible { color: var(--amber); outline: none; }
+
+    .hero__content {
+      padding: clamp(2rem, 6vw, 5rem) clamp(1.25rem, 4vw, 3rem) clamp(3rem, 8vw, 5.5rem);
+      max-width: 52rem;
+    }
+
+    .hero__brand {
+      font-family: var(--font-display);
+      font-weight: 800;
+      font-size: clamp(3.75rem, 14vw, 8.5rem);
+      line-height: 0.9;
+      letter-spacing: -0.035em;
+      color: var(--paper);
+      margin-bottom: 1.25rem;
+      opacity: 0;
+      transform: translateY(1.5rem);
+      animation: rise 0.9s var(--ease) 0.15s forwards;
+    }
+
+    .hero__brand span {
+      color: var(--amber);
+    }
+
+    .hero__headline {
+      font-family: var(--font-display);
+      font-weight: 600;
+      font-size: clamp(1.35rem, 3.2vw, 1.85rem);
+      line-height: 1.25;
+      letter-spacing: -0.02em;
+      max-width: 22ch;
+      margin-bottom: 0.85rem;
+      opacity: 0;
+      transform: translateY(1.25rem);
+      animation: rise 0.9s var(--ease) 0.35s forwards;
+    }
+
+    .hero__support {
+      font-size: clamp(1.05rem, 2vw, 1.2rem);
+      color: var(--mist);
+      max-width: 36ch;
+      margin-bottom: 2rem;
+      opacity: 0;
+      transform: translateY(1.25rem);
+      animation: rise 0.9s var(--ease) 0.5s forwards;
+    }
+
+    .hero__ctas {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.85rem 1.1rem;
+      align-items: center;
+      opacity: 0;
+      transform: translateY(1.25rem);
+      animation: rise 0.9s var(--ease) 0.65s forwards;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.5rem;
+      font-family: var(--font-display);
+      font-weight: 700;
+      font-size: 0.95rem;
+      letter-spacing: 0.02em;
+      padding: 0.9rem 1.45rem;
+      border-radius: 4px;
+      transition: transform 0.25s var(--ease), background 0.25s var(--ease), color 0.25s var(--ease), border-color 0.25s var(--ease);
+    }
+
+    .btn:focus-visible {
+      outline: 2px solid var(--amber);
+      outline-offset: 3px;
+    }
+
+    .btn--primary {
+      background: var(--amber);
+      color: var(--ink);
+    }
+    .btn--primary:hover {
+      background: var(--amber-hot);
+      transform: translateY(-2px);
+    }
+    .btn--primary:active { transform: translateY(0); }
+
+    .btn--ghost {
+      background: transparent;
+      color: var(--paper);
+      border: 1px solid var(--line);
+    }
+    .btn--ghost:hover {
+      border-color: var(--amber);
+      color: var(--amber);
+    }
+
+    .btn--store {
+      min-width: 11rem;
+      background: var(--paper);
+      color: var(--ink);
+    }
+    .btn--store:hover {
+      background: var(--amber);
+      transform: translateY(-2px);
+    }
+    .btn--store small {
+      display: block;
+      font-weight: 500;
+      font-size: 0.65rem;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      opacity: 0.65;
+      margin-bottom: 0.1rem;
+    }
+    .btn--store strong {
+      font-size: 1rem;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    @keyframes rise {
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    /* ——— Sections shared ——— */
+    .section {
+      padding: clamp(4.5rem, 10vw, 7.5rem) clamp(1.25rem, 4vw, 3rem);
+      position: relative;
+    }
+
+    .section__label {
+      font-family: var(--font-display);
+      font-size: 0.75rem;
+      font-weight: 700;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+      color: var(--amber);
+      margin-bottom: 1rem;
+    }
+
+    .section__title {
+      font-family: var(--font-display);
+      font-weight: 700;
+      font-size: clamp(2rem, 5vw, 3.25rem);
+      line-height: 1.1;
+      letter-spacing: -0.03em;
+      max-width: 16ch;
+      margin-bottom: 1rem;
+    }
+
+    .section__lede {
+      color: var(--mist);
+      max-width: 42ch;
+      font-size: 1.15rem;
+    }
+
+    .reveal {
+      opacity: 0;
+      transform: translateY(1.75rem);
+      transition: opacity 0.8s var(--ease), transform 0.8s var(--ease);
+    }
+    .reveal.is-in {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    /* ——— What it does ——— */
+    .features {
+      border-top: 1px solid var(--line);
+      background:
+        radial-gradient(ellipse 60% 40% at 10% 0%, rgba(232, 154, 60, 0.07), transparent 60%),
+        var(--ink);
+    }
+
+    .features__intro {
+      margin-bottom: clamp(2.5rem, 6vw, 3.5rem);
+      max-width: 40rem;
+    }
+
+    /* Professional device showcase */
+    .showcase {
+      position: relative;
+      margin: 0 auto clamp(4rem, 9vw, 6rem);
+      max-width: 56rem;
+      padding: clamp(2rem, 5vw, 3.5rem) 0 1rem;
+      isolation: isolate;
+    }
+
+    .showcase::before {
+      content: "";
+      position: absolute;
+      left: 50%;
+      top: 45%;
+      width: min(70%, 28rem);
+      height: 55%;
+      transform: translate(-50%, -50%);
+      background: radial-gradient(ellipse, rgba(232, 154, 60, 0.22), transparent 70%);
+      filter: blur(28px);
+      z-index: -1;
+      pointer-events: none;
+    }
+
+    .showcase__stage {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      align-items: end;
+      gap: clamp(0.5rem, 2vw, 1.25rem);
+      perspective: 1200px;
+    }
+
+    .device {
+      margin: 0;
+      position: relative;
+      transition: transform 0.55s var(--ease);
+    }
+
+    .device__frame {
+      border-radius: 1.35rem;
+      padding: 0.35rem;
+      background: linear-gradient(160deg, #3a3530 0%, #1a1714 45%, #0a0908 100%);
+      box-shadow:
+        0 1px 0 rgba(255, 255, 255, 0.08) inset,
+        0 28px 50px -18px rgba(0, 0, 0, 0.75),
+        0 8px 16px rgba(0, 0, 0, 0.35);
+    }
+
+    .device__frame img {
+      width: 100%;
+      height: auto;
+      border-radius: 1.1rem;
+      display: block;
+      background: #050505;
+    }
+
+    .device figcaption {
+      margin-top: 0.85rem;
+      font-family: var(--font-display);
+      font-size: 0.72rem;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--mist);
+      text-align: center;
+    }
+
+    .device--left { transform: translateY(1.75rem) rotateY(8deg) scale(0.92); z-index: 1; }
+    .device--center { transform: translateY(0) scale(1.04); z-index: 3; }
+    .device--right { transform: translateY(1.75rem) rotateY(-8deg) scale(0.92); z-index: 1; }
+
+    .showcase:hover .device--left { transform: translateY(1.1rem) rotateY(4deg) scale(0.94); }
+    .showcase:hover .device--center { transform: translateY(-0.35rem) scale(1.06); }
+    .showcase:hover .device--right { transform: translateY(1.1rem) rotateY(-4deg) scale(0.94); }
+
+    @media (max-width: 720px) {
+      .showcase__stage {
+        grid-template-columns: 1fr;
+        max-width: 15.5rem;
+        margin-inline: auto;
+      }
+      .device--left,
+      .device--right { display: none; }
+      .device--center { transform: none; }
+      .showcase:hover .device--center { transform: none; }
+    }
+
+    /* Image-led feature rows */
+    .feature-rows {
+      display: flex;
+      flex-direction: column;
+      gap: clamp(3.5rem, 8vw, 5.5rem);
+      max-width: 64rem;
+      margin-inline: auto;
+    }
+
+    .feature-row {
+      display: grid;
+      gap: clamp(1.75rem, 4vw, 3rem);
+      align-items: center;
+    }
+
+    @media (min-width: 860px) {
+      .feature-row {
+        grid-template-columns: 1fr 1fr;
+        gap: clamp(2.5rem, 5vw, 4rem);
+      }
+      .feature-row--flip .feature-row__media { order: 2; }
+      .feature-row--flip .feature-row__copy { order: 1; }
+    }
+
+    .feature-row__media {
+      position: relative;
+      max-width: 18rem;
+      margin-inline: auto;
+    }
+
+    .feature-row__media::before {
+      content: "";
+      position: absolute;
+      inset: 12% 8%;
+      background: radial-gradient(ellipse, rgba(232, 154, 60, 0.18), transparent 70%);
+      filter: blur(22px);
+      z-index: -1;
+    }
+
+    .feature-row__copy .section__label {
+      margin-bottom: 0.65rem;
+    }
+
+    .feature-row__name {
+      font-family: var(--font-display);
+      font-weight: 700;
+      font-size: clamp(1.75rem, 3.5vw, 2.35rem);
+      letter-spacing: -0.03em;
+      margin-bottom: 0.75rem;
+    }
+
+    .feature-row__desc {
+      color: var(--mist);
+      font-size: 1.1rem;
+      max-width: 34ch;
+    }
+
+    /* ——— How it works ——— */
+    .steps {
+      background: var(--charcoal);
+      border-top: 1px solid var(--line);
+    }
+
+    .steps__track {
+      display: grid;
+      gap: 0;
+      margin-top: clamp(2.5rem, 6vw, 4rem);
+      position: relative;
+    }
+
+    @media (min-width: 800px) {
+      .steps__track {
+        grid-template-columns: repeat(3, 1fr);
+        gap: 0;
+      }
+      .steps__track::before {
+        content: "";
+        position: absolute;
+        top: 1.15rem;
+        left: 8%;
+        right: 8%;
+        height: 1px;
+        background: linear-gradient(90deg, transparent, var(--amber) 15%, var(--amber) 85%, transparent);
+        opacity: 0.35;
+      }
+    }
+
+    .step {
+      padding: 1.75rem 0;
+      border-bottom: 1px solid var(--line);
+      position: relative;
+    }
+
+    @media (min-width: 800px) {
+      .step {
+        padding: 0 1.5rem 0 0;
+        border-bottom: none;
+      }
+      .step:not(:last-child) { padding-right: 2.5rem; }
+    }
+
+    .step__num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 2.25rem;
+      height: 2.25rem;
+      border: 1px solid var(--amber);
+      color: var(--amber);
+      font-family: var(--font-display);
+      font-weight: 700;
+      font-size: 0.85rem;
+      margin-bottom: 1.25rem;
+      background: var(--charcoal);
+      position: relative;
+      z-index: 1;
+    }
+
+    .step__title {
+      font-family: var(--font-display);
+      font-weight: 700;
+      font-size: 1.5rem;
+      letter-spacing: -0.02em;
+      margin-bottom: 0.5rem;
+    }
+
+    .step__text {
+      color: var(--mist);
+      font-size: 1.05rem;
+      max-width: 28ch;
+    }
+
+    /* ——— CTA band ——— */
+    .cta {
+      border-top: 1px solid var(--line);
+      background:
+        linear-gradient(135deg, rgba(232, 154, 60, 0.1) 0%, transparent 45%),
+        var(--ink);
+      text-align: left;
+    }
+
+    .cta__inner {
+      max-width: 48rem;
+    }
+
+    .cta__title {
+      font-family: var(--font-display);
+      font-weight: 800;
+      font-size: clamp(2.25rem, 6vw, 3.75rem);
+      line-height: 1.05;
+      letter-spacing: -0.035em;
+      margin-bottom: 0.85rem;
+    }
+
+    .cta__lede {
+      color: var(--mist);
+      margin-bottom: 2rem;
+      max-width: 36ch;
+    }
+
+    .cta__stores {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.85rem;
+    }
+
+    /* ——— Footer ——— */
+    .footer {
+      border-top: 1px solid var(--line);
+      padding: 2.5rem clamp(1.25rem, 4vw, 3rem) 3rem;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 1.5rem 3rem;
+      justify-content: space-between;
+      align-items: flex-start;
+      color: var(--mist);
+      font-size: 0.95rem;
+    }
+
+    .footer__brand {
+      font-family: var(--font-display);
+      font-weight: 700;
+      color: var(--paper);
+      margin-bottom: 0.35rem;
+    }
+
+    .footer__links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 1.25rem 1.75rem;
+      font-family: var(--font-display);
+      font-size: 0.85rem;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+    }
+
+    .footer__links a {
+      transition: color 0.2s var(--ease);
+    }
+    .footer__links a:hover,
+    .footer__links a:focus-visible {
+      color: var(--amber);
+      outline: none;
+    }
+
+    .footer__email {
+      color: var(--paper);
+      border-bottom: 1px solid transparent;
+      transition: color 0.2s, border-color 0.2s;
+    }
+    .footer__email:hover,
+    .footer__email:focus-visible {
+      color: var(--amber);
+      border-bottom-color: var(--amber);
+      outline: none;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      .hero__brand,
+      .hero__headline,
+      .hero__support,
+      .hero__ctas {
+        opacity: 1;
+        transform: none;
+        animation: none;
+      }
+      .reveal {
+        opacity: 1;
+        transform: none;
+        transition: none;
+      }
+      .btn:hover { transform: none; }
+      .device--left,
+      .device--center,
+      .device--right,
+      .showcase:hover .device--left,
+      .showcase:hover .device--center,
+      .showcase:hover .device--right {
+        transform: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="hero" id="top">
+    <div class="hero__media" aria-hidden="true">
+      <img
+        src="assets/hero-cinema-workshop.jpg"
+        alt=""
+        width="1920"
+        height="1080"
+        fetchpriority="high"
+      />
+    </div>
+    <div class="hero__veil" aria-hidden="true"></div>
+
+    <nav class="hero__nav" aria-label="Primary">
+      <span class="hero__nav-mark">
+        <img src="assets/clipkit-icon.webp" alt="" width="28" height="28" />
+        ClipKit
+      </span>
+      <a href="https://play.google.com/store/apps/details?id=com.clipkit.editor" target="_blank" rel="noopener noreferrer">Get the app</a>
+    </nav>
+
+    <div class="hero__content">
+      <h1 class="hero__brand">Clip<span>Kit</span></h1>
+      <p class="hero__headline">Video &amp; collage maker — edit clips, captions, and photo grids in one app.</p>
+      <p class="hero__support">Multi-track timeline, auto captions, extract audio, drafts, and a 20-photo collage maker — lightweight and ready for vertical or landscape export.</p>
+      <div class="hero__ctas">
+        <a class="btn btn--primary" href="https://play.google.com/store/apps/details?id=com.clipkit.editor" target="_blank" rel="noopener noreferrer">Get on Google Play</a>
+        <a class="btn btn--ghost" href="#features">Learn more</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="section features" id="features" aria-labelledby="features-title">
+      <div class="features__intro reveal">
+        <p class="section__label">What it does</p>
+        <h2 class="section__title" id="features-title">Everything you need on the timeline.</h2>
+        <p class="section__lede">ClipKit brings a multi-track video editor, photo editor, and 20-photo collage maker together so you can edit clips, add captions, design grids, and save drafts without switching tools.</p>
+      </div>
+
+      <div class="showcase reveal" aria-label="ClipKit app screens">
+        <div class="showcase__stage">
+          <figure class="device device--left">
+            <div class="device__frame">
+              <img
+                src="assets/clipcraft-ui-photo.jpg"
+                alt="ClipKit photo editor screen"
+                width="768"
+                height="1365"
+                loading="lazy"
+              />
+            </div>
+            <figcaption>Photo</figcaption>
+          </figure>
+          <figure class="device device--center">
+            <div class="device__frame">
+              <img
+                src="assets/clipcraft-ui-video.jpg"
+                alt="ClipKit video timeline editor"
+                width="768"
+                height="1365"
+                loading="lazy"
+              />
+            </div>
+            <figcaption>Video</figcaption>
+          </figure>
+          <figure class="device device--right">
+            <div class="device__frame">
+              <img
+                src="assets/clipcraft-ui-collage.jpg"
+                alt="ClipKit collage editor"
+                width="768"
+                height="1365"
+                loading="lazy"
+              />
+            </div>
+            <figcaption>Collage</figcaption>
+          </figure>
+        </div>
+      </div>
+
+      <div class="feature-rows">
+        <article class="feature-row reveal">
+          <div class="feature-row__media">
+            <div class="device__frame">
+              <img
+                src="assets/clipcraft-ui-video.jpg"
+                alt="Video editing timeline in ClipKit"
+                width="768"
+                height="1365"
+                loading="lazy"
+              />
+            </div>
+          </div>
+          <div class="feature-row__copy">
+            <p class="section__label">01 — Video</p>
+            <h3 class="feature-row__name">Multi-track timeline</h3>
+            <p class="feature-row__desc">Cut, split, trim, and reorder clips. Change speed, reverse, and add transitions for clean vertical or landscape exports.</p>
+          </div>
+        </article>
+
+        <article class="feature-row feature-row--flip reveal">
+          <div class="feature-row__media">
+            <div class="device__frame">
+              <img
+                src="assets/clipcraft-ui-photo.jpg"
+                alt="Photo tools in ClipKit"
+                width="768"
+                height="1365"
+                loading="lazy"
+              />
+            </div>
+          </div>
+          <div class="feature-row__copy">
+            <p class="section__label">02 — Captions &amp; photo</p>
+            <h3 class="feature-row__name">Auto captions, text &amp; stickers</h3>
+            <p class="feature-row__desc">Generate subtitles or add bold titles. Drag text, stickers, and picture-in-picture freely. Polish photos with filters and color controls.</p>
+          </div>
+        </article>
+
+        <article class="feature-row reveal">
+          <div class="feature-row__media">
+            <div class="device__frame">
+              <img
+                src="assets/clipcraft-ui-collage.jpg"
+                alt="Collage layouts in ClipKit"
+                width="768"
+                height="1365"
+                loading="lazy"
+              />
+            </div>
+          </div>
+          <div class="feature-row__copy">
+            <p class="section__label">03 — Collage</p>
+            <h3 class="feature-row__name">Up to 20-photo grids</h3>
+            <p class="feature-row__desc">Combine up to 20 photos with grid layouts and custom borders. Crop, pan, swap cells, and decorate with doodle, text, and stickers.</p>
+          </div>
+        </article>
+
+        <article class="feature-row feature-row--flip reveal">
+          <div class="feature-row__media">
+            <div class="device__frame">
+              <img
+                src="assets/clipcraft-ui-export.jpg"
+                alt="Export and drafts in ClipKit"
+                width="768"
+                height="1365"
+                loading="lazy"
+              />
+            </div>
+          </div>
+          <div class="feature-row__copy">
+            <p class="section__label">04 — Audio &amp; export</p>
+            <h3 class="feature-row__name">Music, voiceover &amp; HD export</h3>
+            <p class="feature-row__desc">Layer tracks, record voiceovers, extract audio from clips, and fine-tune volume. Auto-save drafts, then export finished work in HD.</p>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section class="section steps" id="how" aria-labelledby="how-title">
+      <div class="reveal">
+        <p class="section__label">How it works</p>
+        <h2 class="section__title" id="how-title">Three moves. Then you’re live.</h2>
+        <p class="section__lede">Import on your phone, edit on the timeline, export when it feels right — drafts auto-save so you never lose progress.</p>
+      </div>
+
+      <div class="steps__track">
+        <article class="step reveal">
+          <span class="step__num" aria-hidden="true">1</span>
+          <h3 class="step__title">Import</h3>
+          <p class="step__text">Pull in clips and photos from your gallery and open a new project.</p>
+        </article>
+        <article class="step reveal">
+          <span class="step__num" aria-hidden="true">2</span>
+          <h3 class="step__title">Edit</h3>
+          <p class="step__text">Trim, captions, stickers, PIP, music, collage — shape the cut on one timeline.</p>
+        </article>
+        <article class="step reveal">
+          <span class="step__num" aria-hidden="true">3</span>
+          <h3 class="step__title">Export</h3>
+          <p class="step__text">Save as draft or export HD video, photos, and collages to your gallery.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="section cta" id="download" aria-labelledby="download-title">
+      <div class="cta__inner reveal">
+        <p class="section__label">Download</p>
+        <h2 class="cta__title" id="download-title">Get ClipKit on Google Play</h2>
+        <p class="cta__lede">Video &amp; photo editor with auto captions, extract audio, drafts &amp; 20-photo grid. Free to download on Android.</p>
+        <div class="cta__stores">
+          <a
+            class="btn btn--store"
+            href="https://play.google.com/store/apps/details?id=com.clipkit.editor"
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="Get ClipKit on Google Play"
+          >
+            <span>
+              <small>Get it on</small>
+              <strong>Google Play</strong>
+            </span>
+          </a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div>
+      <p class="footer__brand">ClipKit</p>
+      <p>Video &amp; collage maker by DigitalWeb ITSolutions.</p>
+    </div>
+    <nav class="footer__links" aria-label="Legal">
+      <a href="privacy.html">Privacy</a>
+      <a href="terms.html">Terms</a>
+      <a class="footer__email" href="mailto:info@digitalwebitsolutions.com">info@digitalwebitsolutions.com</a>
+    </nav>
+  </footer>
+
+  <script>
+    (function () {
+      var nodes = document.querySelectorAll(".reveal");
+      if (!nodes.length) return;
+
+      if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        nodes.forEach(function (el) { el.classList.add("is-in"); });
+        return;
+      }
+
+      if (!("IntersectionObserver" in window)) {
+        nodes.forEach(function (el) { el.classList.add("is-in"); });
+        return;
+      }
+
+      var io = new IntersectionObserver(
+        function (entries) {
+          entries.forEach(function (entry) {
+            if (entry.isIntersecting) {
+              entry.target.classList.add("is-in");
+              io.unobserve(entry.target);
+            }
+          });
+        },
+        { rootMargin: "0px 0px -8% 0px", threshold: 0.12 }
+      );
+
+      nodes.forEach(function (el) { io.observe(el); });
+    })();
+  </script>
+</body>
+</html>

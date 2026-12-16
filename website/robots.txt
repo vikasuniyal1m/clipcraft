@@ -1,0 +1,7 @@
+# ClipKit marketing site
+# Base URL: https://clipcraft.vercel.app (update after custom domain)
+
+User-agent: *
+Allow: /
+
+Sitemap: https://clipcraft.vercel.app/sitemap.xml
